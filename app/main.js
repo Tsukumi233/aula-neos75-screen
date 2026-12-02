@@ -23,7 +23,7 @@ const dataDir = () => process.env.NEOS75_HOME || path.join(process.env.APPDATA |
 const discoveryPath = () => path.join(dataDir(), "service.json");
 const appSettingsPath = () => path.join(dataDir(), "app.json");
 
-let win = null, tray = null, child = null, service = null, quitting = false;
+let win = null, tray = null, child = null, service = null, serviceReady = null, quitting = false;
 let deliberate = false;          // stopService is ending the service: do not restart it
 const crashes = [];              // times of unexpected exits, to give up on a crash loop
 
@@ -97,7 +97,8 @@ function agentPrompt() {
 
 function serviceEnv() {
   // NEOS75_PARENT_PID: the service stops when this app ends, even when it is killed
-  const env = { ...process.env, PYTHONIOENCODING: "utf-8", NEOS75_PARENT_PID: String(process.pid) };
+  const env = { ...process.env, PYTHONIOENCODING: "utf-8", NEOS75_PARENT_PID: String(process.pid),
+                OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", MKL_NUM_THREADS: "1" };
   if (PACKAGED) {
     env.NEOS75_ROOT = ROOT;
     delete env.PYTHONHOME;
@@ -123,6 +124,18 @@ function adoptDevAutostart() {
   app.setLoginItemSettings({ openAtLogin: true, path: process.execPath, args: ["--hidden"] });
 }
 
+function trimLog(file, maxBytes = 2 * 1024 * 1024, keepBytes = 1024 * 1024) {
+  try {
+    const st = fs.statSync(file);
+    if (st.size <= maxBytes) return;
+    const fd = fs.openSync(file, "r");
+    const buf = Buffer.alloc(keepBytes);
+    try { fs.readSync(fd, buf, 0, keepBytes, st.size - keepBytes); } finally { fs.closeSync(fd); }
+    const nl = buf.indexOf(0x0a);
+    fs.writeFileSync(file, nl >= 0 ? buf.subarray(nl + 1) : buf);
+  } catch { /* ignore locked or missing log */ }
+}
+
 async function ensureService() {
   let running = await findService();
   if (running && !!running.fake !== FAKE) {
@@ -134,10 +147,16 @@ async function ensureService() {
   }
   if (running) return { ...running, spawned: false };
   fs.mkdirSync(dataDir(), { recursive: true });
-  const log = fs.openSync(path.join(dataDir(), "neos75d.log"), "a");
-  child = spawn(pythonPath(), ["-B", "-m", "neos75screen.service", ...(FAKE ? ["--fake"] : [])],
-    { cwd: PACKAGED ? ROOT : path.join(ROOT, "sdk"), windowsHide: true, stdio: ["ignore", log, log],
-      env: serviceEnv() });
+  const logPath = path.join(dataDir(), "neos75d.log");
+  trimLog(logPath);
+  const log = fs.openSync(logPath, "a");
+  try {
+    child = spawn(pythonPath(), ["-B", "-m", "neos75screen.service", ...(FAKE ? ["--fake"] : [])],
+      { cwd: PACKAGED ? ROOT : path.join(ROOT, "sdk"), windowsHide: true, stdio: ["ignore", log, log],
+        env: serviceEnv() });
+  } finally {
+    try { fs.closeSync(log); } catch { /* ignore */ }
+  }
   child.on("exit", code => {
     child = null;
     if (quitting || deliberate) return;
@@ -149,20 +168,24 @@ async function ensureService() {
     setTimeout(async () => {
       if (quitting || deliberate || child) return;
       try {
-        service = await ensureService();
+        serviceReady = ensureService();
+        service = await serviceReady;
         if (win) win.webContents.send("service-restarted", { service, code });
       } catch (e) {
         if (win) win.webContents.send("service-exit", code);
       }
     }, 2000);
   });
-  for (let i = 0; i < 100; i++) {
-    await new Promise(r => setTimeout(r, 200));
+  let elapsed = 0;
+  for (let i = 0; elapsed < 20000; i++) {
+    const delay = i < 4 ? 50 : i < 10 ? 100 : 200;
+    await new Promise(r => setTimeout(r, delay));
+    elapsed += delay;
     const info = await findService();
     if (info) return { ...info, spawned: true };
     if (!child) break;
   }
-  throw new Error(`屏幕服务没有启动，见 ${path.join(dataDir(), "neos75d.log")}`);
+  throw new Error(`屏幕服务没有启动，见 ${logPath}`);
 }
 
 async function stopService() {
@@ -195,7 +218,7 @@ function createWindow() {
     backgroundColor: "#000000", show: !HIDDEN && !SHOTS, title: FAKE ? "Neos75 屏幕（模拟设备）" : "Neos75 屏幕", icon: iconImage(256),
     titleBarStyle: "hidden", titleBarOverlay: { color: "#000000", symbolColor: "#cfcfcf", height: 44 },
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true,
-                      backgroundThrottling: false },
+                      backgroundThrottling: !SHOTS },
   });
   win.loadFile(path.join(__dirname, "renderer", "index.html"));
   win.on("close", () => {
@@ -226,8 +249,11 @@ function createTray() {
 }
 
 // --- IPC -------------------------------------------------------------------------------------------------
-ipcMain.handle("info", () => ({ service, fakeRequested: FAKE, root: ROOT, art: fs.existsSync(ART) ? ART : null,
-  dataDir: dataDir(), shots: !!SHOTS }));
+ipcMain.handle("info", async () => {
+  if (!service && serviceReady) { try { await serviceReady; } catch { /* reported in main */ } }
+  return { service, fakeRequested: FAKE, root: ROOT, art: fs.existsSync(ART) ? ART : null,
+           dataDir: dataDir(), shots: !!SHOTS };
+});
 ipcMain.handle("pick-image", async () => {
   const r = await dialog.showOpenDialog(win, { title: "选择图片", properties: ["openFile"],
     filters: [{ name: "图片", extensions: ["jpg", "jpeg", "png", "webp", "gif", "svg", "bmp"] }] });
@@ -259,7 +285,8 @@ ipcMain.handle("open-path", (_e, p) => shell.openPath(p));
 ipcMain.handle("copy-agent-prompt", () => { const text = agentPrompt(); clipboard.writeText(text); return text; });
 ipcMain.handle("restart-service", async () => {
   await stopService();
-  service = await ensureService();
+  serviceReady = ensureService();
+  service = await serviceReady;
   return service;
 });
 
@@ -329,12 +356,13 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(async () => {
     if (!SHOTS) { try { adoptDevAutostart(); } catch { /* keep the old entry */ } }
+    serviceReady = ensureService().then(s => (service = s));
+    if (!HIDDEN || SHOTS) createWindow();   // load renderer in parallel while the service starts
     try {
-      service = await ensureService();
+      await serviceReady;
     } catch (e) {
       dialog.showErrorBox("Neos75 屏幕", String(e.message || e));
     }
-    if (!HIDDEN || SHOTS) createWindow();   // started in the tray (login): no window until it is opened
     if (!SHOTS) createTray();
     else takeShots().catch(e => { console.error(e); quitting = true; app.quit(); });
   });

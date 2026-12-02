@@ -43,6 +43,8 @@ USAGE_VOLUME_DOWN = 0x00EA
 USAGE_CALCULATOR = 0x0192
 USAGE_FOR_VK = {VK_VOLUME_UP: USAGE_VOLUME_UP, VK_VOLUME_DOWN: USAGE_VOLUME_DOWN, VK_VOLUME_MUTE: USAGE_MUTE,
                 VK_LAUNCH_APP2: USAGE_CALCULATOR}
+_HANDLED_VKS = frozenset(USAGE_FOR_VK)
+_VID_PID_RE = re.compile(r"VID_([0-9A-F]{4})&PID_([0-9A-F]{4})", re.IGNORECASE)
 SCREEN, VOLUME = "screen", "volume"
 PRESS, RELEASE = 0, 2                   # event values besides the +1 / -1 steps
 # Neos75 keyboard wired, and its 2.4G receiver (verified 2026-11-09: same reports, a volume step <1 ms).
@@ -56,7 +58,7 @@ _KEYUP = (0x0101, 0x0105)
 
 def device_matches(name: str, devices: Iterable[tuple[int, int]]) -> bool:
     """True if a Raw Input device path names one of the (vid, pid) pairs."""
-    m = re.search(r"VID_([0-9A-F]{4})&PID_([0-9A-F]{4})", name, re.IGNORECASE)
+    m = _VID_PID_RE.search(name)
     return bool(m) and (int(m.group(1), 16), int(m.group(2), 16)) in set(devices)
 
 
@@ -268,10 +270,10 @@ class KnobInputHook:
 
         @hookproc
         def proc(code: int, wparam: int, lparam: int) -> int:
-            if code == 0:  # HC_ACTION
-                info = ctypes.cast(lparam, ctypes.POINTER(KbdLLHookStruct)).contents
-                vk = info.vkCode
-                if vk in USAGE_FOR_VK:
+            if code == 0 and lparam:  # HC_ACTION; read vkCode (offset 0) before constructing a Structure wrapper
+                vk = ctypes.c_uint32.from_address(lparam).value
+                if vk in _HANDLED_VKS:
+                    info = KbdLLHookStruct.from_address(lparam)
                     down = wparam in _KEYDOWN
                     expected = USAGE_FOR_VK[vk] if down else 0
                     from_knob = bool(last["knob"]) and last["usage"] == expected

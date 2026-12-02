@@ -1,4 +1,10 @@
 """Host SDK for the realtime screen protocol of a patched AULA Neos75 keyboard screen."""
+import os as _os
+
+# numpy's bundled OpenBLAS spawns up to 24 worker threads on Windows (~780 MB private commit) unless capped.
+for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    _os.environ.setdefault(_var, "1")
+
 from .errors import (DeviceNotFound, FlashWriteWarning, ForbiddenPacket, FrameRejected, Neos75Error,
                      ProtocolError, StockFirmware, Timeout)
 from .events import Event

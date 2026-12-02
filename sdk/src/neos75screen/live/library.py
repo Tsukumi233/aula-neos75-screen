@@ -69,14 +69,31 @@ def default_config() -> Path:
     return Path(base) / "neos75screen" / "pages.json"
 
 
+_WIDGETS_CACHE: dict[tuple[str, ...], tuple[tuple[int | None, ...], dict[str, Path]]] = {}
+
+
+def _dir_mtime(folder: Path) -> int | None:
+    try:
+        return folder.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
 def widgets(dirs: Sequence[Path] = ()) -> dict[str, Path]:
     """name -> HTML file for every widget in the library folders (later folders win on a name clash)."""
+    folders = [*LIBRARY_DIRS, *dirs]
+    key = tuple(os.path.normcase(os.path.abspath(f)) for f in folders)
+    stamps = tuple(_dir_mtime(f) for f in folders)
+    cached = _WIDGETS_CACHE.get(key)
+    if cached is not None and cached[0] == stamps:
+        return dict(cached[1])
     found: dict[str, Path] = {}
-    for folder in [*LIBRARY_DIRS, *dirs]:
+    for folder in folders:
         if folder.is_dir():
             for path in sorted(folder.glob("*.html")):
                 found[path.stem] = path.resolve()
-    return found
+    _WIDGETS_CACHE[key] = (stamps, found)
+    return dict(found)
 
 
 def resolve(names: Sequence[str], dirs: Sequence[Path] = ()) -> list[Widget]:

@@ -140,8 +140,16 @@ def inspect_jpeg(data: bytes) -> JpegInfo:
 
 def strip_app_segments(data: bytes) -> bytes:
     """Remove APP1..APP15 segments (EXIF, ICC, ...); keep APP0 and everything else."""
-    return b"".join(data[start:end] for marker, start, end in _segments(data)
-                    if not _APP0 < marker <= _APP15)
+    kept: list[tuple[int, int]] = []
+    dropped = False
+    for marker, start, end in _segments(data):
+        if _APP0 < marker <= _APP15:
+            dropped = True
+        else:
+            kept.append((start, end))
+    if not dropped:
+        return data
+    return b"".join(data[start:end] for start, end in kept)
 
 
 def _encode(img: Image.Image, quality: int, subsampling: Subsampling, optimize: bool = False) -> bytes:
@@ -157,7 +165,8 @@ def encode_jpeg(img: Image.Image, quality: int = 85, subsampling: Subsampling = 
     [MIN_QUALITY, quality] that fits is chosen (binary search); ValueError if none fits."""
     if img.width % 2 or img.height % 2:
         raise ValueError(f"image size {img.width}x{img.height} must be even")
-    img = img.convert("RGB")
+    if img.mode != "RGB":
+        img = img.convert("RGB")
     best = _encode(img, quality, subsampling, optimize)
     if max_bytes is None or len(best) <= max_bytes:
         return best
@@ -178,7 +187,7 @@ def encode_jpeg(img: Image.Image, quality: int = 85, subsampling: Subsampling = 
 
 def to_rgb565(img: Image.Image) -> bytes:
     """Row-major RGB565, little-endian per pixel."""
-    rgb = img.convert("RGB")
+    rgb = img if img.mode == "RGB" else img.convert("RGB")
     try:
         import numpy as np
     except ImportError:

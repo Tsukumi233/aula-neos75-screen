@@ -4,7 +4,7 @@
 "use strict";
 
 const KB = {
-  state: null, catalog: null, knobs: null, view: null, layer: 0, target: null, busy: false, loading: null, error: null,
+  state: null, catalog: null, codeMap: null, knobs: null, view: null, layer: 0, target: null, busy: false, loading: null, error: null,
   pickerGroup: null, pickerQuery: "",
   macroSel: 0, macroDraft: null, macroPick: null, recording: null,
   tdDraft: null, tdTarget: null,
@@ -48,7 +48,8 @@ function describe(code) {
     const n = code - QK_TD, name = labelOfSlot("tap_dances", n);
     return { code, label: name || `TD${n + 1}`, name: `高级键 ${n + 1}${name ? ` · ${name}` : ""}` };
   }
-  if (KB.catalog) for (const g of KB.catalog.keycodes) for (const k of g.keys) if (k.code === code) return k;
+  const hit = KB.codeMap && KB.codeMap.get(code);
+  if (hit) return hit;
   return KB.state?.names?.[code] || { code, label: `0x${code.toString(16).padStart(4, "0").toUpperCase()}`, name: "" };
 }
 const nameOf = code => { const d = describe(code); return d.name || d.label; };
@@ -58,7 +59,11 @@ async function loadKeyboard(force = false) {
   if (KB.state && !force) return KB.state;
   KB.loading = (async () => {
     try {
-      KB.catalog = KB.catalog || await api("GET", "/api/keyboard/via/catalog");
+      if (!KB.catalog) {
+        KB.catalog = await api("GET", "/api/keyboard/via/catalog");
+        KB.codeMap = new Map();
+        for (const g of KB.catalog.keycodes) for (const k of g.keys) if (!KB.codeMap.has(k.code)) KB.codeMap.set(k.code, k);
+      }
       KB.state = await api("GET", "/api/keyboard/via");
       KB.error = null;
       KB.macroDraft = null; KB.tdDraft = null;

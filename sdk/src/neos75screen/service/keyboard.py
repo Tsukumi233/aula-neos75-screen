@@ -24,10 +24,13 @@ def definition_paths() -> list[Path]:
 
 
 class KeyboardControl:
+    _CATALOG: dict | None = None
+
     def __init__(self, data_dir: Path, opener=None, log=None, simulated: bool = False) -> None:  # noqa: ANN001
         self.backup_path = data_dir / "keyboard_backup.json"
         self.names_path = data_dir / "keyboard_names.json"     # our own labels for macros and advanced keys
         self.definition = via.load_definition(*definition_paths())
+        self._layout_cache: list[dict] | None | bool = False
         self._opener = opener or (lambda: via.Keyboard.open(self.definition))
         self._log = log or (lambda message: None)
         self._lock = threading.Lock()
@@ -47,13 +50,16 @@ class KeyboardControl:
     # --- reads ---
 
     def state(self) -> dict:
+        backup_info: list[tuple[bool, str | None]] = []
+
         def read(kb: via.Keyboard) -> dict:
             layers = kb.layer_count()
+            km = kb.keymap(layers)
             data = {"connection": kb.connection, "protocol": kb.protocol(), "layers": layers,
-                    "rows": kb.rows, "cols": kb.cols, "keymap": kb.keymap(layers), "encoders": kb.encoders(layers),
+                    "rows": kb.rows, "cols": kb.cols, "keymap": km, "encoders": kb.encoders(layers, keymap=km),
                     "lighting": kb.lighting(), "system": kb.system(), "battery": kb.battery()}
             data.update(self._extras(kb))
-            self._ensure_backup(data)
+            backup_info.append(self._ensure_backup(data))
             data.pop("macro_bytes", None)
             return data
         data = self._with(read)
@@ -62,13 +68,7 @@ class KeyboardControl:
         codes |= {td[f] for td in data.get("tap_dances") or [] for f in via.TD_FIELDS}
         data["names"] = {str(c): keycodes.describe(c) for c in sorted(codes)}
         data["layout"] = self.layout()
-        data["backup"] = self.backup_path.exists()
-        data["backup_time"] = None
-        if data["backup"]:
-            try:
-                data["backup_time"] = json.loads(self.backup_path.read_text(encoding="utf-8")).get("time")
-            except (OSError, ValueError):
-                pass
+        data["backup"], data["backup_time"] = backup_info[0] if backup_info else (self.backup_path.exists(), None)
         data["labels"] = self.labels()
         data["simulated"] = self.simulated
         return data
@@ -115,19 +115,25 @@ class KeyboardControl:
         """Key positions from the official definition (KLE rows): [{row, col, x, y, w, h, encoder?}]."""
         if not self.definition:
             return None
-        return kle_keys(self.definition["layouts"]["keymap"])
+        if self._layout_cache is False:
+            self._layout_cache = kle_keys(self.definition["layouts"]["keymap"])
+        return self._layout_cache  # type: ignore[return-value]
 
     def battery(self) -> dict | None:
         return self._with(lambda kb: kb.battery())
 
-    @staticmethod
-    def catalog() -> dict:
-        return {"keycodes": keycodes.catalog(),
+    @classmethod
+    def catalog(cls) -> dict:
+        if cls._CATALOG is None:
+            cls._CATALOG = {
+                "keycodes": keycodes.catalog(),
                 "effects": [{"id": k, "name": v, "speed": k not in via.NO_SPEED, "color": k not in via.NO_COLOR}
                             for k, v in via.EFFECTS.items()],
                 "system": [{"item": item, "label": label, "options": [{"value": v, "label": t} for v, t in opts.items()]}
                            for item, (label, opts) in via.SYSTEM_ITEMS.items()],
-                "knobs": [{"encoder": 1, "label": "屏幕旋钮"}, {"encoder": 0, "label": "音量旋钮"}]}
+                "knobs": [{"encoder": 1, "label": "屏幕旋钮"}, {"encoder": 0, "label": "音量旋钮"}],
+            }
+        return cls._CATALOG
 
     # --- writes ---
 
@@ -221,23 +227,24 @@ class KeyboardControl:
 
     # --- backup ---
 
-    def _ensure_backup(self, data: dict) -> None:
+    def _ensure_backup(self, data: dict) -> tuple[bool, str | None]:
         if self.backup_path.exists():
             # backups from before macros and advanced keys: add them the first time they can be read
             try:
                 backup = json.loads(self.backup_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
-                return
+                return True, None
             missing = {k: data[k] for k in ("macro_bytes", "tap_dances") if k not in backup and data.get(k) is not None}
             if missing:
                 backup.update(missing)
                 self._write_backup(backup)
-            return
+            return True, backup.get("time")
         backup = {k: data[k] for k in ("keymap", "encoders", "lighting", "system")}
         backup.update({k: data[k] for k in ("macro_bytes", "tap_dances") if data.get(k) is not None})
         backup["time"] = time.strftime("%Y-%m-%d %H:%M:%S")
         self._write_backup(backup)
         self._log(f"keyboard: backup saved to {self.backup_path}")
+        return True, backup["time"]
 
     def _write_backup(self, backup: dict) -> None:
         self.backup_path.parent.mkdir(parents=True, exist_ok=True)

@@ -47,23 +47,12 @@ class _NvidiaGpu:
     """GPU utilisation through NVML; `read()` returns None when NVML is unavailable."""
 
     def __init__(self) -> None:
-        self._nvml: Any = None
-        self._handle: Any = None
-        try:
-            import pynvml
-            pynvml.nvmlInit()
-            self._handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-            self._nvml = pynvml
-        except Exception:  # not installed, no driver, or no NVIDIA GPU
-            self._nvml = None
+        from ..live.providers import _NvmlGpu
+        self._nvml = _NvmlGpu()
 
     def read(self) -> float | None:
-        if self._nvml is None:
-            return None
-        try:
-            return float(self._nvml.nvmlDeviceGetUtilizationRates(self._handle).gpu)
-        except Exception:
-            return None
+        reading = self._nvml.read()
+        return float(reading[0]) if reading is not None else None
 
 
 class Sampler:

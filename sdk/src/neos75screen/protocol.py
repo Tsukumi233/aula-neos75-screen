@@ -13,11 +13,17 @@ from datetime import datetime
 from . import constants as c
 
 
+_ZEROS = bytes(c.REPORT_SIZE)
+
+
 def pad(payload: bytes) -> bytes:
     """Zero-pad a payload to one 64-byte report."""
-    if len(payload) > c.REPORT_SIZE:
-        raise ValueError(f"payload of {len(payload)} bytes exceeds {c.REPORT_SIZE}")
-    return bytes(payload) + bytes(c.REPORT_SIZE - len(payload))
+    n = len(payload)
+    if n == c.REPORT_SIZE and type(payload) is bytes:
+        return payload
+    if n > c.REPORT_SIZE:
+        raise ValueError(f"payload of {n} bytes exceeds {c.REPORT_SIZE}")
+    return bytes(payload) + _ZEROS[:c.REPORT_SIZE - n]
 
 
 # --- A5 frames --------------------------------------------------------------------------------------
@@ -447,7 +453,7 @@ def _segment_chunks(segment: bytes) -> list[bytes]:
     chunks: list[bytes] = []
     for pos in range(0, len(segment), c.BA_CHUNK):
         chunk = segment[pos:pos + c.BA_CHUNK]
-        if looks_like_ba_start(bytes([c.BA, len(chunk)]) + chunk):
+        if len(chunk) == 6 and chunk[0] == 0xAA and chunk[1] in c.BA_START_TYPES:
             chunks += [chunk[:-1], chunk[-1:]]
         else:
             chunks.append(chunk)

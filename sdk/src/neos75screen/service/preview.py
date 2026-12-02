@@ -18,9 +18,11 @@ import itertools
 import queue
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from concurrent.futures import Future
 from pathlib import Path
+import struct
 
 from PIL import Image
 
@@ -28,11 +30,14 @@ from ..live import cdp, library
 
 SHARED = [library.ROOT / "design" / "widgets" / "data.js", library.ROOT / "design" / "neos" / "status.js",
           library.ROOT / "design" / "neos" / "neos.css"]
-SETTLE_S = {"hifi_player": 2.5, "neos_hifi_player": 1.2, "neos_cassette": 1.2}
+SETTLE_S = {"hifi_player": 2.5, "neos_hifi_player": 0.35, "neos_cassette": 0.35}
 REFRESH_S = 120            # a cached render older than this is served, then rendered again in the background
 IDLE_S = 60                # the preview browser (about 0.4 GB) closes after this long without work
 KEEP_S = 3 * 24 * 3600     # cached renders not touched for this long are deleted at start
 WAIT, REFRESH, WARM = 0, 1, 2  # queue priorities
+_THUMB_CACHE: OrderedDict[tuple[bytes, int], bytes] = OrderedDict()
+_THUMB_CACHE_MAX = 96
+_THUMB_LOCK = threading.Lock()
 
 
 class Previewer:
@@ -141,7 +146,8 @@ class Previewer:
     def _work(self) -> None:
         try:
             with contextlib.closing(cdp.launch(["--allow-file-access-from-files",
-                                                "--autoplay-policy=no-user-gesture-required"])) as browser:
+                                                "--autoplay-policy=no-user-gesture-required",
+                                                "--process-per-site"])) as browser:
                 while True:
                     try:
                         entry = self._queue.get(timeout=IDLE_S)
@@ -181,29 +187,59 @@ class Previewer:
     def _shot(browser: cdp.Browser, widget: library.Widget, label: str | None, data: dict | None) -> bytes:
         page = browser.new_page()
         try:
-            page.goto(widget.url, timeout=20)
             try:
-                page.wait_for_function("document.fonts && document.fonts.status === 'loaded'", timeout=5)
+                page.goto(widget.url, timeout=20 if widget.stem == "hifi_player" else 5)
+            except cdp.CDPError:
+                if widget.stem == "hifi_player":
+                    raise
+                with contextlib.suppress(cdp.CDPError):
+                    page.send("Page.stopLoading", timeout=2)
+            try:
+                page.wait_for_function("document.fonts && document.fonts.status === 'loaded'", timeout=3)
             except Exception:  # noqa: BLE001 - a slow font is not worth failing the preview
                 pass
             update = {"now": time.time() * 1000, **(data or {})}
             if label:
                 update["page_label"] = label
             page.evaluate("d => window.neos75Update && window.neos75Update(d)", update)
-            time.sleep(SETTLE_S.get(widget.stem, 0.6))
+            with contextlib.suppress(Exception):
+                page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            time.sleep(SETTLE_S.get(widget.stem, 0.12))
             png = page.screenshot()
         finally:
             page.close()
-        Image.open(io.BytesIO(png)).verify()
+        if len(png) < 24 or png[:8] != b"\x89PNG\r\n\x1a\n":
+            Image.open(io.BytesIO(png)).verify()
         return png
+
+
+def _png_width(png: bytes) -> int | None:
+    if len(png) >= 24 and png[:8] == b"\x89PNG\r\n\x1a\n" and png[12:16] == b"IHDR":
+        return struct.unpack_from(">I", png, 16)[0]
+    return None
 
 
 def thumbnail(png: bytes, width: int) -> bytes:
     """A smaller PNG (the library grid shows 240x180)."""
+    orig_w = _png_width(png)
+    if orig_w is not None and width >= orig_w:
+        return png
+    digest = hashlib.sha1(png).digest()
+    cache_key = (digest, width)
+    with _THUMB_LOCK:
+        cached = _THUMB_CACHE.get(cache_key)
+        if cached is not None:
+            _THUMB_CACHE.move_to_end(cache_key)
+            return cached
     img = Image.open(io.BytesIO(png)).convert("RGB")
     if width >= img.width:
         return png
     img = img.resize((width, round(img.height * width / img.width)), Image.Resampling.LANCZOS)
     out = io.BytesIO()
-    img.save(out, "PNG", optimize=True)
-    return out.getvalue()
+    img.save(out, "PNG", compress_level=6)
+    result = out.getvalue()
+    with _THUMB_LOCK:
+        _THUMB_CACHE[cache_key] = result
+        while len(_THUMB_CACHE) > _THUMB_CACHE_MAX:
+            _THUMB_CACHE.popitem(last=False)
+    return result

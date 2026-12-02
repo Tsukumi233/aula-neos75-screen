@@ -182,3 +182,28 @@ def test_old_backup_gets_macros_added(tmp_path: Path, fake: FakeApi) -> None:
     KeyboardControl(tmp_path, opener=lambda: via.Keyboard(fake)).state()
     backup = json.loads((tmp_path / "keyboard_backup.json").read_text(encoding="utf-8"))
     assert backup["macro_bytes"] == "00" * 0x04A3 and len(backup["tap_dances"]) == 4
+
+
+def test_state_reuses_keymap_and_macro_info_without_duplicate_hid_reads(tmp_path: Path, fake: FakeApi) -> None:
+    get_key_calls = 0
+    macro_count_calls = 0
+    orig_get_key = fake.get_key
+    orig_macro_count = fake.get_macro_count
+
+    def counted_get_key(layer: int, row: int, col: int) -> int:
+        nonlocal get_key_calls
+        get_key_calls += 1
+        return orig_get_key(layer, row, col)
+
+    def counted_macro_count() -> int:
+        nonlocal macro_count_calls
+        macro_count_calls += 1
+        return orig_macro_count()
+
+    fake.get_key = counted_get_key  # type: ignore[method-assign]
+    fake.get_macro_count = counted_macro_count  # type: ignore[method-assign]
+    kb = KeyboardControl(tmp_path, opener=lambda: via.Keyboard(fake))
+    state = kb.state()
+    assert get_key_calls == 0  # press keycodes came from the already-read keymap buffer
+    assert macro_count_calls == 1  # macro_bytes reused macro_info's size
+    assert state["encoders"][0][0]["press"] == 0xA8

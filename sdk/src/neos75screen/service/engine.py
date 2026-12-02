@@ -121,9 +121,13 @@ class ServiceRunner(WidgetRunner):
         return ok
 
     def fps(self, window: float = 3.0) -> float:
-        now = time.monotonic()
-        recent = [t for t in list(self.updates) if now - t <= window]
-        return round(len(recent) / window, 1)
+        cutoff = time.monotonic() - window
+        count = 0
+        for t in reversed(self.updates):
+            if t < cutoff:
+                break
+            count += 1
+        return round(count / window, 1)
 
 
 def _load_fake_module():  # noqa: ANN202

@@ -7,6 +7,7 @@ in a browser cannot drive the screen.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import queue
@@ -272,17 +273,21 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - quiet
             pass
 
-        def _headers(self, status: int, ctype: str, length: int | None) -> None:
+        def _headers(self, status: int, ctype: str, length: int | None,
+                     cache_control: str = "no-store", etag: str | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache_control)
+            if etag is not None:
+                self.send_header("ETag", etag)
             if length is not None:
                 self.send_header("Content-Length", str(length))
             self.end_headers()
 
-        def _send(self, status: int, ctype: str, payload: bytes) -> None:
-            self._headers(status, ctype, len(payload))
+        def _send(self, status: int, ctype: str, payload: bytes,
+                  cache_control: str = "no-store", etag: str | None = None) -> None:
+            self._headers(status, ctype, len(payload), cache_control=cache_control, etag=etag)
             self.wfile.write(payload)
 
         def _json(self, status: int, data: object) -> None:
@@ -331,7 +336,14 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 result = service.route(method, url.path, query, body)
                 if isinstance(result, tuple):
                     status, ctype, payload = result
-                    self._send(status, ctype, payload)
+                    if url.path == "/api/preview" and status == 200 and _q(query, "fresh") != "1":
+                        etag = f'"{hashlib.sha1(payload).hexdigest()[:16]}"'
+                        if self.headers.get("If-None-Match") == etag:
+                            self._headers(304, ctype, 0, cache_control="private, max-age=60", etag=etag)
+                            return
+                        self._send(status, ctype, payload, cache_control="private, max-age=60", etag=etag)
+                    else:
+                        self._send(status, ctype, payload)
                 else:
                     self._json(200, result)
             except ApiError as exc:

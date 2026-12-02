@@ -156,6 +156,7 @@ class WidgetRunner:
         self._hidden = False                          # the screen shows a stock page, not our slot
         self._audio: set[library.Widget] = set()      # pages that read the spectrum (`<body data-audio>`)
         self._last_frame: Image.Image | None = None   # the last render of the shown page and when it changed
+        self._last_png: bytes | None = None           # raw PNG of _last_frame, to skip decode/diff when identical
         self._changed_at = 0.0
         self._step = 0                          # press mode: widgets to advance
         self._target: int | None = None         # page mode: the page the knob moved to
@@ -171,6 +172,7 @@ class WidgetRunner:
         self._sending_page: int | None = None          # the host page of the frame being sent
         self._sender: _Sender | None = None
         self._cached: dict[int, float] = {}            # page cache: page index -> upload time
+        self._cache_jpeg: dict[int, tuple[bytes, bytes]] = {}  # page index -> (raw_png, encoded_jpeg)
         self._cache_at = float("-inf")
         self._warm = True                              # upload every page's picture on the next pass
         self._config_stamp = self._stamp()
@@ -258,6 +260,7 @@ class WidgetRunner:
     def _register(self) -> None:
         """Tell the firmware how many pages there are; it answers with the page it shows."""
         self._cached.clear()   # a new count forgets the device's cache; a new order makes it wrong
+        self._cache_jpeg.clear()
         self._warm = True
         if self.paged:
             self.index = min(self.screen.set_pages(len(self.pages)), len(self.pages) - 1)
@@ -310,6 +313,8 @@ class WidgetRunner:
                     index = self._next_index()
                     if index is not None:
                         self.index = index
+                        self._last_png = None
+                        self._last_frame = None
                         self._force.set()
                         self.log(f"widget -> {self.pages[self.index].name}")
                     page = tabs[self.pages[self.index]]
@@ -330,16 +335,28 @@ class WidgetRunner:
                         self._wake.wait(max(0.0, 1.0 - (time.monotonic() - started)))
                         continue
                     page.evaluate("d => window.neos75Update && window.neos75Update(d)", data)
-                    frame = Image.open(io.BytesIO(page.screenshot())).convert("RGB")
+                    raw_png = page.screenshot()
                     force = self._force.is_set()
                     self._force.clear()
-                    if force or self._last_frame is None or self._last_frame.size != frame.size \
-                            or ImageChops.difference(self._last_frame, frame).getbbox() is not None:
-                        self._changed_at = time.monotonic()
-                    self._last_frame = frame
+                    if not force and raw_png == self._last_png and self._last_frame is not None:
+                        frame = self._last_frame
+                        frame_changed = False
+                    else:
+                        frame = Image.open(io.BytesIO(raw_png)).convert("RGB")
+                        frame_changed = (
+                            force
+                            or self._last_frame is None
+                            or self._last_frame.size != frame.size
+                            or ImageChops.difference(self._last_frame, frame).getbbox() is not None
+                        )
+                        if frame_changed:
+                            self._changed_at = time.monotonic()
+                        self._last_png = raw_png
+                        self._last_frame = frame
                     if self._target is not None:
                         continue   # the knob moved while this was rendered: it shows the page it left
-                    self._sender.post(frame, force, self.index if self.paged else None)
+                    if frame_changed or self._sender.shown is None:
+                        self._sender.post(frame, force, self.index if self.paged else None)
                     if time.monotonic() - stats_at >= STATS_S:
                         now = time.monotonic(); dt = now - stats_at
                         f, g, b = self.frames - stats[0], self.regions - stats[1], self.bytes - stats[2]
@@ -389,16 +406,30 @@ class WidgetRunner:
         n = len(self.pages)
         due = [i for i in range(n) if now - self._cached.get(i, float("-inf")) >= CACHE_REFRESH_S]
         due.sort(key=lambda i: min((i - self.index) % n, (self.index - i) % n))
+        shown_live = not (self._hidden and screen is not None)
         for i in due if self._warm else due[:1]:
-            tab = tabs[self.pages[i]]
-            tab.evaluate("d => window.neos75Update && window.neos75Update(d)", {**data, "page_label": library.page_label(i)})
-            img = Image.open(io.BytesIO(tab.screenshot())).convert("RGB")
+            if i == self.index and shown_live and self._last_png is not None and self._last_frame is not None:
+                raw_png, img = self._last_png, self._last_frame
+            else:
+                tab = tabs[self.pages[i]]
+                tab.evaluate("d => window.neos75Update && window.neos75Update(d)",
+                             {**data, "page_label": library.page_label(i)})
+                raw_png = tab.screenshot()
+                img = None
             try:
-                jpeg = encode_jpeg(img, CACHE_QUALITY, optimize=True, max_bytes=screen.cache_slot_bytes)
+                prev = self._cache_jpeg.get(i)
+                if prev is not None and prev[0] == raw_png:
+                    jpeg = prev[1]
+                else:
+                    if img is None:
+                        img = Image.open(io.BytesIO(raw_png)).convert("RGB")
+                    jpeg = encode_jpeg(img, CACHE_QUALITY, optimize=True, max_bytes=screen.cache_slot_bytes)
+                    self._cache_jpeg[i] = (raw_png, jpeg)
                 self._cached[i] = now
                 upload(i, jpeg)
             except (ValueError, FrameRejected) as exc:
                 self._cached.pop(i, None)
+                self._cache_jpeg.pop(i, None)
                 self.log(f"page cache {library.page_label(i)}: {exc}")
         self._warm = False
         self._cache_at = now
@@ -423,21 +454,36 @@ class WidgetRunner:
     def _open(self, page, widget: library.Widget) -> None:  # noqa: ANN001
         """Load a widget (once). Some pages keep the network busy (skins, font CSS), so wait for the load
         event and then give web fonts and Webamp a moment instead of waiting for network idle."""
-        page.goto(widget.url, timeout=20)
         try:
-            page.wait_for_function("document.fonts && document.fonts.status === 'loaded'", timeout=5)
+            page.goto(widget.url, timeout=20 if widget.stem == "hifi_player" else 5)
+        except cdp.CDPError:
+            if widget.stem == "hifi_player":
+                raise
+            # A local file:// page whose external web-font stylesheet stalled: stop waiting and use fallback fonts.
+            with contextlib.suppress(cdp.CDPError):
+                page.send("Page.stopLoading", timeout=2)
+        try:
+            page.wait_for_function("document.fonts && document.fonts.status === 'loaded'", timeout=3)
+            page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
         except Exception:  # noqa: BLE001 - a slow font is not worth blocking the screen
             pass
-        time.sleep(2.5 if widget.stem == "hifi_player" else 0.8)  # Webamp needs longer
+        time.sleep(2.5 if widget.stem == "hifi_player" else 0.05)  # Webamp needs longer
 
     def _show(self, frame: Image.Image, shown: Image.Image | None) -> bool:
         """Bring the screen from `shown` to `frame`: nothing if equal, region frames for the changed parts
         when the firmware has them (`capabilities.region`) and they are small, a full frame otherwise. True
         if the screen now shows `frame`."""
-        if shown is not None and ImageChops.difference(shown, frame).getbbox() is None:
+        if shown is frame:
             return True
         region_ok = self.screen is not None and self.screen.capabilities.region
-        rects = dirty_regions(shown, frame) if region_ok else None
+        if region_ok:
+            rects = dirty_regions(shown, frame)
+            if rects == []:
+                return True
+        else:
+            if shown is not None and shown.size == frame.size and ImageChops.difference(shown, frame).getbbox() is None:
+                return True
+            rects = None
         if rects:
             try:
                 quality = self._quality.get(self.pages[self.index], self.quality)

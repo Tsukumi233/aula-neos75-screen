@@ -12,6 +12,7 @@ TILE = 16
 FULL_SHARE = 0.45          # changed area above this share of the screen: send a full frame
 MAX_REGIONS = 4            # more clusters than this: send a full frame
 MAX_PIXELS = 40960         # firmware limit per region (81920 bytes beside the canvas; the page cache follows)
+_ZERO_TILE_ROW = bytes(TILE * 3)
 
 Rect = tuple[int, int, int, int]   # x, y, w, h
 
@@ -19,22 +20,34 @@ Rect = tuple[int, int, int, int]   # x, y, w, h
 def changed_tiles(previous: Image.Image, current: Image.Image) -> set[tuple[int, int]]:
     """(column, row) of every 16x16 tile that differs (the last row may be a partial tile)."""
     # RGB, not greyscale: a one-step change in one channel would round to 0 in L
-    diff = ImageChops.difference(previous.convert("RGB"), current.convert("RGB"))
+    prev_rgb = previous if previous.mode == "RGB" else previous.convert("RGB")
+    curr_rgb = current if current.mode == "RGB" else current.convert("RGB")
+    diff = ImageChops.difference(prev_rgb, curr_rgb)
     box = diff.getbbox()
     if box is None:
         return set()
-    # Exact per tile (an average would round a one-pixel change away): bands of 16 rows first, then the
-    # tiles inside each changed band's own bounding box.
     w, h = current.size
-    tiles = set()
-    for r in range(box[1] // TILE, -(-box[3] // TILE)):
-        band = diff.crop((0, r * TILE, w, min(h, (r + 1) * TILE))).getbbox()
-        if band is None:
-            continue
-        for c in range(band[0] // TILE, -(-band[2] // TILE)):
-            x0 = c * TILE
-            if diff.crop((x0, r * TILE, min(w, x0 + TILE), min(h, (r + 1) * TILE))).getbbox():
-                tiles.add((c, r))
+    c0, r0 = box[0] // TILE, box[1] // TILE
+    c1, r1 = -(-box[2] // TILE), -(-box[3] // TILE)
+    if c1 - c0 == 1 and r1 - r0 == 1:
+        return {(c0, r0)}
+    x0, y0 = c0 * TILE, r0 * TILE
+    x1, y1 = min(w, c1 * TILE), min(h, r1 * TILE)
+    sub = memoryview(diff.crop((x0, y0, x1, y1)).tobytes())
+    stride = (x1 - x0) * 3
+    tiles: set[tuple[int, int]] = set()
+    for r in range(r0, r1):
+        ry0 = r * TILE - y0
+        ry1 = min(h, (r + 1) * TILE) - y0
+        for c in range(c0, c1):
+            cx0 = (c * TILE - x0) * 3
+            tw3 = (min(w, (c + 1) * TILE) - c * TILE) * 3
+            zero = _ZERO_TILE_ROW if tw3 == TILE * 3 else _ZERO_TILE_ROW[:tw3]
+            for ry in range(ry0, ry1):
+                off = ry * stride + cx0
+                if sub[off:off + tw3] != zero:
+                    tiles.add((c, r))
+                    break
     return tiles
 
 

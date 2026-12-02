@@ -1,11 +1,7 @@
 /* Néos theme: live data drawn on the official Neos75 page backgrounds (design/official, from the official UI
-   pack via tools/ui_pack.py; personal use), in MiSans like the stock firmware's LVGL fonts. */
-@import url("https://cdn.jsdelivr.net/npm/misans@5.0.0/lib/Normal/MiSans-ExtraLight.min.css");
-@import url("https://cdn.jsdelivr.net/npm/misans@5.0.0/lib/Normal/MiSans-Light.min.css");
-@import url("https://cdn.jsdelivr.net/npm/misans@5.0.0/lib/Normal/MiSans-Regular.min.css");
-@import url("https://cdn.jsdelivr.net/npm/misans@5.0.0/lib/Normal/MiSans-Medium.min.css");
-/* Local copy (setup.ps1 copies app/node_modules/misans to design/vendor, not in git): declared last, so it
-   wins when present and the pages render the same offline; missing, the CDN rules above apply. */
+   pack via tools/ui_pack.py; personal use), in MiSans like the stock firmware's LVGL fonts.
+   Local copy (setup.ps1 copies app/node_modules/misans to design/vendor, not in git); status.js falls back to
+   the CDN only when the local font files are absent, avoiding four blocking external requests on every load. */
 @import url("../vendor/misans/Normal/MiSans-ExtraLight.min.css");
 @import url("../vendor/misans/Normal/MiSans-Light.min.css");
 @import url("../vendor/misans/Normal/MiSans-Regular.min.css");

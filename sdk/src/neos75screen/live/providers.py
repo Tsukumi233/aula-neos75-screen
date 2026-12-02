@@ -6,22 +6,113 @@ waits on a slow source. `snapshot()` returns plain JSON-able dicts.
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import math
+import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
+
+for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
+
+class _NvmlGpu:
+    """In-process NVIDIA GPU utilization and temperature via NVML (ctypes or pynvml), avoiding a
+    `nvidia-smi` child process (~60 ms) every two seconds."""
+
+    class _Utilization(ctypes.Structure):
+        _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
+
+    def __init__(self) -> None:
+        self._lib = None
+        self._handle = None
+        self._pynvml = None
+        candidates = (
+            ("nvml.dll", r"C:\Windows\System32\nvml.dll", r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll")
+            if sys.platform == "win32"
+            else ("libnvidia-ml.so.1", "libnvidia-ml.so")
+        )
+        for name in candidates:
+            try:
+                lib = ctypes.WinDLL(name) if sys.platform == "win32" else ctypes.CDLL(name)
+                lib.nvmlInit_v2.argtypes = []
+                lib.nvmlInit_v2.restype = ctypes.c_int
+                lib.nvmlShutdown.argtypes = []
+                lib.nvmlShutdown.restype = ctypes.c_int
+                lib.nvmlDeviceGetHandleByIndex_v2.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)]
+                lib.nvmlDeviceGetHandleByIndex_v2.restype = ctypes.c_int
+                lib.nvmlDeviceGetUtilizationRates.argtypes = [ctypes.c_void_p, ctypes.POINTER(self._Utilization)]
+                lib.nvmlDeviceGetUtilizationRates.restype = ctypes.c_int
+                lib.nvmlDeviceGetTemperature.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)]
+                lib.nvmlDeviceGetTemperature.restype = ctypes.c_int
+                if lib.nvmlInit_v2() != 0:
+                    continue
+                handle = ctypes.c_void_p()
+                if lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(handle)) != 0:
+                    lib.nvmlShutdown()
+                    continue
+                self._lib, self._handle = lib, handle
+                return
+            except Exception:  # noqa: BLE001
+                continue
+        try:
+            import pynvml
+            pynvml.nvmlInit()
+            self._handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            self._pynvml = pynvml
+        except Exception:  # noqa: BLE001
+            self._pynvml = None
+
+    @property
+    def available(self) -> bool:
+        return self._lib is not None or self._pynvml is not None
+
+    def read(self) -> tuple[int, int | None] | None:
+        if self._lib is not None:
+            util = self._Utilization()
+            temp = ctypes.c_uint()
+            if self._lib.nvmlDeviceGetUtilizationRates(self._handle, ctypes.byref(util)) != 0:
+                return None
+            has_temp = self._lib.nvmlDeviceGetTemperature(self._handle, 0, ctypes.byref(temp)) == 0
+            return int(util.gpu), (int(temp.value) if has_temp else None)
+        if self._pynvml is not None:
+            try:
+                u = int(self._pynvml.nvmlDeviceGetUtilizationRates(self._handle).gpu)
+                t = int(self._pynvml.nvmlDeviceGetTemperature(self._handle, 0))
+                return u, t
+            except Exception:  # noqa: BLE001
+                return None
+        return None
+
+    def close(self) -> None:
+        lib, self._lib = self._lib, None
+        if lib is not None:
+            try:
+                lib.nvmlShutdown()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 class SystemProvider:
     """CPU, memory, system-disk usage, network throughput (psutil) and NVIDIA GPU load/temperature."""
+
+    DISK_EVERY_TICKS = 15
 
     def __init__(self, interval: float = 1.0) -> None:
         import psutil
         self._psutil = psutil
         self._interval = interval
         self._data: dict = {"cpu": 0, "mem": 0, "disk": 0, "net": 0.0, "gpu": 0, "temp": None}
-        self._nvidia = shutil.which("nvidia-smi")
+        self._nvml = _NvmlGpu()
+        self._nvidia = None if self._nvml.available else shutil.which("nvidia-smi")
+        self._smi_failures = 0
+        try:
+            self._disk_root = psutil.disk_partitions()[0].mountpoint
+        except Exception:  # noqa: BLE001
+            self._disk_root = os.path.abspath(os.sep)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="neos75-system", daemon=True)
 
@@ -31,33 +122,51 @@ class SystemProvider:
 
     def stop(self) -> None:
         self._stop.set()
+        self._nvml.close()
 
     def snapshot(self) -> dict:
         return dict(self._data)
 
     def _gpu(self) -> tuple[int, int | None]:
-        if not self._nvidia:
-            return 0, None
+        reading = self._nvml.read()
+        if reading is not None:
+            return reading
+        if not self._nvidia or self._smi_failures >= 3:
+            return self._data.get("gpu", 0), self._data.get("temp")
         try:
             out = subprocess.run([self._nvidia, "--query-gpu=utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits"],
                                  capture_output=True, text=True, timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            util, temp = (int(x) for x in out.stdout.strip().splitlines()[0].split(","))
+            util, temp = (round(float(x)) for x in out.stdout.strip().splitlines()[0].split(","))
+            self._smi_failures = 0
             return util, temp
         except Exception:  # noqa: BLE001 - a missing or busy driver just leaves the last value
+            self._smi_failures += 1
             return self._data.get("gpu", 0), self._data.get("temp")
 
     def _run(self) -> None:
         ps = self._psutil
         ps.cpu_percent(None)
         last_net, last_t = ps.net_io_counters(), time.monotonic()
-        tick = 0
+        try:
+            disk = round(ps.disk_usage(self._disk_root).percent)
+        except OSError:
+            disk = 0
+        self._data["disk"] = disk
+        gpu, temp = self._gpu()
+        self._data["gpu"], self._data["temp"] = gpu, temp
+        tick = 1
         while not self._stop.wait(self._interval):
             now = time.monotonic()
             net = ps.net_io_counters()
             rate = (net.bytes_recv - last_net.bytes_recv) / max(1e-3, now - last_t) / 1e6
             last_net, last_t = net, now
+            if tick % self.DISK_EVERY_TICKS == 0:
+                try:
+                    disk = round(ps.disk_usage(self._disk_root).percent)
+                except OSError:
+                    pass
             data = {"cpu": round(ps.cpu_percent(None)), "mem": round(ps.virtual_memory().percent),
-                    "disk": round(ps.disk_usage(ps.disk_partitions()[0].mountpoint).percent), "net": round(rate, 1)}
+                    "disk": disk, "net": round(rate, 1)}
             if tick % 2 == 0:
                 data["gpu"], data["temp"] = self._gpu()
             tick += 1
@@ -214,6 +323,7 @@ class SpectrumProvider:
     BANDS = 24
     RATE = 48000
     SIZE = 2048
+    POLL_S = 0.02
     FLOOR_DB, TOP_DB = -78.0, -18.0
     FALL_S = 0.2
     LVL_FALL_S = 0.25
@@ -269,24 +379,62 @@ class SpectrumProvider:
         except Exception:  # noqa: BLE001 - no soundcard/numpy or no device: the spectrum stays at zero
             return
         window = np.hanning(self.SIZE).astype(np.float32)
-        scale = 2.0 / window.sum()
+        scale = np.float32(2.0 / window.sum())
         bins = self._edges(np)
+        flat_idx = np.concatenate(bins)
+        starts = np.zeros(len(bins), dtype=np.intp)
+        pos = 0
+        for k, b in enumerate(bins):
+            starts[k] = pos
+            pos += len(b)
+        inv_span = np.float32(1.0 / (self.TOP_DB - self.FLOOR_DB))
         ring = np.zeros(self.SIZE, dtype=np.float32)
+        buf = np.empty(self.SIZE, dtype=np.float32)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")   # soundcard warns on every gap ("data discontinuity")
             try:
-                with mic.recorder(samplerate=self.RATE, channels=2, blocksize=self.SIZE // 2) as rec:
+                with mic.recorder(samplerate=self.RATE, channels=2, blocksize=self.SIZE * 2) as rec:
+                    avail = getattr(rec, "_capture_available_frames", None)
                     while not self._stop.is_set():
-                        raw = rec.record(numframes=self.SIZE // 2)
-                        peaks = np.abs(raw).max(axis=0) if len(raw) else np.zeros(2)
+                        if avail is not None:
+                            if self._stop.wait(self.POLL_S):
+                                break
+                            chunks = []
+                            while avail() > 0:
+                                chunk = rec.record(numframes=None)
+                                if len(chunk):
+                                    chunks.append(chunk)
+                            if not chunks:
+                                continue
+                            raw = chunks[0] if len(chunks) == 1 else np.concatenate(chunks, axis=0)
+                        else:
+                            raw = rec.record(numframes=self.SIZE // 2)
+                            if not len(raw):
+                                continue
+                        peaks = np.abs(raw).max(axis=0)
                         left, right = min(1.0, float(peaks[0])), min(1.0, float(peaks[-1]))
-                        block = raw.mean(axis=1).astype(np.float32)
-                        ring = np.concatenate((ring[len(block):], block))[-self.SIZE:]
-                        mag = np.abs(np.fft.rfft(ring * window)) * scale
-                        db = 20 * np.log10(np.maximum(1e-9, np.array([mag[i].max() for i in bins])))
-                        level = np.clip((db - self.FLOOR_DB) / (self.TOP_DB - self.FLOOR_DB), 0, 1)
-                        with self._lock:
-                            self._bands = [max(a, float(b)) for a, b in zip(self._bands, level)]
-                            self._peak = [max(self._peak[0], left), max(self._peak[1], right)]
+                        mono = raw.mean(axis=1, dtype=np.float32)
+                        # Process in hops of SIZE // 2 when multiple packets arrived, keeping full resolution
+                        hop = self.SIZE // 2
+                        offset = max(0, len(mono) - self.SIZE)
+                        for start in range(offset, len(mono), hop):
+                            block = mono[start:start + hop]
+                            n = len(block)
+                            if n >= self.SIZE:
+                                ring[:] = block[-self.SIZE:]
+                            else:
+                                ring[:-n] = ring[n:]
+                                ring[-n:] = block
+                            np.multiply(ring, window, out=buf)
+                            mag = np.abs(np.fft.rfft(buf)) * scale
+                            band_max = np.maximum.reduceat(mag[flat_idx], starts)
+                            db = 20.0 * np.log10(np.maximum(1e-9, band_max))
+                            level = np.clip((db - self.FLOOR_DB) * inv_span, 0.0, 1.0).tolist()
+                            with self._lock:
+                                self._bands = [a if a >= b else b for a, b in zip(self._bands, level)]
+                                if left > self._peak[0]:
+                                    self._peak[0] = left
+                                if right > self._peak[1]:
+                                    self._peak[1] = right
             except Exception:  # noqa: BLE001 - device changed or vanished: stop quietly (zeros)
                 return

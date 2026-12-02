@@ -33,4 +33,15 @@
   const page = window.render;
   window.render = () => { if (page) page(); draw(); };
   draw();
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => {
+      if ([...document.fonts].some(f => f.family.replace(/["']/g, "") === "MiSans")) return;
+      for (const w of ["ExtraLight", "Light", "Regular", "Medium"]) {
+        const l = document.createElement("link");
+        l.rel = "stylesheet";
+        l.href = `https://cdn.jsdelivr.net/npm/misans@5.0.0/lib/Normal/MiSans-${w}.min.css`;
+        document.head.appendChild(l);
+      }
+    });
+  }
 })();

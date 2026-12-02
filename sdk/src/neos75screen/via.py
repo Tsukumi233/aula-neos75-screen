@@ -117,6 +117,9 @@ def _battery_packet() -> bytes:
     return bytes(packet)
 
 
+_BATTERY_PACKET = _battery_packet()
+
+
 class SafeApi:
     """Wraps a `qmk_via_api.KeyboardApi` (or a test fake with the same methods): only `ALLOWED` calls get
     through, keycode writes are checked against `keycodes.forbidden` (except the keycodes in `allow`, the
@@ -125,11 +128,15 @@ class SafeApi:
 
     def __init__(self, api) -> None:  # noqa: ANN001
         self._api = api
+        self._methods: dict[str, object] = {}
         self.allow: frozenset[int] | set[int] = frozenset()
         self.macro_size = 0          # set once read: macro buffer writes must stay inside it
         self.tap_dances = 0          # set once read: tap dance entries that exist
 
     def __getattr__(self, name: str):  # noqa: ANN204
+        cached = self._methods.get(name)
+        if cached is not None:
+            return cached
         if name not in ALLOWED:
             raise ForbiddenCommand(f"{name} is not allowed")
         fn = getattr(self._api, name)
@@ -149,6 +156,7 @@ class SafeApi:
                         continue
                     raise ViaError(f"{name}: {exc}") from exc
             raise AssertionError("unreachable")
+        self._methods[name] = call
         return call
 
     def _check(self, name: str, args: tuple) -> None:
@@ -183,7 +191,7 @@ class SafeApi:
                 raise ForbiddenCommand(f"custom menu value {data[:3]} is not allowed")
         elif name == "hid_send":
             packet = bytes(args[0])
-            if packet != _battery_packet() and not self._tap_dance_packet(packet):
+            if packet != _BATTERY_PACKET and not self._tap_dance_packet(packet):
                 raise ForbiddenCommand("only the battery query and tap dance entries may be sent raw")
 
     def _tap_dance_packet(self, p: bytes) -> bool:
@@ -299,11 +307,19 @@ class Keyboard:
         with self._lock:
             return int(self.api.get_encoder_value(layer, index, clockwise))
 
-    def encoders(self, layers: int | None = None) -> list[list[dict]]:
+    def encoders(self, layers: int | None = None,
+                 keymap: list[list[list[int]]] | None = None) -> list[list[dict]]:
         """[layer][encoder] -> {cw, ccw, press} keycodes (press = the knob's matrix key)."""
         layers = layers or self.layer_count()
-        return [[{"cw": self.encoder(l, e, True), "ccw": self.encoder(l, e, False),
-                  "press": self.keycode(l, *KNOB_PRESS[e])} for e in range(ENCODERS)] for l in range(layers)]
+        out: list[list[dict]] = []
+        for l in range(layers):
+            row: list[dict] = []
+            for e in range(ENCODERS):
+                r, c = KNOB_PRESS[e]
+                press = keymap[l][r][c] if keymap is not None else self.keycode(l, r, c)
+                row.append({"cw": self.encoder(l, e, True), "ccw": self.encoder(l, e, False), "press": press})
+            out.append(row)
+        return out
 
     def lighting(self) -> dict:
         with self._lock:
@@ -317,7 +333,7 @@ class Keyboard:
 
     def battery(self) -> dict | None:
         """{percent, charging} from the keyboard itself (works over 2.4G too); None if it does not answer."""
-        packet = _battery_packet()
+        packet = _BATTERY_PACKET
         try:
             with self._lock:
                 self.api.hid_send(list(packet))
@@ -344,7 +360,8 @@ class Keyboard:
 
     def macro_bytes(self) -> bytes:
         with self._lock:
-            self.macro_info()
+            if not self.api.macro_size:
+                self.macro_info()
             return bytes(self.api.get_macro_bytes())
 
     def macros(self) -> list[list[dict]]:

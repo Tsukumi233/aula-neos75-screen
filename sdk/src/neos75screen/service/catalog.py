@@ -14,6 +14,7 @@ out). Pages written before these tags get their description from `BUILTIN` below
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -57,20 +58,52 @@ _STATUS_OFF = re.compile(r"<body[^>]*\bdata-status=[\"']?off", re.I)
 _TITLE = re.compile(r"<title>([^<]+)</title>", re.I)
 
 
+_DESCRIBE_CACHE: dict[str, tuple[int, int, dict]] = {}
+_GROUPS_CACHE: tuple[Path, Path, tuple[tuple[str, str], ...]] | None = None
+
+
+def _norm(p: Path) -> str:
+    return os.path.normcase(os.path.abspath(p))
+
+
 def _group(path: Path, dirs: Sequence[Path]) -> str:
-    parent = path.parent.resolve()
-    for key, folder in (("neos", library.ROOT / "design" / "neos"), ("classic", library.ROOT / "design" / "widgets"),
-                        ("custom", library.CUSTOM_DIR)):
-        if parent == folder.resolve():
+    global _GROUPS_CACHE
+    roots = (library.ROOT, library.CUSTOM_DIR)
+    if _GROUPS_CACHE is None or _GROUPS_CACHE[:2] != roots:
+        _GROUPS_CACHE = (
+            roots[0],
+            roots[1],
+            (
+                ("neos", _norm(roots[0] / "design" / "neos")),
+                ("classic", _norm(roots[0] / "design" / "widgets")),
+                ("custom", _norm(roots[1])),
+            ),
+        )
+    parent = _norm(path.parent)
+    for key, folder in _GROUPS_CACHE[2]:
+        if parent == folder:
             return key
     return "extra"
 
 
 def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
     """Library entry of one widget: name, title, description, group, options, fps, status bar, file."""
+    cache_key = _norm(path)
+    try:
+        st = path.stat()
+    except OSError:
+        st = None
+    if st is not None:
+        cached = _DESCRIBE_CACHE.get(cache_key)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and cached[2]["name"] == name:
+            out = dict(cached[2])
+            out["path"] = str(path)
+            out["group"] = _group(path, dirs)
+            return out
     info = dict(BUILTIN.get(name, {}))
     try:
-        head = path.read_text(encoding="utf-8", errors="replace")[:16384]
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            head = fh.read(16384)
     except OSError:
         head = ""
     for key, raw in _META.findall(head):
@@ -88,7 +121,7 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
         match = _TITLE.search(head)
         info["title"] = match.group(1).strip() if match else name
     fps = _FPS.search(head)
-    return {
+    entry = {
         "name": name,
         "title": info["title"],
         "description": info.get("description", ""),
@@ -98,8 +131,11 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
         "status_bar": not _STATUS_OFF.search(head),
         "quality": int(q.group(1)) if (q := _QUALITY.search(head)) else None,
         "path": str(path),
-        "mtime": path.stat().st_mtime if path.exists() else 0,
+        "mtime": st.st_mtime if st is not None else 0,
     }
+    if st is not None:
+        _DESCRIBE_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, dict(entry))
+    return entry
 
 
 def widgets(dirs: Sequence[Path] = ()) -> list[dict]:

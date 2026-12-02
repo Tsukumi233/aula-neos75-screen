@@ -26,8 +26,11 @@ class _Stream:
     received: int = 0
 
 
+_ZEROS = bytes(c.REPORT_SIZE)
+
+
 def _require_zero(report: bytes, start: int, what: str) -> None:
-    if any(report[start:]):
+    if start < len(report) and report[start:] != _ZEROS[:len(report) - start]:
         raise ForbiddenPacket(f"{what}: non-zero bytes after offset {start}")
 
 

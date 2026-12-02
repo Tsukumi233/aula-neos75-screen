@@ -533,3 +533,58 @@ def test_screen_knob_turns_mapped_on_the_fake_screen(home: Path) -> None:
     finally:
         engine._screen = engine._fake_device = None
         engine.close()
+
+
+def test_thumbnail_passthrough_lru_and_preview_etag(home: Path, monkeypatch) -> None:  # noqa: ANN001
+    import io as _io
+    from PIL import Image as _Image
+    from neos75screen.service import preview as pv
+
+    buf = _io.BytesIO()
+    _Image.new("RGB", (480, 360), (20, 40, 60)).save(buf, "PNG")
+    png = buf.getvalue()
+    # Full-width request returns the exact bytes without decoding
+    assert pv.thumbnail(png, 480) is png
+    small1 = pv.thumbnail(png, 240)
+    small2 = pv.thumbnail(png, 240)
+    assert small1 is small2 and _Image.open(_io.BytesIO(small1)).size == (240, 180)
+
+    def fake_work(self) -> None:  # noqa: ANN001
+        while True:
+            _, _, item = self._queue.get()
+            if item is None:
+                return
+            _, _, _, future = item
+            if future.set_running_or_notify_cancel():
+                future.set_result(png)
+
+    monkeypatch.setattr(pv.Previewer, "_work", fake_work)
+    previewer = pv.Previewer(home / "previews", log=lambda *_: None)
+    engine = Engine(Settings(run_on_start=False), fake=True, config=home / "pages.json", previewer=previewer,
+                    log_stdout=False)
+    svc = Service(engine, port=0, discovery=home / "service.json")
+    thread = svc.start_background()
+    try:
+        req1 = urllib.request.Request(f"http://127.0.0.1:{svc.port}/api/preview?entry=neos_clock&width=240",
+                                      headers={"X-Neos75-Token": svc.token})
+        with urllib.request.urlopen(req1, timeout=5) as resp:
+            etag = resp.headers.get("ETag")
+            assert resp.status == 200 and etag
+        req2 = urllib.request.Request(f"http://127.0.0.1:{svc.port}/api/preview?entry=neos_clock&width=240",
+                                      headers={"X-Neos75-Token": svc.token, "If-None-Match": etag})
+        assert _raw(svc.port, "/api/preview?entry=neos_clock&width=240",
+                    {"X-Neos75-Token": svc.token, "If-None-Match": etag}) == 304
+    finally:
+        svc.shutdown()
+        thread.join(10)
+
+
+def test_catalog_describe_cache_invalidates_on_edit(tmp_path: Path) -> None:
+    page = tmp_path / "cached_widget.html"
+    page.write_text('<!doctype html><html><head><meta name="neos75:title" content="V1"></head><body></body></html>',
+                    encoding="utf-8")
+    assert catalog.describe("cached_widget", page, [tmp_path])["title"] == "V1"
+    assert catalog.describe("cached_widget", page, [tmp_path])["title"] == "V1"
+    page.write_text('<!doctype html><html><head><meta name="neos75:title" content="Updated Title"></head><body></body></html>',
+                    encoding="utf-8")
+    assert catalog.describe("cached_widget", page, [tmp_path])["title"] == "Updated Title"

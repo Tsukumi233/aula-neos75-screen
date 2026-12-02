@@ -81,6 +81,7 @@ function thumb(src, alt = "") {
   const box = el("div", "thumb");
   const img = el("img");
   img.alt = alt;
+  img.decoding = "async";
   img.dataset.preview = "1";
   img.draggable = false;
   const loading = el("div", "loading");
@@ -183,6 +184,7 @@ function refreshMirror(version) {
   // one image in flight; a newer frame announced meanwhile is fetched when it arrives
   if (version == null || version === S.frameVersion) return;
   S.frameWanted = version;
+  if (document.hidden && !(S.info && S.info.shots)) return;
   if (S.mirrorLoading) return;
   // only the sidebar's little screen is visible outside the screen view: 2 updates a second are enough there
   const wait = (S.mirrorAt || 0) + (S.view === "screen" ? 0 : 500) - Date.now();
@@ -326,7 +328,7 @@ function renderLibrary() {
   const cards = items.map(w => {
     const card = el("div", "card");
     card.draggable = true;
-    card.append(thumb(previewUrl(w.name, "Page 7", 480), w.title));
+    card.append(thumb(previewUrl(w.name, "Page 7", 240), w.title));
     const title = el("div", "title");
     title.append(el("span", null, w.title));
     const add = el("button", "pill add", "添加");
@@ -629,6 +631,9 @@ function wire() {
   $("#d-file").onclick = () => S.drawer && window.neos.showItem(S.drawer.widget.path);
   $("#nav").onclick = e => { const b = e.target.closest(".nav-item"); if (b) showView(b.dataset.view); };
   $(".nav-foot").onclick = () => showView("screen");
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && S.frameWanted != null && S.frameWanted !== S.frameVersion) refreshMirror(S.frameWanted);
+  });
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape" || KB.recording) return;
     if (!$("#drawer").classList.contains("hidden")) { closeDrawer(); return; }
