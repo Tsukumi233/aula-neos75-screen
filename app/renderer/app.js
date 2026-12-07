@@ -8,8 +8,15 @@ const $$ = s => [...document.querySelectorAll(s)];
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
 const MAX_PAGES = 8, STOCK = 6;
+const THEMES = [
+  { id: "hades",  name: "哈迪斯 · 黑", sub: "电泳黑 · 钴蓝点缀", scheme: "dark" },
+  { id: "selene", name: "塞勒涅 · 灰", sub: "阳极枪灰 · 钛银质感", scheme: "dark" },
+  { id: "venus",  name: "维纳斯 · 银", sub: "阳极银 · 玫瑰粉点缀", scheme: "light" },
+  { id: "athena", name: "雅典娜 · 白", sub: "电泳白 · 香槟金点缀", scheme: "light" },
+];
 const S = { info: null, base: "", token: "", status: null, widgets: [], pages: [], filter: "all", drawer: null,
-            frameVersion: -1, logs: [], appSettings: null, view: null };
+            frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, view: null,
+            themePref: document.documentElement.dataset.themePref || "hades" };
 
 const RUNNER = { stopped: ["已停止", ""], starting: ["启动中…", "warn"], running: ["运行中", "ok"], waiting: ["等待设备", "warn"],
                  stopping: ["停止中…", "warn"], error: ["出错", "err"] };
@@ -17,6 +24,65 @@ const DEVICE = { idle: ["未占用（已释放给其他程序）", ""], connecti
                  absent: ["未找到键盘屏幕", "err"], error: ["出错", "err"] };
 const LINK = { bluetooth: "蓝牙", "2.4g": "2.4G 无线", wired: "有线", unknown: "未知连接" };
 const GROUP = { neos: "Néos", custom: "我的页面", classic: "经典", extra: "其他文件夹" };
+
+// --- colorway themes (Hades / Selene / Venus / Athena / System) ------------------------------------------
+const SYSTEM_LIGHT_MQ = window.matchMedia("(prefers-color-scheme: light)");
+function resolveTheme(pref) {
+  if (THEMES.some(t => t.id === pref)) return pref;
+  return SYSTEM_LIGHT_MQ.matches ? "athena" : "hades";
+}
+function applyTheme(pref, { persist = true } = {}) {
+  const valid = pref === "auto" || THEMES.some(t => t.id === pref) ? pref : "hades";
+  const resolved = resolveTheme(valid);
+  const info = THEMES.find(t => t.id === resolved) || THEMES[0];
+  S.themePref = valid;
+  document.documentElement.dataset.themePref = valid;
+  document.documentElement.dataset.theme = resolved;
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) meta.content = valid === "auto" ? "light dark" : info.scheme;
+  try {
+    if (valid === "auto") localStorage.setItem("neos75-theme", "auto");
+    else localStorage.setItem("neos75-theme", valid);
+  } catch { /* ignore storage restrictions */ }
+  renderThemeControls();
+  if (window.neos) {
+    if (persist) window.neos.setAppSettings({ theme: valid }).then(s => { if (s) S.appSettings = s; }).catch(() => {});
+    else if (window.neos.applyThemeChrome) window.neos.applyThemeChrome(resolved).catch(() => {});
+  }
+}
+function renderThemeControls() {
+  const resolved = document.documentElement.dataset.theme || resolveTheme(S.themePref);
+  const dots = $("#theme-dots");
+  if (dots) {
+    dots.replaceChildren(...THEMES.map(t => {
+      const b = el("button", `theme-dot${resolved === t.id ? " active" : ""}`);
+      b.type = "button";
+      b.dataset.themeOpt = t.id;
+      b.title = `${t.name}（${t.sub}）`;
+      b.setAttribute("aria-label", `${t.name}（${t.sub}）`);
+      b.setAttribute("aria-pressed", String(resolved === t.id));
+      b.onclick = () => applyTheme(t.id);
+      return b;
+    }));
+  }
+  const grid = $("#s-themes");
+  if (grid) {
+    const sysNow = SYSTEM_LIGHT_MQ.matches ? "雅典娜白" : "哈迪斯黑";
+    const items = [...THEMES, { id: "auto", name: "跟随系统", sub: `当前：${sysNow}` }];
+    grid.replaceChildren(...items.map(t => {
+      const active = S.themePref === t.id;
+      const card = el("button", `theme-card${active ? " active" : ""}`);
+      card.type = "button";
+      card.setAttribute("role", "radio");
+      card.setAttribute("aria-checked", String(active));
+      const top = el("div", "theme-card-top");
+      top.append(el("span", `theme-swatch ${t.id}`), active ? el("span", "theme-card-check", "使用中") : el("span"));
+      card.append(top, el("div", "theme-card-name", t.name), el("div", "theme-card-sub", t.sub));
+      card.onclick = () => applyTheme(t.id);
+      return card;
+    }));
+  }
+}
 
 // --- API -------------------------------------------------------------------------------------------------
 async function api(method, path, body) {
@@ -200,7 +266,14 @@ function refreshMirror(version) {
     S.mirrorLoading = false;
     if (S.frameWanted !== S.frameVersion) refreshMirror(S.frameWanted);
   };
-  next.onload = () => { $("#mirror-img").src = next.src; $("#nav-mirror").src = next.src; done(); };
+  next.onload = () => {
+    S.mirrorSrc = next.src;
+    $("#mirror-img").src = next.src;
+    $("#nav-mirror").src = next.src;
+    const kbLcd = $("#kb-lcd-img");
+    if (kbLcd) { kbLcd.src = next.src; kbLcd.classList.remove("hidden"); }
+    done();
+  };
   next.onerror = done;
   next.src = url("/api/screen.jpg", { v: version });
 }
@@ -471,6 +544,8 @@ async function drawerPrimary() {
 async function openSettings() {
   const [settings, appSettings] = await Promise.all([api("GET", "/api/settings"), window.neos.appSettings()]);
   S.appSettings = appSettings;
+  if (appSettings.theme && appSettings.theme !== S.themePref) applyTheme(appSettings.theme, { persist: false });
+  else renderThemeControls();
   $("#s-autostart").checked = !!appSettings.autostart;
   $("#s-tray").checked = !!appSettings.closeToTray;
   $("#s-run").checked = !!settings.run_on_start;
@@ -651,6 +726,13 @@ function wire() {
     const s = await act(() => api("PUT", "/api/settings", { extra_dirs: [...current, dir] }), "已添加文件夹");
     if (s) { renderDirs(s.extra_dirs); loadWidgets(); }
   };
+  SYSTEM_LIGHT_MQ.addEventListener("change", () => {
+    if (S.themePref === "auto") applyTheme("auto", { persist: false });
+    else renderThemeControls();
+  });
+  window.addEventListener("storage", e => {
+    if (e.key === "neos75-theme") applyTheme(e.newValue || "hades", { persist: false });
+  });
   window.neos.onServiceExit(code => toast(`屏幕服务已退出（${code}），请重新打开应用`, true));
   window.neos.onServiceRestarted(({ service, code }) => {
     // the app started the service again after it died: new token, new event stream
@@ -701,12 +783,20 @@ window.__shots = {
     renderKb();
   },
   openSettings: () => showView("settings"),
+  setTheme: theme => applyTheme(theme, { persist: false }),
   closeAll: () => { closeDrawer(); KB.target = KB.tdTarget = KB.macroPick = null; },
   scrollLibrary: () => { showView("screen"); $("#content").style.scrollBehavior = "auto"; $("#library-section").scrollIntoView(); },
 };
 
 (async function main() {
   S.info = await window.neos.info();
+  const savedApp = await window.neos.appSettings().catch(() => null);
+  if (savedApp) {
+    S.appSettings = savedApp;
+    applyTheme(savedApp.theme || S.themePref, { persist: false });
+  } else {
+    renderThemeControls();
+  }
   applyArt();
   wire();
   if (!S.info.service) { toast("服务没有启动（见数据文件夹里的 neos75d.log）", true); return; }

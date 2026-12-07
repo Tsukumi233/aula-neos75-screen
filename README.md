@@ -1,113 +1,175 @@
-# AULA Neos75 屏幕
+# AULA Neos75 Screen
 
-让 AULA Neos75（Selene 枪灰）键盘上那块 480×360 小屏，显示电脑实时渲染的页面：时钟、系统负载、正在播放、
-真实音频频谱、磁带、辉光管、你自己的图片或任何网页。转动屏幕旋钮，我们的页面和原厂 6 页排在同一个循环里
-（原厂第 6 页之后是 Page 7、8、9…），体验和原厂页面一样。个人使用，不公开、不商用。
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE)
+[![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#环境要求与兼容性)
+[![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](sdk/pyproject.toml)
+[![Electron](https://img.shields.io/badge/Desktop-Electron-47848F.svg)](app/package.json)
 
-![桌面应用](app/screenshots/01-main.png)
+**中文** | [English](README.en.md)
+
+让 **AULA Neos75** 键盘右侧那块 480×360 屏幕实时显示电脑渲染的任意网页（时钟、系统监控、正在播放、真实音频频谱、磁带、辉光管、自定义图片或你自己的 HTML 页面），同时提供开源桌面端替代官方 Aula Hub 管理整把键盘（按键、双旋钮、宏、高级键、灯光与性能）。
+
+转动屏幕旋钮时，自定义实时页面直接排在原厂 6 页之后（Page 7–14），体验与原厂页面一致；所有实时画面与页缓存仅在屏幕 RAM 中运行，不擦写闪存。
+
+> <!-- TODO: 将截图拖拽到 GitHub 编辑器生成图片链接后，替换此处占位说明 -->
+> **界面预览占位**：待在 GitHub 上传桌面端截图后替换链接（本地可运行 `cd app && npm run shots` 在模拟模式下生成完整界面截图到 `app/screenshots/`）。
+
+## 核心特性
+
+- **实时 480×360 网页上屏**：每个页面都是普通 480×360 HTML/CSS/JS，经由系统 Chrome / Edge 离屏渲染，仅发送变化的 16×16 区域块（区域帧）与页缓存，突破 USB HID 58 KB/s 带宽限制，频谱/表头等局部动效可达 13–47 FPS。
+- **原生旋钮循环（Page 7–14）**：配合屏幕补丁固件，最多挂载 8 个实时页面并入屏幕旋钮循环；支持拖动排序、热更新（约 1 秒生效），无需重启或重新刷写。
+- **替代 Aula Hub 管理键盘**：通过 VIA 12 / Vial 6 协议直接读写键盘本体（有线与 2.4G 接收器均支持）——改键（三层）、双旋钮、16 组宏（支持录制）、4 组高级键（Tap Dance）、44 种灯效、性能与休眠参数，并在首次读取时自动备份配置。
+- **电脑端双旋钮自定义**：屏幕旋钮与音量旋钮各支持 5 种手势（顺时针、逆时针、按下、按住顺时针、按住逆时针），可映射为打开程序/网址、任意快捷键、滚动、缩放、媒体控制或翻页；默认保持原厂行为，不拦截任何输入。
+- **面向 AI Agent 与自动化**：内置本地守护进程 `neos75d`、JSON 输出 CLI `neos75ctl`、本地 HTTP API 与 Agent 技能文档，桌面端支持一键复制技能提示词给 Codex、Cursor、Claude Code 等智能体，界面与智能体操作实时同步。
+- **安全护栏与寿命保护**：所有发往屏幕与键盘的 USB HID 报文均经由白名单守卫（[`guard.py`](sdk/src/neos75screen/guard.py) 与 [`via.py`](sdk/src/neos75screen/via.py) 的 `SafeApi`），拦截出厂重置、Bootloader 跳转与危险键码写入；实时显示全程零闪存写入。
+
+## 环境要求与兼容性
+
+| 项目 | 说明 |
+|---|---|
+| **操作系统** | Windows 10 / 11（64 位） |
+| **硬件** | AULA Neos75 键盘（屏幕 HID `5542:0001`；键盘有线 `1EA7:4884` / 2.4G 接收器 `6D66:8572`，蓝牙不支持 VIA 配置） |
+| **浏览器** | 系统已安装 Chrome 或 Edge（用于离屏渲染页面，无需安装 Playwright） |
+| **原厂屏幕固件** | 桌面端、键盘本体配置（按键/宏/灯光/性能）及电脑端按键/音量旋钮映射**均可直接使用**；实时屏幕页面需要补丁固件 |
+| **补丁屏幕固件** | 当前仅适配原厂屏幕固件构建 `V1.0.3 Sep  6 2026 23:18:16`（见下文[固件与刷写](#固件与刷写)） |
 
 ## 快速开始
 
-1. **安装（一次）**：右键 `setup.ps1` →「使用 PowerShell 运行」。它只在本文件夹里安装：Python 环境
-   `sdk\.venv`、小组件依赖、官方屏幕素材 `design\official`（从 Aula Hub 下载）、桌面应用依赖和本地 MiSans
-   字体。可以反复运行，用来修复。不改系统设置，不刷固件。
-2. **启动**：双击 `Neos75.cmd`。桌面应用会自己启动屏幕服务、连上键盘屏幕，开始显示你选的页面。
-   在应用的「设置」里可以打开开机启动和托盘。
+### 1. 从源码安装与运行
 
-   **或者装成普通 Windows 应用**：`sdk\.venv\Scripts\python tools\build_app.py` 生成
-   `app\dist\Neos75Screen-Setup-<版本>.exe`。双击安装：装到当前用户（不需要管理员），有开始菜单和桌面
-   快捷方式、卸载项；自带 Python 和页面素材，不再依赖本文件夹（只有你在 `design\custom` 写的新页面仍从这里
-   读取）。安装包含官方素材，只给自己用，不要提交或发布。详见 [app/README.md](app/README.md#安装包)。
-3. **用**：转屏幕旋钮，原厂第 6 页之后就是我们的页面；在应用里拖动排序、添加、删除页面，约 1 秒上屏，
-   不用重启，不用刷固件。
-4. **键盘本身**（代替 Aula Hub）：左侧「键盘」一组里改按键、旋钮、宏、高级键、灯光、性能，直接写进键盘。
-   旋钮的每个动作也可以交给电脑端（打开程序、快捷键、按住转动……）；默认全是原厂功能，不拦截任何东西。
+前提：已安装 **Python 3.10+** 与 **Node.js LTS**。
 
-前提：键盘屏幕已经是补丁固件（见下文「固件」）。原厂固件上应用也能打开，但不能显示实时页面。
+1. **一次性初始化环境**：右键 [`setup.ps1`](setup.ps1) →「使用 PowerShell 运行」（或在终端执行 `powershell -ExecutionPolicy Bypass -File setup.ps1`）。
+   - 脚本仅在当前仓库目录内安装 `sdk\.venv`、小组件依赖、桌面端 `app\node_modules`、本地 MiSans 字体，并按需通过 [`tools/ui_pack.py`](tools/ui_pack.py) 从官方源本地解包屏幕底图到 `design\official`（该目录不进 git）。
+   - 可随时重复运行以修复依赖；不修改系统全局设置，也不刷写固件。
+2. **启动桌面应用**：双击 [`Neos75.cmd`](Neos75.cmd)。
+   - 应用会自动拉起本地屏幕服务 `neos75d` 并连接键盘。可在左侧「应用设置」中开启开机自启与关闭到托盘。
+3. **无键盘体验（模拟模式）**：没有接入键盘时也可先试用完整界面与协议模拟：
 
-## 页面
-
-页面就是 480×360 的网页，放进页面库、在应用或命令行里选上（最多 8 页，Page 7–14）就会出现在旋钮循环里。
-
-| 页面 | 内容 |
-|---|---|
-| `neos_clock` / `neos_system` / `neos_player` | 原厂第 3 / 1 / 4 页底图上的时钟、CPU/GPU/内存、正在播放 |
-| `neos_hifi_clock` | 铬圈表盘，红色秒针，日期窗 |
-| `neos_hifi_meters` | CPU / GPU 指针 VU 表，内存、温度、磁盘、网速推子 |
-| `neos_hifi_player` | 正在播放 + 真实 24 段音频频谱（系统声音的环回 FFT，约 13–17 帧/秒） |
-| `neos_nixie` | 千禧年风格的段码时钟，在原厂第 2 页的玻璃胶囊里发银蓝色辉光 |
-| `neos_cassette` | 枪灰色磁带，原厂铬环做卷轴，播放时转动，带量跟随进度 |
-| `neos_photo?src=…` | 你的图片（像原厂第 5 页的自定义图片；`full=1` 全屏） |
-
-所有页面都保留原厂状态栏的电量、连接方式（有状态栏的底图上）和页码。写自己的页面：
-[`design/neos/README.md`](design/neos/README.md)；样式沿用官方 Néos 素材和 MiSans。
-
-命令行：
-
-```bash
-sdk\.venv\Scripts\neos75 pages --list
+```powershell
+cd app
+npm run fake
 ```
 
-```bash
+### 2. 本地构建 Windows 安装包
+
+```powershell
+sdk\.venv\Scripts\python tools\build_app.py
+```
+
+脚本会在 `app\dist\Neos75Screen-Setup-<版本>.exe` 生成当前用户级 NSIS 安装包（无需管理员权限），内置独立 Python 运行时、SDK 与页面，支持开始菜单/桌面快捷方式及标准卸载。详见 [`app/README.md`](app/README.md#安装包)。
+
+> 注意：打包出的安装包会包含本机通过 `tools/ui_pack.py` 解包的官方屏幕底图与 VIA 布局文件，仅用于本机安装或明确接受官方素材风险的分发场景；`app/dist/` 已在 `.gitignore` 中排除。
+
+## 内置页面与自定义开发
+
+页面库中的每个页面都是 480×360 的网页，在桌面端或命令行中选入（最多 8 页，Page 7–14）即可在旋钮循环中切换：
+
+| 页面 | 说明 |
+|---|---|
+| `neos_clock` / `neos_system` / `neos_player` | 沿用原厂第 3 / 1 / 4 页底图的时钟、CPU/GPU/内存监控、正在播放 |
+| `neos_hifi_clock` | 铬圈 Hi-Fi 表盘、红色秒针与日期窗 |
+| `neos_hifi_meters` | CPU / GPU 指针 VU 表，内存、温度、磁盘与网速推子 |
+| `neos_hifi_player` | 正在播放 + 真实 24 段系统音频环回 FFT 频谱（约 13–17 FPS） |
+| `neos_nixie` | 千禧年风格段码时钟，在原厂第 2 页玻璃胶囊中呈银蓝色辉光 |
+| `neos_cassette` | 枪灰色磁带，原厂铬环作卷轴，播放时转动且带量随进度变化 |
+| `neos_photo?src=…` | 自定义图片页（`full=1` 为全屏模式） |
+
+所有带状态栏底图的页面会自动保留原厂电量、充电指示与连接模式状态栏。
+
+常用命令行示例：
+
+```powershell
+# 查看页面库
+sdk\.venv\Scripts\neos75 pages --list
+
+# 选择旋钮循环页面（实时生效）
 sdk\.venv\Scripts\neos75 pages neos_clock neos_hifi_player "neos_photo?src=D:/pictures/a.jpg&full=1"
 ```
 
-## 给智能体
+创建你自己的页面：放到 [`design/custom/`](design/custom/README.md)，或直接执行 `neos75ctl new my_page --title "我的页面"` 生成脚手架；页面规范与数据字段见 [`design/neos/README.md`](design/neos/README.md) 与 [`.claude/skills/neos75-screen/reference.md`](.claude/skills/neos75-screen/reference.md)。
 
-- 桌面应用左栏「给智能体 → 复制提示词」：复制一段技能提示词（就是下面的技能，带上本机的命令行和路径），粘贴给
-  任何智能体（Codex、Cursor、Claude Code 网页版等）就能用
-- Claude Code 技能：[`.claude/skills/neos75-screen/`](.claude/skills/neos75-screen/SKILL.md)（列出/选择页面、写新页面、预览、上屏、旋钮动作；在本仓库里自动生效）
-- 屏幕服务的命令行（`--json` 输出）：`sdk\.venv\Scripts\neos75ctl status --json`
-- 本地 HTTP API：[`sdk/src/neos75screen/service/API.md`](sdk/src/neos75screen/service/API.md)
-- Python SDK：[`sdk/README.md`](sdk/README.md)
+## AI Agent、CLI 与 API
 
-界面和智能体可以同时操作，互相看到变化。
+- **桌面端一键复制提示词**：左侧「给智能体 → 复制提示词」会生成包含本机路径与命令行入口的完整技能说明，直接粘贴给 Codex、Cursor、Claude Code 等智能体即可控制屏幕、编写并预览新页面、调整旋钮映射。
+- **仓库内置 Agent 技能**：[`.claude/skills/neos75-screen/SKILL.md`](.claude/skills/neos75-screen/SKILL.md)。
+- **服务命令行（JSON 输出）**：`sdk\.venv\Scripts\neos75ctl status --json`。
+- **本地 HTTP API**：仅监听 `127.0.0.1`，使用随机 Token 鉴权（`%APPDATA%\neos75screen\service.json`），完整接口见 [`sdk/src/neos75screen/service/API.md`](sdk/src/neos75screen/service/API.md)。
+- **Python SDK**：详见 [`sdk/README.md`](sdk/README.md)。
 
-## 流畅度
+## 流畅度与传输机制
 
-屏幕和电脑之间是 USB HID，每毫秒最多 64 字节（实测约 58 KB/s），这是硬上限。所以电脑只发画面里变化的
-16×16 小块（区域帧）：
+屏幕与电脑之间为全速 USB HID（每毫秒最多 64 字节，实测约 58 KB/s）。为突破带宽瓶颈，渲染器仅编码并发送画面中发生变化的 16×16 瓦片（区域帧），结合补丁固件的 5 ms 节拍、流水线收帧与内存页缓存：
 
-| 内容 | 每帧 | 帧率（真机） |
+| 场景 | 单帧体积 | 实测帧率 |
 |---|---|---|
-| 小区域（电平条） | 0.7 KB | 47 帧/秒 |
-| 频谱（24 条柱） | 约 3.5 KB | 约 13 帧/秒（运行器端到端） |
-| 整屏 | 约 23 KB | 约 2 帧/秒 |
+| 小区域动效（电平条等） | ~0.7 KB | ~47 FPS |
+| 24 段音频频谱 | ~3.5 KB | ~13 FPS（运行器端到端） |
+| 整屏变化 | ~23 KB | ~2 FPS |
 
-当前固件还有：实时页期间 5 ms 节拍（原厂 10 ms）、流水线收帧、**页缓存**：每页的画面预先存在
-屏幕内存里，转旋钮时立即显示（真机解码 5 ms；以前约 0.45 s），随后电脑发来实时画面。
+页缓存会将各实时页首帧保存在屏幕 RAM 中，转动旋钮切页时即时解码上屏（约 5 ms），随后由电脑继续推送实时更新。
 
-## 固件
+## 固件与刷写
 
-实时显示需要补丁固件（只在 RAM 里工作，不写闪存配置；原厂固件完整备份在
-`~/Tools/aula_neos75_backup`，可随时恢复；放在别处时用环境变量 `NEOS75_BACKUP` 指定，
-见 [`firmware/README.md`](firmware/README.md)）。
+> [!WARNING]
+> **本仓库不包含也不分发任何厂商原厂固件二进制。** 刷写固件存在硬件变砖风险，请务必先完整备份自己键盘的原厂固件并妥善保存。
 
-| 版本 | 内容 | 状态 |
-|---|---|---|
-| `1d4c029f` | 实时页面、旋钮、键盘状态、主机分页、区域帧 | 上一版 |
-| `04f09a6d` | 再加 5 ms 节拍、流水线、页缓存 | 上一版 |
-| `1cb11444` | 再加帧页号标签（快速转旋钮时不再闪回上一页） | 上一版（dev） |
-| `2710bdd4` | 发布版：同上，电脑也能转旋钮，开机 60 s 后确认试运行 | 上一版 |
-| `209be02c` | 发布版：再加旋钮接管（屏幕旋钮的转动可以自定义） | **当前屏幕上**（2026-11-09 刷入，真机验收通过） |
+### 支持范围
 
-每个新固件都要你按 SHA 批准后才刷。刷写和检查脚本：`hwtest/run_v3l.py`（沿用 `run_v3k.py`/`run_v3i.py`）（预检、只读备份、写入、20 秒静默、
-功能检查、配置页比对；任何意外自动恢复原厂）。细节：[`docs/FIRMWARE.md`](docs/FIRMWARE.md)、
-[`docs/HWTEST.md`](docs/HWTEST.md)；协议：[`docs/PROTOCOL.md`](docs/PROTOCOL.md)。
+- 当前补丁仅针对屏幕原厂构建 **`V1.0.3 Sep  6 2026 23:18:16`**（App 区 SHA-256：`66679ff2cb06ab5a5e47673f679e14e68bf2082fb6401b3808ca58d7f2e1a40c`）。
+- 补丁生成器与刷写工具会严格校验原厂备份的完整 SHA-256；若你的键盘是其他固件版本，工具会拒绝写入（欢迎提交 [新固件适配 Issue](.github/ISSUE_TEMPLATE/firmware_support.md)）。
+
+### 构建与刷写流程概览
+
+1. **只读备份原厂固件**：将屏幕切入 DFU 模式（需 WinUSB 驱动），使用 [`tools/dfu_probe.py`](tools/dfu_probe.py) 只读导出你键盘的 `bootloader` / `app` / `config` 到备份目录（默认 `~/Tools/aula_neos75_backup`，可通过环境变量 `NEOS75_BACKUP` 指定）。
+2. **本地编译补丁固件**：准备 Arm GNU Toolchain（见 [`firmware/README.md`](firmware/README.md)），运行 `firmware/make_patch.py` 在本地生成补丁镜像，并运行 Unicorn 离线模拟器测试。
+3. **带安全校验的刷写与恢复**：通过 [`hwtest/run_v3l.py`](hwtest/run_v3l.py) 执行刷写（预检、只读备份、SHA 核对、写入、重启 20 秒静默等待、功能验证、配置页比对；任何异常自动回刷原厂备份）。随时可用 [`tools/dfu_restore.py`](tools/dfu_restore.py) 恢复原厂固件。
+
+补丁版本演进（均已在真机验收通过）：
+
+| 版本 | 特性 |
+|---|---|
+| `1d4c029f` | 实时页面、旋钮集成、键盘状态上报、主机多分页（Page 7–14）、区域帧 |
+| `04f09a6d` | 5 ms 节拍、收帧流水线、RAM 页缓存 |
+| `1cb11444` | 帧页号标签（快速转旋钮不再闪回上一页） |
+| `2710bdd4` | Release 试运行确认（开机 60 s 后确认）+ 主机主动翻页命令 |
+| `209be02c` | **当前主线**：新增旋钮接管模式（支持自定义屏幕旋钮转动动作） |
+
+更多技术规格见 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)、[`docs/DESIGN.md`](docs/DESIGN.md)、[`docs/FIRMWARE.md`](docs/FIRMWARE.md) 与 [`docs/HWTEST.md`](docs/HWTEST.md)。
 
 ## 寿命与安全
 
-- 页面、缓存、帧全部在屏幕 RAM 里，不写闪存；旋钮切到我们的页面也不会触发原厂的页号保存。
-- 刷固件本身会擦写一次闪存：所以改进会攒成一个版本、一次刷入。
-- 程序只发白名单里的命令（`sdk/src/neos75screen/guard.py`），不会发出厂重置、DFU 等原厂危险命令。
+- **零闪存磨损（日常使用）**：实时页面、页缓存与帧数据全部留在屏幕 RAM 中，旋钮切入自定义页面也不会触发原厂页号写闪存逻辑。
+- **白名单协议守卫**：屏幕端每个 HID 报必经 [`sdk/src/neos75screen/guard.py`](sdk/src/neos75screen/guard.py)；键盘端所有 VIA/Vial 操作必经 [`sdk/src/neos75screen/via.py`](sdk/src/neos75screen/via.py) 的 `SafeApi`，拒绝发送 Bootloader 跳转、EEPROM 清除、重置或危险键码。
+- 更多安全设计详见 [`SECURITY.md`](SECURITY.md)。
 
-## 目录
+## 仓库目录结构
 
-| 目录 | 内容 |
+| 目录 / 文件 | 说明 |
 |---|---|
-| `app/` | 桌面应用（Electron）：键盘（按键、旋钮、宏、高级键、灯光、性能）、屏幕页面、设置 |
-| `sdk/` | Python SDK、屏幕服务 `neos75d`、命令行 `neos75` / `neos75ctl`、小组件运行器 |
-| `design/neos/` | 页面（官方 Néos 风格）；`design/widgets/` 早期的 Hi-Fi/复古页面 |
-| `firmware/` | 补丁生成器、运行时（C）、模拟器测试 |
-| `hwtest/` | 真机检查和刷写脚本 |
-| `docs/` | 协议、固件、硬件测试记录、产品规划 |
+| `app/` | Electron 桌面应用（键盘配置、屏幕页面编排、托盘与设置） |
+| `sdk/` | Python SDK、屏幕守护服务 `neos75d`、CLI `neos75` / `neos75ctl`、离屏网页渲染器 |
+| `design/neos/` | 官方 Néos 视觉风格的内置 480×360 页面 |
+| `design/widgets/` | 通用 Hi-Fi / 复古风格页面及共享数据脚本 `data.js` |
+| `design/custom/` | 用户自定义页面目录 |
+| `firmware/` | 屏幕补丁生成器、Thumb-2 C 运行时（`runtime.c`）与 Unicorn 模拟器测试 |
+| `hwtest/` | 真机安全刷写、回归验证与诊断脚本 |
+| `tools/` | 离线 DFU 探测/刷写/恢复、官方素材本地解包、安装包构建、本地 CI 检查与 Ghidra 脚本 |
+| `tests/` | SDK 对接真实补丁固件机器码（Unicorn）的集成与压力测试 |
+| `docs/` | 实时协议、固件架构、硬件测试记录与早期产品规划 |
+
+## 参与贡献与变更记录
+
+- 贡献指南与本地测试说明请查看 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
+- 版本变更历史请查看 [`CHANGELOG.md`](CHANGELOG.md)。
+
+## 免责声明
+
+- 本项目为社区独立开源项目，与 **AULA（狼蛛）** 或任何硬件厂商无隶属、合作或官方背书关系。
+- 仓库不包含、不分发任何厂商原厂固件二进制或官方 UI 素材；涉及官方底图与键盘 VIA 定义文件由用户通过脚本按需在本地获取。
+- 刷写非官方固件存在导致设备异常或变砖的固有风险，请充分理解流程并做好完整备份后再操作；使用本软件产生的一切风险由使用者自行承担。
+
+## 许可证
+
+- 本项目源代码采用 **[GNU General Public License v3.0 (GPL-3.0-only)](LICENSE)** 许可证开源。
+- 第三方依赖库及网页组件参考素材的出处与许可证请参见 [`design/SOURCES.md`](design/SOURCES.md) 与 [`sdk/pyproject.toml`](sdk/pyproject.toml)。

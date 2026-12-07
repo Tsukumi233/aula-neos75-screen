@@ -18,11 +18,20 @@ dist/
 build/
 .pytest_cache/
 
-# Agent run logs
+# Local agent tooling / run logs
+.agents/
 **/run.log
 **/final.md
 
-# Renders that contain official UI artwork (design/official): regenerate locally (app: npm run shots)
+# Local hardware test run pointers
+hwtest/current_*_run.txt
+
+# Renders that contain official UI artwork (design/official) or third-party skins: regenerate locally
 app/screenshots/
 design/neos_preview.png
 design/neos_status_*.png
+design/widgets_preview.png
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

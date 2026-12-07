@@ -1,11 +1,19 @@
 {
   "name": "neos75-screen-app",
   "productName": "Neos75 屏幕",
-  "version": "0.3.3",
+  "version": "1.0.0",
   "private": true,
-  "description": "AULA Neos75 键盘屏幕桌面端（个人使用）",
-  "author": "Neos75 Screen",
+  "description": "AULA Neos75 键盘屏幕实时显示与键盘配置桌面端",
+  "author": "Tsukumi",
   "license": "GPL-3.0-only",
+  "homepage": "https://github.com/Tsukumi233/aula-neos75-screen#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Tsukumi233/aula-neos75-screen.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Tsukumi233/aula-neos75-screen/issues"
+  },
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -22,10 +30,10 @@
     "electron-builder": "^26.18.0"
   },
   "build": {
-    "appId": "local.neos75screen",
+    "appId": "io.github.tsukumi233.neos75screen",
     "productName": "Neos75 屏幕",
     "executableName": "Neos75Screen",
-    "copyright": "个人使用",
+    "copyright": "Copyright © 2026 Tsukumi (GPL-3.0-only)",
     "directories": {
       "output": "dist",
       "buildResources": "build"

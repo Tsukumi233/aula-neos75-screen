@@ -16,7 +16,7 @@ Pages are rendered in the system Chrome or Edge, driven over DevTools (sdk live/
 The installer is per-user (no administrator rights), into %LOCALAPPDATA%\\Programs, with Start menu and
 desktop shortcuts and an uninstaller; settings in %APPDATA%\\neos75screen are kept on uninstall.
 
-The installer contains the official artwork: personal use, never commit or publish it (app/dist is ignored).
+The built installer bundles the official artwork unpacked locally (app/dist stays out of git).
 
 Usage: sdk\\.venv\\Scripts\\python tools\\build_app.py [--stage-only]
 """

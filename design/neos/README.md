@@ -3,7 +3,7 @@
 Live widgets drawn on the official Neos75 page artwork, in MiSans like the stock firmware. The artwork is not
 in git: run `python tools/ui_pack.py` once to download the official screen UI pack (Aula Hub file 419) and
 unpack its 96 JPEGs into `design/official/jpg` (page backgrounds, the page 1 / page 6 animations, the boot
-ring sequence, the default wallpaper). Personal use only.
+ring sequence, the default wallpaper). Official artwork stays out of git.
 
 | widget | stock page used | live content |
 |---|---|---|

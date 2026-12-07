@@ -1,6 +1,6 @@
 # Neos75 Screen：产品规划
 
-状态：草案 v1（2026-11-07）。**范围更新：个人学习使用，暂不公开、不商用**；第 7 节的开源与分发策略暂缓，仅在将来决定公开时适用。本文是后续工作的依据；实现细节以 `PROTOCOL.md`、`FIRMWARE.md`、`DESIGN.md` 为准。
+状态：早期规划草案 v1（2026-11-07，历史归档）。项目现已按 **GPL-3.0-only** 开源；实际实现与本文早期设想有所演进（例如后端与桌面端采用 Python SDK + 本地服务 + Electron，且已集成 VIA/Vial 键盘配置），当前状态请以根目录 [`README.md`](../README.md) 及 `PROTOCOL.md`、`FIRMWARE.md`、`DESIGN.md` 为准。
 
 ## 1. 产品是什么
 

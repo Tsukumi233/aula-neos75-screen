@@ -2,9 +2,11 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self'; img-src 'self' file: data: http://127.0.0.1:*; connect-src http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; font-src 'self'">
 <title>Neos75</title>
+<script src="theme-init.js"></script>
 <link rel="stylesheet" href="../node_modules/misans/lib/Normal/MiSans-ExtraLight.min.css">
 <link rel="stylesheet" href="../node_modules/misans/lib/Normal/MiSans-Light.min.css">
 <link rel="stylesheet" href="../node_modules/misans/lib/Normal/MiSans-Regular.min.css">
@@ -20,6 +22,7 @@
     <div class="sim-badge hidden" id="sim-badge" title="界面连着模拟设备（npm run fake / neos75d --fake）：画面、电量、按键都不是你键盘的真实数据">模拟设备 · 不是你的键盘</div>
   </div>
   <div class="art aula" data-art="page2_bg.jpg" data-crop="173,316,290,28"></div>
+  <div class="theme-dots" id="theme-dots" role="group" aria-label="切换键盘配色主题"></div>
   <div class="tb-status" id="tb-status"></div>
 </header>
 
@@ -175,6 +178,10 @@
     <section class="view" data-view="settings">
       <div class="view-head"><div><h2>应用设置</h2><p class="dim">这台电脑上的本应用和屏幕服务。</p></div></div>
       <div class="panel narrow-panel">
+        <div class="setting col">
+          <div><div>外观主题</div><div class="dim">按 AULA Neos75 四款实机配色提取（哈迪斯黑、塞勒涅灰、维纳斯银、雅典娜白），同时联动改键页面的键盘外观</div></div>
+          <div class="theme-grid" id="s-themes" role="radiogroup" aria-label="外观主题"></div>
+        </div>
         <div class="setting"><div><div>开机时启动</div><div class="dim">登录 Windows 后在托盘里启动，并开始显示</div></div>
           <label class="switch"><input type="checkbox" id="s-autostart"><i></i></label></div>
         <div class="setting"><div><div>关闭窗口时隐藏到托盘</div><div class="dim">屏幕继续显示、旋钮动作继续生效；从托盘图标退出</div></div>

@@ -1,10 +1,8 @@
 # 设计素材来源与许可证
 
-范围：**个人学习使用，不公开、不商用**（2026-11-07 用户确认）。仍然登记出处，便于找回原作。
+本项目代码以 **GPL-3.0-only** 开源，不随仓库分发任何厂商官方素材或第三方闭源皮肤文件；本文件登记所有借鉴与改编的第三方设计素材出处与许可声明。
 
-原则：屏幕组件的视觉尽量**改编别人精心手作的作品**，而不是从零设计。只用许可证明确允许修改和再分发的素材；
-每个被采用的素材都在本文件“已采用”表里登记（出处、作者、许可证、改了什么），并在发布包里保留许可声明。
-`design/mockups/` 里的自制样图只作为版式草图，不作为最终视觉。
+原则：屏幕组件的视觉尽量**改编许可证明确允许修改和再分发的开源作品**；每个被采用的素材都在本文件“已采用”表里登记（出处、作者、许可证、改了什么），并在代码注释或分发包中保留许可声明。
 
 ## 1. 可用来源（许可证已核对）
 
@@ -37,9 +35,9 @@ Rainmeter、KWGT、Facer、Wallpaper Engine 上的皮肤（许可多为禁止商
 | Renaissance | 装饰 | [Vintage Ornaments](https://screwylightbulb.itch.io/vintage-ornaments) 的花饰、边框、花体首字母 | 先确认矢量版许可 |
 | 全部 | 天气 | [Meteocons](https://github.com/basmilius/meteocons) | 每个主题选一种风格 |
 
-## 2b. 已下载并渲染的候选（2026-11-07）
+## 2b. 调研记录（2026-11-07）
 
-对比图：`design/candidates_clock_tape.png`、`design/candidates_winamp.png`；源码在 `design/vendor/`（不进 git）。
+早期调研用的对比图与抓取脚本已从仓库移除，此处仅保留出处链接供参考。
 
 - **Winamp 皮肤**（[Winamp Skin Museum](https://skins.webamp.org)，用 [Webamp](https://github.com/captbaritone/webamp) 1.5 在浏览器里渲染；
   皮肤 `https://r2.webampskins.org/skins/<md5>.wsz`，检索接口 `https://api.webamp.org/graphql`）：Hitachi ST-9610
@@ -64,6 +62,6 @@ Rainmeter、KWGT、Facer、Wallpaper Engine 上的皮肤（许可多为禁止商
 | Braun BC17 时钟 | [CodePen](https://codepen.io/paulnoble/pen/gbPGMZZ) | Paul Noble | MIT（CodePen 默认） | `design/widgets/hifi_clock.html` | SCSS 展平、TS 改 JS、去品牌标识、固定 336 px、时间来自数据、加日期栏 |
 | 拟物音箱：VU 表、推子、指示灯 | [CodePen](https://codepen.io/offeringofpie/pen/ogveLjq) | J Lopes (offeringofpie) | MIT（CodePen 默认） | `design/widgets/hifi_system.html` | 表头显示 CPU/GPU、推子显示内存/温度/磁盘/网络、只读、480×360 |
 | Webamp | [GitHub](https://github.com/captbaritone/webamp) | Jordan Eldredge 等 | MIT | `design/widgets/hifi_player.html` | 只用主窗口和均衡器，缩放到 480×360 |
-| Refurbished Hitachi Stereo 皮肤 | [Winamp Skin Museum](https://skins.webamp.org) `53d192b7…` | 原皮肤作者 | 个人使用 | 同上 | 未改动 |
+| Refurbished Hitachi Stereo 皮肤 | [Winamp Skin Museum](https://skins.webamp.org) `53d192b7…` | 原皮肤作者 | 仅运行时按需从外部 URL 加载，仓库不分发 `.wsz` 文件 | 同上 | 未改动 |
 | 辉光管座钟 | [GitHub](https://github.com/rajtilak-2020/nixie-tube-clock) | K Rajtilak | MIT | `design/widgets/retro_clock.html`，`third_party/nixie-tube-clock/` | 去电源按钮、尺寸、时间来自数据、加琥珀色角注 |
 | CSS 磁带 | [CodePen](https://codepen.io/tomhazledine/pen/RwxeVw) | Tom Hazledine | MIT（CodePen 默认） | `design/widgets/retro_player.html`，`src/cassette.scss` | 去内页、琥珀配色、磁带卷按进度变化、加琥珀读数 |

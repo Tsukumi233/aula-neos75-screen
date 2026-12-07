@@ -47,7 +47,7 @@ try {
     }
 } catch { Warn $_; $failed += '浏览器' }
 
-Step '官方屏幕 UI 素材（design\official，个人使用，不进 git）'
+Step '官方屏幕 UI 素材（design\official，不进 git，按需从官方源获取）'
 try {
     if (Test-Path (Join-Path $root 'design\official\jpg\page1_bg.jpg')) { Ok '已存在' }
     else { Run $py @((Join-Path $root 'tools\ui_pack.py')); Ok '已从 Aula Hub 下载并解包' }

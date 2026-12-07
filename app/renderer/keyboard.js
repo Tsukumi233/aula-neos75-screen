@@ -231,29 +231,144 @@ function keyPicker(opts) {
   return box;
 }
 
-// --- keys ------------------------------------------------------------------------------------------------
+// --- keys: physical AULA Neos75 hardware layout ----------------------------------------------------------
+// Matches the real 75% key block (84 keys, 16u × 6u) plus the right-hand dual-knob, 3-media-key,
+// concentric round key (5,9), magnetic NÉOS badge, and 480×360 LCD display module.
+// Does not rely on the external KLE/VIA layout file being present.
+const NEOS75_MAIN_ROWS = [
+  // Row 0 (16u): Esc, F1–F12, PrtSc, Ins, Del
+  [[0, 0, 1, "mod"], [0, 1, 1, "mod"], [0, 2, 1, "mod"], [0, 3, 1, "mod"], [0, 4, 1, "mod"], [0, 5, 1, "mod"],
+   [0, 6, 1, "mod"], [0, 7, 1, "mod"], [0, 8, 1, "mod"], [0, 9, 1, "mod"], [0, 10, 1, "mod"], [0, 11, 1, "mod"],
+   [0, 12, 1, "mod"], [0, 13, 1, "mod"], [3, 13, 1, "mod"], [0, 14, 1, "mod"]],
+  // Row 1 (16u): `, 1–0, -, =, Backspace (2u), Home
+  [[1, 0, 1, "mod"], [1, 1, 1], [1, 2, 1], [1, 3, 1], [1, 4, 1], [1, 5, 1], [1, 6, 1], [1, 7, 1], [1, 8, 1],
+   [1, 9, 1], [1, 10, 1], [1, 11, 1], [1, 12, 1], [1, 13, 2, "mod"], [1, 14, 1, "mod"]],
+  // Row 2 (16u): Tab (1.5u), Q–], \ (1.5u), End
+  [[2, 0, 1.5, "mod"], [2, 1, 1], [2, 2, 1], [2, 3, 1], [2, 4, 1], [2, 5, 1], [2, 6, 1], [2, 7, 1], [2, 8, 1],
+   [2, 9, 1], [2, 10, 1], [2, 11, 1], [2, 12, 1], [2, 13, 1.5, "mod"], [2, 14, 1, "mod"]],
+  // Row 3 (16u): Caps (1.75u), A–', Enter (2.25u), PgUp
+  [[3, 0, 1.75, "mod"], [3, 1, 1], [3, 2, 1], [3, 3, 1], [3, 4, 1], [3, 5, 1], [3, 6, 1], [3, 7, 1], [3, 8, 1],
+   [3, 9, 1], [3, 10, 1], [3, 11, 1], [3, 12, 2.25, "mod"], [3, 14, 1, "mod"]],
+  // Row 4 (16u): LShift (2.25u), Z–/, RShift (1.75u), Up, PgDn
+  [[4, 0, 2.25, "mod"], [4, 1, 1], [4, 2, 1], [4, 3, 1], [4, 4, 1], [4, 5, 1], [4, 6, 1], [4, 7, 1], [4, 8, 1],
+   [4, 9, 1], [4, 10, 1], [4, 11, 1.75, "mod"], [4, 13, 1, "mod"], [4, 14, 1, "mod"]],
+  // Row 5 (16u): LCtrl, LWin, LAlt (1.25u×3), Space (6.25u), RAlt, Fn, RCtrl, Left, Down, Right
+  [[5, 0, 1.25, "mod"], [5, 1, 1.25, "mod"], [5, 2, 1.25, "mod"], [5, 3, 6.25, "mod space"],
+   [5, 6, 1, "mod"], [5, 7, 1, "mod"], [5, 11, 1, "mod"], [5, 12, 1, "mod"], [5, 13, 1, "mod"], [5, 14, 1, "mod"]],
+];
+const MEDIA_GLYPHS = { 0x00AC: "«", 0x00AE: "⏯", 0x00AB: "»" };
+
+function isSpecialCode(code) {
+  return (code >= QK_MACRO && code < QK_MACRO + 0x20) || (code >= QK_TD && code < QK_TD + 0x100);
+}
+
+function makeKeyBtn(k, code, extraCls, opts, displayLabel) {
+  const d = describe(code);
+  const cls = ["kb-key", extraCls, opts.selected(k) ? "sel" : "", code === 1 ? "trns" : "",
+               isSpecialCode(code) ? "special" : ""].filter(Boolean).join(" ");
+  const btn = el("button", cls);
+  btn.type = "button";
+  const lbl = displayLabel != null ? displayLabel : (d.label || "—");
+  btn.append(el("span", "k-lbl", lbl));
+  const knobNote = k.encoder != null
+    ? `（${k.encoder === 1 ? "屏幕" : "音量"}旋钮按下；转动在「旋钮」页设置）` : "";
+  btn.title = `${d.name || d.label || "无"}${knobNote}  [${k.row},${k.col}]`;
+  btn.onclick = () => opts.onKey(k, code);
+  return btn;
+}
+
 function board(opts) {
   // opts: {layer, selected(k) -> bool, onKey(k, code)}
   const s = KB.state, keymap = s.keymap[opts.layer];
-  const layout = s.layout || [...Array(s.rows)].flatMap((_, r) => [...Array(s.cols)].map((__, c) => ({ row: r, col: c, x: c, y: r, w: 1, h: 1 })));
-  const U = 46, width = Math.max(...layout.map(k => k.x + k.w)), height = Math.max(...layout.map(k => k.y + k.h));
-  const wrap = el("div", "kb-board");
-  wrap.style.width = `${width * U}px`; wrap.style.height = `${height * U}px`;
-  for (const k of layout) {
-    const knob = k.encoder != null;
-    const code = keymap[k.row][k.col];
+  const stage = el("div", "kb-stage");
+  const chassis = el("div", "neos-chassis");
+  chassis.append(el("div", "neos-brand", "AULA"));
+
+  const body = el("div", "neos-body");
+
+  // --- Left 75% key well (16u × 6u) ---
+  const mainWell = el("div", "neos-main-well");
+  const keysLayer = el("div", "neos-keys");
+  NEOS75_MAIN_ROWS.forEach((rowDef, y) => {
+    let x = 0;
+    for (const [row, col, w, extra = ""] of rowDef) {
+      const k = { row, col };
+      const code = keymap[row]?.[col] ?? 0;
+      const btn = makeKeyBtn(k, code, extra, opts);
+      Object.assign(btn.style, {
+        left: `calc(${x} * (100% / 16) + 2px)`,
+        top: `calc(${y} * (100% / 6) + 2px)`,
+        width: `calc(${w} * (100% / 16) - 4px)`,
+        height: `calc((100% / 6) - 4px)`,
+      });
+      keysLayer.append(btn);
+      x += w;
+    }
+  });
+  mainWell.append(keysLayer);
+
+  // --- Right control & display module ---
+  const right = el("div", "neos-right");
+
+  // 1. Diagonal dual-knob capsule + 3 vertical status LEDs
+  const knobZone = el("div", "neos-knob-zone");
+  knobZone.append(
+    el("div", "neos-knob-bridge"),
+    el("span", "neos-knob-tag vol", "音量"),
+    el("span", "neos-knob-tag scr", "屏幕"),
+  );
+  const volK = { row: 6, col: 8, encoder: 0 };
+  const scrK = { row: 5, col: 8, encoder: 1 };
+  const volBtn = makeKeyBtn(volK, keymap[6]?.[8] ?? 0, "neos-knob vol-knob", opts);
+  const scrBtn = makeKeyBtn(scrK, keymap[5]?.[8] ?? 0, "neos-knob scr-knob", opts);
+  const leds = el("div", "neos-leds");
+  leds.append(el("i"), el("i"), el("i"));
+  knobZone.append(volBtn, scrBtn, leds);
+
+  // 2. Recessed 3-key circular-dish media strip: (5,10), (6,9), (6,10)
+  const mediaStrip = el("div", "neos-media-strip");
+  for (const [row, col, cls] of [[5, 10, "m1"], [6, 9, "m2"], [6, 10, "m3"]]) {
+    const k = { row, col };
+    const code = keymap[row]?.[col] ?? 0;
     const d = describe(code);
-    const special = (code >= QK_MACRO && code < QK_MACRO + 0x20) || (code >= QK_TD && code < QK_TD + 0x100);
-    const key = el("button", `kb-key${knob ? " knob" : ""}${opts.selected(k) ? " sel" : ""}${code === 1 ? " trns" : ""}${special ? " special" : ""}`);
-    Object.assign(key.style, { left: `${k.x * U}px`, top: `${k.y * U}px`, width: `${k.w * U - 5}px`, height: `${k.h * U - 5}px` });
-    key.textContent = d.label;
-    key.title = `${d.name || d.label}${knob ? `（${k.encoder === 1 ? "屏幕" : "音量"}旋钮按下；转动在「旋钮」）` : ""}`;
-    key.onclick = () => opts.onKey(k, code);
-    wrap.append(key);
+    const glyph = MEDIA_GLYPHS[code] || d.label || "—";
+    const btn = el("button", `kb-key neos-media ${cls}${opts.selected(k) ? " sel" : ""}${code === 1 ? " trns" : ""}${isSpecialCode(code) ? " special" : ""}`);
+    btn.type = "button";
+    btn.append(el("span", "media-disc", glyph));
+    btn.title = `${d.name || d.label || "无"}  [${row},${col}]`;
+    btn.onclick = () => opts.onKey(k, code);
+    mediaStrip.append(btn);
   }
-  const outer = el("div", "kb-board-wrap");
-  outer.append(wrap);
-  return outer;
+
+  // 3. Concentric round key (5,9) + magnetic NÉOS pill badge
+  const midRow = el("div", "neos-mid-row");
+  const roundK = { row: 5, col: 9 };
+  const roundBtn = makeKeyBtn(roundK, keymap[5]?.[9] ?? 0, "neos-round", opts);
+  const badge = el("div", "neos-badge", "NÉOS");
+  badge.title = "磁吸金属铭牌（隐藏式 2.4G 接收器收纳仓）";
+  midRow.append(roundBtn, badge);
+
+  // 4. 4:3 LCD display bezel (shows live screen mirror when running; clicks through to Screen view)
+  const lcd = el("button", "neos-lcd");
+  lcd.type = "button";
+  lcd.title = "点击前往「屏幕页面」配置 480×360 显示内容";
+  const rState = S.status && S.status.runner;
+  const live = rState && rState.state === "running" && rState.frames > 0 && S.mirrorSrc;
+  const lcdImg = el("img");
+  lcdImg.id = "kb-lcd-img";
+  lcdImg.alt = "键盘屏幕预览";
+  if (live) lcdImg.src = S.mirrorSrc;
+  else lcdImg.classList.add("hidden");
+  const lcdFallback = el("div", "neos-lcd-fallback");
+  lcdFallback.append(document.createTextNode("NÉOS"), el("span", null, rState && rState.label ? rState.label : "480×360 屏幕"));
+  lcd.append(lcdFallback, lcdImg, el("span", "neos-lcd-badge", "屏幕设置 →"));
+  lcd.onclick = () => showView("screen");
+
+  right.append(knobZone, mediaStrip, midRow, lcd);
+  body.append(mainWell, right);
+  chassis.append(body);
+  stage.append(chassis);
+  return stage;
 }
 
 function renderKeys() {
@@ -275,7 +390,19 @@ function renderKeys() {
     if (goKnob) picker.querySelector(".kb-picker-head").insertBefore(goKnob, picker.querySelector(".kb-picker-head .round"));
     parts.push(picker);
   } else {
-    parts.push(el("div", "dim kb-hint", "▽ = 透明（用下层的键）。金色边框的是宏或高级键。旋钮的转动在「旋钮」里设置。"));
+    const legend = el("div", "kb-legend");
+    const item = (dotCls, text) => {
+      const span = el("span", "kb-legend-item");
+      if (dotCls) span.append(el("i", `kb-legend-dot ${dotCls}`));
+      span.append(document.createTextNode(text));
+      return span;
+    };
+    legend.append(
+      item("sel", "点击任意按键、旋钮按下或右侧多媒体键即可改键"),
+      item("special", "金色边框：宏或高级键"),
+      item("", "▽：透明（沿用下层） · 旋钮转动在「旋钮」页配置 · 点击右下角屏幕直达「屏幕页面」"),
+    );
+    parts.push(legend);
   }
   return parts;
 }
@@ -901,7 +1028,7 @@ function renderDevice() {
   add("连接", s.simulated ? "模拟键盘（不是你的键盘）" : LINK_NAMES[s.connection] || s.connection);
   add("电量", s.battery ? `${s.battery.percent}%${s.battery.charging ? " · 充电中" : ""}` : "—");
   add("协议", `VIA ${s.protocol} · Vial`);
-  add("按键", `${s.layers} 层 · 矩阵 ${s.rows}×${s.cols}${s.layout ? " · 官方布局" : " · 没找到官方布局，按矩阵显示"}`);
+  add("按键", `${s.layers} 层 · 矩阵 ${s.rows}×${s.cols} · 内置 Neos75 实物布局`);
   add("宏", s.macro_space ? `${s.macro_space.count} 个 · 已用 ${s.macro_space.used} / ${s.macro_space.size} 字节` : "—");
   add("高级键", s.tap_dances ? `${s.tap_dances.length} 个` : "—");
   add("固件版本", "键盘不提供读取（官方驱动也读不到）");

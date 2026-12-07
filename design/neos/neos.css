@@ -1,5 +1,5 @@
-/* Néos theme: live data drawn on the official Neos75 page backgrounds (design/official, from the official UI
-   pack via tools/ui_pack.py; personal use), in MiSans like the stock firmware's LVGL fonts.
+/* Néos theme: live data drawn on the official Neos75 page backgrounds (design/official, unpacked locally via
+   tools/ui_pack.py; not in git), in MiSans like the stock firmware's LVGL fonts.
    Local copy (setup.ps1 copies app/node_modules/misans to design/vendor, not in git); status.js falls back to
    the CDN only when the local font files are absent, avoiding four blocking external requests on every load. */
 @import url("../vendor/misans/Normal/MiSans-ExtraLight.min.css");

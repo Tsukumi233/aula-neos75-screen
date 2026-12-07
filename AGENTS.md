@@ -3,13 +3,17 @@
 Guidance for coding agents (Claude Code, Codex, Cursor and others) working in this repository.
 `CLAUDE.md` is a symlink to this file.
 
-Personal project: drive the 480×360 screen of an AULA Neos75 keyboard from the PC (live HTML pages in the screen
+Open-source project (GPL-3.0-only): drive the 480×360 screen of an AULA Neos75 keyboard from the PC (live HTML pages in the screen
 knob's cycle, after the 6 stock pages), customize both knobs, and replace the vendor's Aula Hub for the keyboard
 itself. Docs and UI text are Chinese; reply to the user in Chinese.
 
 ## Commands (Windows, from the repo root)
 
 ```bash
+# Local CI check (hygiene, syntax, Markdown links, and SDK tests; no GitHub Actions workflow)
+sdk/.venv/Scripts/python tools/ci_check.py
+sdk/.venv/Scripts/python tools/ci_check.py --fast                            # static/hygiene only
+
 # SDK / service tests (sdk/.venv; setup.ps1 creates it, or: pip install -e "sdk[widgets,check,test]")
 sdk/.venv/Scripts/python -m pytest -q sdk/tests
 sdk/.venv/Scripts/python -m pytest -q sdk/tests/test_via.py::test_reads      # one test

@@ -5,10 +5,23 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "neos75screen"
 version = "0.1.0"
-description = "Host SDK for the realtime screen protocol of a patched AULA Neos75 keyboard screen"
+description = "Host SDK, local service, and CLI for the AULA Neos75 keyboard screen and VIA/Vial keyboard control"
 readme = "README.md"
 license = "GPL-3.0-only"
+authors = [{ name = "Tsukumi" }]
 requires-python = ">=3.10"
+keywords = ["aula", "neos75", "keyboard", "hid", "screen", "via", "vial", "qmk"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Win32 (MS Windows)",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Hardware",
+]
 dependencies = [
     "hidapi>=0.14",
     "pillow>=10.1",
@@ -24,6 +37,11 @@ gpu = ["nvidia-ml-py>=12"]
 widgets = ["psutil>=5.9", "winrt-Windows.Media.Control>=2", "pycaw>=20240316", "soundcard>=0.4", "numpy>=1.24"]  # live widget pages (Windows); rendered in Chrome/Edge over DevTools (live/cdp.py)
 check = ["playwright>=1.40"]  # `neos75ctl check`: console errors and failed requests of a page
 test = ["pytest>=7", "numpy>=1.24", "psutil>=5.9"]
+
+[project.urls]
+Homepage = "https://github.com/Tsukumi233/aula-neos75-screen"
+Repository = "https://github.com/Tsukumi233/aula-neos75-screen"
+Issues = "https://github.com/Tsukumi233/aula-neos75-screen/issues"
 
 [project.scripts]
 neos75 = "neos75screen.cli:main"

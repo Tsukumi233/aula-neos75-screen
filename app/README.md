@@ -1,11 +1,12 @@
 # Neos75 屏幕（桌面端）
 
-AULA Neos75 的桌面程序（个人使用），代替 Aula Hub：键盘本身（按键、旋钮、宏、高级键、灯光、性能）和
+AULA Neos75 的开源桌面程序，代替 Aula Hub：键盘本身（按键、旋钮、宏、高级键、灯光、性能）和
 我们做的屏幕实时页面（Page 7–14）并列在左侧导航里，外加开机启动和托盘。界面沿用原厂 Néos 风格：黑底、
-发丝线胶囊、MiSans 细体，品牌标识和原厂页面缩略图直接取自官方 UI 包（`design/official`，用
-`python tools/ui_pack.py` 下载；没有时用文字代替）。
+发丝线胶囊、MiSans 细体，品牌标识和原厂页面缩略图按需取自本机解包的官方 UI 包（`design/official`，用
+`python tools/ui_pack.py` 获取，不进 git；没有时自动用文字代替）。
 
-![按键](screenshots/05-keys.png)
+> <!-- TODO: 将截图拖拽到 GitHub 编辑器生成图片链接后，替换此处占位说明 -->
+> **界面截图占位**：待上传截图后替换链接（本地可运行 `npm run shots` 在模拟模式下生成完整截图到 `screenshots/`）。
 
 ## 启动
 
@@ -87,8 +88,8 @@ npm run fake       # 仅演示/开发：模拟设备，不需要键盘
 sdk\.venv\Scripts\python tools\build_app.py
 ```
 
-在仓库根目录运行，生成 `app/dist/Neos75Screen-Setup-<版本>.exe`（约 200 MB，含官方素材：只给自己用，`dist/`
-不进 git）。脚本做这些事：
+在仓库根目录运行，生成 `app/dist/Neos75Screen-Setup-<版本>.exe`（约 200 MB；`dist/`
+不进 git，且包含本机解包的官方底图素材）。脚本做这些事：
 
 - 下载和 `sdk/.venv` 同版本的官方 Python 嵌入版，把 SDK 和小组件依赖（psutil、媒体信息、音频采集、numpy）
   装进去，放在 `resources/python`；

@@ -1,4 +1,4 @@
-"""Download and unpack the official Neos75 screen UI pack (personal use; vendor files stay out of git).
+"""Download and unpack the official Neos75 screen UI pack locally (vendor files stay out of git).
 
 The Aula Hub lists it for the screen device (vid 0x5542, pid 1) as file 419,
 "2915-ZG06_2_31_V20_NEOS_SCREEN_UI_20260615.bin" ("屏幕UI部分固件", V3.03). Layout: a 0x40-byte text banner

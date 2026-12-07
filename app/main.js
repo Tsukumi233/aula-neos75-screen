@@ -4,7 +4,7 @@
 // come from resources/design (NEOS75_ROOT).
 // Flags: --fake (service with the fake screen), --hidden (start in the tray; used for autostart),
 //        --shots=DIR (take GUI screenshots into DIR and quit).
-const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, shell, clipboard } = require("electron");
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, shell, clipboard, nativeTheme } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
@@ -27,9 +27,26 @@ let win = null, tray = null, child = null, service = null, serviceReady = null, 
 let deliberate = false;          // stopService is ending the service: do not restart it
 const crashes = [];              // times of unexpected exits, to give up on a crash loop
 
-// --- app settings (window/tray behaviour; the service has its own settings.json) ---------------------
+const THEME_CHROME = {
+  hades:  { bg: "#08090b", overlay: "#0e0f13", symbol: "#d4d6dc" },
+  selene: { bg: "#17191c", overlay: "#1f2227", symbol: "#e2e5ea" },
+  venus:  { bg: "#e4e6ea", overlay: "#eceef2", symbol: "#2a2e35" },
+  athena: { bg: "#f4f4f6", overlay: "#fafafb", symbol: "#242428" },
+};
+function resolveThemeChrome(pref) {
+  const key = THEME_CHROME[pref] ? pref : (nativeTheme.shouldUseDarkColors ? "hades" : "athena");
+  return THEME_CHROME[key];
+}
+function applyWindowTheme(pref) {
+  if (!win || win.isDestroyed()) return;
+  const c = resolveThemeChrome(pref);
+  try { win.setBackgroundColor(c.bg); } catch { /* ignore */ }
+  try { win.setTitleBarOverlay({ color: c.overlay, symbolColor: c.symbol, height: 55 }); } catch { /* ignore */ }
+}
+
+// --- app settings (window/tray/theme behaviour; the service has its own settings.json) ----------------
 function readAppSettings() {
-  const defaults = { closeToTray: true };
+  const defaults = { closeToTray: true, theme: "hades" };
   try { return { ...defaults, ...JSON.parse(fs.readFileSync(appSettingsPath(), "utf8")) }; } catch { return defaults; }
 }
 function writeAppSettings(s) {
@@ -213,10 +230,11 @@ function iconImage(size) {
 }
 
 function createWindow() {
+  const chrome = resolveThemeChrome(readAppSettings().theme);
   win = new BrowserWindow({
     width: SHOTS ? 1440 : 1360, height: SHOTS ? 900 : 880, minWidth: 1120, minHeight: 720,
-    backgroundColor: "#000000", show: !HIDDEN && !SHOTS, title: FAKE ? "Neos75 屏幕（模拟设备）" : "Neos75 屏幕", icon: iconImage(256),
-    titleBarStyle: "hidden", titleBarOverlay: { color: "#000000", symbolColor: "#cfcfcf", height: 44 },
+    backgroundColor: chrome.bg, show: !HIDDEN && !SHOTS, title: FAKE ? "Neos75 屏幕（模拟设备）" : "Neos75 屏幕", icon: iconImage(256),
+    titleBarStyle: "hidden", titleBarOverlay: { color: chrome.overlay, symbolColor: chrome.symbol, height: 55 },
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true,
                       backgroundThrottling: !SHOTS },
   });
@@ -272,6 +290,10 @@ ipcMain.handle("app-settings", () => ({ ...readAppSettings(), autostart: app.get
 ipcMain.handle("set-app-settings", (_e, changes) => {
   const s = { ...readAppSettings() };
   if (typeof changes.closeToTray === "boolean") s.closeToTray = changes.closeToTray;
+  if (typeof changes.theme === "string" && (changes.theme === "auto" || THEME_CHROME[changes.theme])) {
+    s.theme = changes.theme;
+    applyWindowTheme(s.theme);
+  }
   writeAppSettings(s);
   if (typeof changes.autostart === "boolean" && !SHOTS) {
     // starts this app hidden in the tray at login; the app starts the service
@@ -280,6 +302,7 @@ ipcMain.handle("set-app-settings", (_e, changes) => {
   }
   return { ...s, autostart: app.getLoginItemSettings({ args: app.isPackaged ? ["--hidden"] : [path.resolve(__dirname), "--hidden"] }).openAtLogin };
 });
+ipcMain.handle("apply-theme-chrome", (_e, theme) => { applyWindowTheme(theme); });
 ipcMain.handle("show-item", (_e, p) => shell.showItemInFolder(p));
 ipcMain.handle("open-path", (_e, p) => shell.openPath(p));
 ipcMain.handle("copy-agent-prompt", () => { const text = agentPrompt(); clipboard.writeText(text); return text; });
@@ -338,6 +361,13 @@ async function takeShots() {
     await wait(900);
     await shot(file);
   }
+  for (const [theme, file] of [["selene", "13-theme-selene.png"], ["venus", "14-theme-venus.png"], ["athena", "15-theme-athena.png"]]) {
+    await run(`window.__shots.setTheme('${theme}'); window.__shots.view('keys')`);
+    await run("window.__shots.keyboardReady()");
+    await wait(600);
+    await shot(file);
+  }
+  await run("window.__shots.setTheme('hades')");
   quitting = true;
   app.quit();
 }
@@ -355,6 +385,10 @@ if (!app.requestSingleInstanceLock()) {
     else showWindow();
   });
   app.whenReady().then(async () => {
+    nativeTheme.on("updated", () => {
+      const pref = readAppSettings().theme;
+      if (pref === "auto") applyWindowTheme("auto");
+    });
     if (!SHOTS) { try { adoptDevAutostart(); } catch { /* keep the old entry */ } }
     serviceReady = ensureService().then(s => (service = s));
     if (!HIDDEN || SHOTS) createWindow();   // load renderer in parallel while the service starts

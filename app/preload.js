@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("neos", {
   pickFolder: () => ipcRenderer.invoke("pick-folder"),
   appSettings: () => ipcRenderer.invoke("app-settings"),
   setAppSettings: changes => ipcRenderer.invoke("set-app-settings", changes),
+  applyThemeChrome: theme => ipcRenderer.invoke("apply-theme-chrome", theme),
   showItem: p => ipcRenderer.invoke("show-item", p),
   openPath: p => ipcRenderer.invoke("open-path", p),
   copyAgentPrompt: () => ipcRenderer.invoke("copy-agent-prompt"),

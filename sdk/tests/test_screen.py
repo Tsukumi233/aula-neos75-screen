@@ -318,7 +318,8 @@ def test_stream_accepts_jpeg_bytes_and_limits_fps(connect: Connect) -> None:
     jpeg = encode_jpeg(gradient())
     start = time.monotonic()
     stats = screen.stream([jpeg] * 4, fps=20)
-    assert stats.shown == 4 and time.monotonic() - start >= 0.14
+    # 3 intervals at 20 fps = 0.15 s; allow Windows ~15.6 ms monotonic clock quantization
+    assert stats.shown == 4 and time.monotonic() - start >= 0.12
     assert len(fake.shown) == 4
 
 

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 文档与协议说明
+    url: https://github.com/Tsukumi233/aula-neos75-screen/tree/main/docs
+    about: 查看屏幕实时协议、固件架构与 API 文档
