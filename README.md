@@ -1,7 +1,7 @@
 # AULA Neos75 Screen
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE)
-[![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#环境要求与兼容性)
+[![Platform: Windows / macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-0078D6.svg)](#环境要求与兼容性)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](sdk/pyproject.toml)
 [![Electron](https://img.shields.io/badge/Desktop-Electron-47848F.svg)](app/package.json)
 
@@ -27,7 +27,7 @@
 
 | 项目 | 说明 |
 |---|---|
-| **操作系统** | Windows 10 / 11（64 位） |
+| **操作系统** | Windows 10 / 11（64 位）、macOS（Apple Silicon arm64） |
 | **硬件** | AULA Neos75 键盘（屏幕 HID `5542:0001`；键盘有线 `1EA7:4884` / 2.4G 接收器 `6D66:8572`，蓝牙不支持 VIA 配置） |
 | **浏览器** | 系统已安装 Chrome 或 Edge（用于离屏渲染页面，无需安装 Playwright） |
 | **原厂屏幕固件** | 桌面端、键盘本体配置（按键/宏/灯光/性能）及电脑端按键/音量旋钮映射**均可直接使用**；实时屏幕页面需要补丁固件 |
@@ -60,6 +60,22 @@ sdk\.venv\Scripts\python tools\build_app.py
 脚本会在 `app\dist\Neos75Screen-Setup-<版本>.exe` 生成当前用户级 NSIS 安装包（无需管理员权限），内置独立 Python 运行时、SDK 与页面，支持开始菜单/桌面快捷方式及标准卸载。详见 [`app/README.md`](app/README.md#安装包)。
 
 > 注意：打包出的安装包会包含本机通过 `tools/ui_pack.py` 解包的官方屏幕底图与 VIA 布局文件，仅用于本机安装或明确接受官方素材风险的分发场景；`app/dist/` 已在 `.gitignore` 中排除。
+
+### 3. 在 Apple Silicon Mac 上运行与打包
+
+打开 DMG，将 Neos75Screen 拖入「应用程序」。安装版内置 Python 和 SDK，页面渲染需要本机有 Chrome、Edge、Brave 或 Chromium。设置和日志保存在 `~/Library/Application Support/neos75screen`，预览缓存在 `~/Library/Caches/neos75screen/previews`。系统监控可显示 CPU、内存、磁盘和下载速度。电脑端旋钮动作、Windows 媒体会话和系统音频频谱仅在 Windows 上可用。
+
+从源码开发时，在仓库根目录运行：
+
+```bash
+uv venv --python 3.12 sdk/.venv
+uv pip install --python sdk/.venv/bin/python -e 'sdk[widgets,check,test]'
+(cd app && npm install)
+sdk/.venv/bin/python tools/ci_check.py
+(cd app && npm run fake)
+```
+
+构建前准备好本地素材 `design/official/jpg` 和 `design/vendor/misans/Normal`，将 VIA 布局文件放入 `design/official`。运行 `sdk/.venv/bin/python tools/build_app.py` 后，DMG 和 ZIP 位于 `app/dist`。首次构建时 uv 下载独立的 arm64 Python。默认使用本机临时签名（ad hoc），未做 Apple 公证。
 
 ## 内置页面与自定义开发
 

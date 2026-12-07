@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-FORBIDDEN_EXTS = {".bin", ".hex", ".dfu"}
+FORBIDDEN_EXTS = {".bin", ".hex", ".dfu", ".dmg", ".zip"}
 FORBIDDEN_PREFIXES = (
     "firmware/analysis/",
     "firmware/build/",
@@ -28,6 +28,7 @@ FORBIDDEN_PREFIXES = (
     "design/official/",
     "design/vendor/",
     "app/dist/",
+    "app/build/",
     "app/screenshots/",
     ".agents/",
 )

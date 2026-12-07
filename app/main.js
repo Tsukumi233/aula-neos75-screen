@@ -8,18 +8,21 @@ const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, shell, cli
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
+const { pathToFileURL } = require("url");
 const { spawn, execFileSync } = require("child_process");
 
+const MAC = process.platform === "darwin";
+const WINDOWS = process.platform === "win32";
 const PACKAGED = app.isPackaged;
 const ROOT = PACKAGED ? process.resourcesPath : path.resolve(__dirname, "..");
 const ARGS = process.argv.slice(1);
 const FAKE = ARGS.includes("--fake") || process.env.NEOS75_FAKE === "1";
-const HIDDEN = ARGS.includes("--hidden");
+const HIDDEN = ARGS.includes("--hidden") || (MAC && PACKAGED && app.getLoginItemSettings().wasOpenedAtLogin);
 const QUIT = ARGS.includes("--quit");      // ask the running app to quit (the installer, before replacing files)
 const SHOTS = (ARGS.find(a => a.startsWith("--shots=")) || "").slice(8) || null;
 const ART = path.join(ROOT, "design", "official", "jpg");
 
-const dataDir = () => process.env.NEOS75_HOME || path.join(process.env.APPDATA || app.getPath("appData"), "neos75screen");
+const dataDir = () => process.env.NEOS75_HOME || path.join((WINDOWS && process.env.APPDATA) || app.getPath("appData"), "neos75screen");
 const discoveryPath = () => path.join(dataDir(), "service.json");
 const appSettingsPath = () => path.join(dataDir(), "app.json");
 
@@ -41,6 +44,7 @@ function applyWindowTheme(pref) {
   if (!win || win.isDestroyed()) return;
   const c = resolveThemeChrome(pref);
   try { win.setBackgroundColor(c.bg); } catch { /* ignore */ }
+  if (!WINDOWS) return;
   try { win.setTitleBarOverlay({ color: c.overlay, symbolColor: c.symbol, height: 55 }); } catch { /* ignore */ }
 }
 
@@ -83,6 +87,7 @@ function buildInfo() {
 }
 
 function pythonPath() {
+  if (MAC) return PACKAGED ? path.join(ROOT, "python", "bin", "python3") : path.join(ROOT, "sdk", ".venv", "bin", "python");
   if (PACKAGED) return path.join(ROOT, "python", "python.exe");
   const venv = path.join(ROOT, "sdk", ".venv", "Scripts", "python.exe");
   return fs.existsSync(venv) ? venv : "python";
@@ -92,7 +97,7 @@ function pythonPath() {
 // installed) with this computer's paths, so any agent knows the screen after one paste.
 function agentPrompt() {
   const repo = PACKAGED ? buildInfo().repo : ROOT;
-  const venvCtl = repo && path.join(repo, "sdk", ".venv", "Scripts", "neos75ctl.exe");
+  const venvCtl = repo && path.join(repo, "sdk", ".venv", MAC ? "bin" : "Scripts", MAC ? "neos75ctl" : "neos75ctl.exe");
   const fromRepo = !!venvCtl && fs.existsSync(venvCtl);
   const base = fromRepo ? repo : ROOT;
   const skillDir = fromRepo ? path.join(repo, ".claude", "skills", "neos75-screen") : path.join(ROOT, "skill");
@@ -100,7 +105,7 @@ function agentPrompt() {
   const skill = fs.readFileSync(path.join(skillDir, "SKILL.md"), "utf8").replace(/\r\n/g, "\n")
     .replace(/^---\n[\s\S]*?\n---\n+/, "")
     .replace(/\]\(reference\.md\)/g, `](${reference})`);
-  const cli = fromRepo ? venvCtl : `"${path.join(ROOT, "python", "python.exe")}" -m neos75screen.service.cli`;
+  const cli = fromRepo ? venvCtl : `"${pythonPath()}" -B -m neos75screen.service.cli`;
   const env = [
     `- 工作目录：${base}（下文的相对路径都相对于它，命令也在这里运行）`,
     `- 命令行：${cli}（下文的 \`sdk/.venv/Scripts/neos75ctl\` 和 \`neos75ctl\` 都指它）`,
@@ -108,8 +113,28 @@ function agentPrompt() {
   ];
   if (!fromRepo) env.push(
     `- 这是安装版：运行命令前设置环境变量 NEOS75_ROOT=${ROOT}；没有 \`check\`，新页面用 \`preview --offline\` 检查`);
+  if (MAC && !fromRepo) env.push(
+    `- 自定义页面目录：${process.env.NEOS75_CUSTOM || path.join(dataDir(), "design", "custom")}。运行 CLI 前把 NEOS75_CUSTOM 设为此目录。`);
   return ["你可以操作这台电脑上 AULA Neos75 键盘的屏幕和两个旋钮。照下面的技能说明做，先运行 status 看当前状态。",
           "", "本机环境：", ...env, "", "---", "", skill.trimEnd(), ""].join("\n");
+}
+
+// Keep user-authored HTML outside the signed app. Its ../neos and ../widgets links continue
+// to resolve after the user moves or updates the app.
+function macCustomDir() {
+  const design = path.join(dataDir(), "design");
+  const bundled = path.join(ROOT, "design");
+  const custom = path.join(design, "custom");
+  fs.mkdirSync(design, { recursive: true });
+  for (const name of ["neos", "widgets", "official", "vendor"]) {
+    const link = path.join(design, name), target = path.join(bundled, name);
+    const existing = fs.lstatSync(link, { throwIfNoEntry: false });
+    if (existing?.isSymbolicLink() && fs.readlinkSync(link) !== target) fs.unlinkSync(link);
+    else if (existing) continue;
+    fs.symlinkSync(target, link);
+  }
+  fs.cpSync(path.join(bundled, "custom"), custom, { recursive: true, force: false });
+  return custom;
 }
 
 function serviceEnv() {
@@ -118,12 +143,14 @@ function serviceEnv() {
                 OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", MKL_NUM_THREADS: "1" };
   if (PACKAGED) {
     env.NEOS75_ROOT = ROOT;
+    if (MAC) env.PYTHONNOUSERSITE = "1";
     delete env.PYTHONHOME;
     delete env.PYTHONPATH;
     // pages you or an agent write in the repository this app was built from show up without a rebuild
     const repo = buildInfo().repo;
     const custom = repo && path.join(repo, "design", "custom");
-    if (custom && fs.existsSync(custom)) env.NEOS75_CUSTOM = custom;
+    if (MAC) env.NEOS75_CUSTOM ||= macCustomDir();
+    else if (custom && fs.existsSync(custom)) env.NEOS75_CUSTOM = custom;
   }
   return env;
 }
@@ -174,6 +201,10 @@ async function ensureService() {
   } finally {
     try { fs.closeSync(log); } catch { /* ignore */ }
   }
+  child.once("error", error => {
+    fs.appendFileSync(logPath, `${error.message}\n`);
+    child = null;
+  });
   child.on("exit", code => {
     child = null;
     if (quitting || deliberate) return;
@@ -234,7 +265,8 @@ function createWindow() {
   win = new BrowserWindow({
     width: SHOTS ? 1440 : 1360, height: SHOTS ? 900 : 880, minWidth: 1120, minHeight: 720,
     backgroundColor: chrome.bg, show: !HIDDEN && !SHOTS, title: FAKE ? "Neos75 屏幕（模拟设备）" : "Neos75 屏幕", icon: iconImage(256),
-    titleBarStyle: "hidden", titleBarOverlay: { color: chrome.overlay, symbolColor: chrome.symbol, height: 55 },
+    ...(MAC ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 20 } }
+            : { titleBarStyle: "hidden", titleBarOverlay: { color: chrome.overlay, symbolColor: chrome.symbol, height: 55 } }),
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true,
                       backgroundThrottling: !SHOTS },
   });
@@ -252,7 +284,7 @@ function createWindow() {
 function showWindow() { if (!win) createWindow(); win.show(); win.focus(); }
 
 function createTray() {
-  tray = new Tray(iconImage(32));
+  tray = new Tray(iconImage(MAC ? 18 : 32));
   tray.setToolTip(FAKE ? "Neos75 屏幕（模拟设备，未连接键盘）" : "Neos75 屏幕");
   const menu = () => Menu.buildFromTemplate([
     { label: "打开 Neos75 屏幕", click: showWindow },
@@ -263,14 +295,14 @@ function createTray() {
     { label: "退出", click: () => { quitting = true; app.quit(); } },
   ]);
   tray.setContextMenu(menu());
-  tray.on("click", showWindow);
+  if (!MAC) tray.on("click", showWindow);
 }
 
 // --- IPC -------------------------------------------------------------------------------------------------
 ipcMain.handle("info", async () => {
   if (!service && serviceReady) { try { await serviceReady; } catch { /* reported in main */ } }
-  return { service, fakeRequested: FAKE, root: ROOT, art: fs.existsSync(ART) ? ART : null,
-           dataDir: dataDir(), shots: !!SHOTS };
+  return { service, fakeRequested: FAKE, root: ROOT, art: fs.existsSync(ART) ? pathToFileURL(ART).href : null,
+           dataDir: dataDir(), autostartSupported: !MAC || PACKAGED, shots: !!SHOTS };
 });
 ipcMain.handle("pick-image", async () => {
   const r = await dialog.showOpenDialog(win, { title: "选择图片", properties: ["openFile"],
@@ -298,7 +330,8 @@ ipcMain.handle("set-app-settings", (_e, changes) => {
   if (typeof changes.autostart === "boolean" && !SHOTS) {
     // starts this app hidden in the tray at login; the app starts the service
     const exe = process.execPath, appArgs = app.isPackaged ? ["--hidden"] : [path.resolve(__dirname), "--hidden"];
-    app.setLoginItemSettings({ openAtLogin: changes.autostart, path: exe, args: appArgs });
+    if (MAC && PACKAGED) app.setLoginItemSettings({ openAtLogin: changes.autostart });
+    else if (!MAC) app.setLoginItemSettings({ openAtLogin: changes.autostart, path: exe, args: appArgs });
   }
   return { ...s, autostart: app.getLoginItemSettings({ args: app.isPackaged ? ["--hidden"] : [path.resolve(__dirname), "--hidden"] }).openAtLogin };
 });
@@ -374,7 +407,15 @@ async function takeShots() {
 
 // --- lifecycle -------------------------------------------------------------------------------------------
 // screenshots run beside an installed copy: their own profile, so the single-instance lock does not stop them
-if (SHOTS) app.setPath("userData", path.join(app.getPath("temp"), "neos75-shots-profile"));
+if (SHOTS) {
+  app.setPath("userData", path.join(app.getPath("temp"), "neos75-shots-profile"));
+} else if (MAC) {
+  const cache = process.env.NEOS75_HOME || path.join(app.getPath("home"), "Library", "Caches", "neos75screen");
+  for (const [name, dir] of [["userData", dataDir()], ["sessionData", path.join(cache, "electron")]]) {
+    fs.mkdirSync(dir, { recursive: true });
+    app.setPath(name, dir);
+  }
+}
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else if (QUIT) {
@@ -389,7 +430,7 @@ if (!app.requestSingleInstanceLock()) {
       const pref = readAppSettings().theme;
       if (pref === "auto") applyWindowTheme("auto");
     });
-    if (!SHOTS) { try { adoptDevAutostart(); } catch { /* keep the old entry */ } }
+    if (WINDOWS && !SHOTS) { try { adoptDevAutostart(); } catch { /* keep the old entry */ } }
     serviceReady = ensureService().then(s => (service = s));
     if (!HIDDEN || SHOTS) createWindow();   // load renderer in parallel while the service starts
     try {
@@ -397,6 +438,7 @@ if (!app.requestSingleInstanceLock()) {
     } catch (e) {
       dialog.showErrorBox("Neos75 屏幕", String(e.message || e));
     }
+    if (MAC && !SHOTS) app.on("activate", showWindow);
     if (!SHOTS) createTray();
     else takeShots().catch(e => { console.error(e); quitting = true; app.quit(); });
   });

@@ -1,5 +1,6 @@
 // Runs synchronously in <head> before styles paint: applies saved theme + color-scheme with zero FOUC.
 (() => {
+  document.documentElement.classList.toggle("darwin", window.neos.platform === "darwin");
   const THEMES = { hades: "dark", selene: "dark", venus: "light", athena: "light" };
   let pref = "hades";
   try { pref = localStorage.getItem("neos75-theme") || "hades"; } catch { /* ignore */ }

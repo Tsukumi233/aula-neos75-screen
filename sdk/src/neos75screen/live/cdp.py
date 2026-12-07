@@ -68,6 +68,20 @@ class CDPError(RuntimeError):
 
 def find_browser() -> Path:
     """The system Chrome, else Edge (always on Windows 10/11), else a Chromium Playwright downloaded."""
+    if sys.platform == "darwin":
+        apps = ("Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium")
+        for name in apps:
+            for root in (Path("/Applications"), Path.home() / "Applications"):
+                exe = root / f"{name}.app" / "Contents" / "MacOS" / name
+                if exe.is_file():
+                    return exe
+        cache = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or Path.home() / "Library/Caches/ms-playwright")
+        for build in sorted(cache.glob("chromium-*"), reverse=True):
+            for name in ("Google Chrome for Testing", "Chromium"):
+                for exe in build.glob(f"chrome-mac*/{name}.app/Contents/MacOS/{name}"):
+                    if exe.is_file():
+                        return exe
+        raise CDPError("no browser to render pages: install Chrome, Edge, Brave or Chromium")
     roots = [os.environ.get(k) for k in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)")]
     for rel in CANDIDATES:
         for root in roots:
@@ -89,11 +103,17 @@ class Browser:
     def __init__(self, exe: Path, args: Sequence[str], timeout: float) -> None:
         _remove_stale_profiles()
         self._profile = tempfile.mkdtemp(prefix="neos75-chrome-")
-        self.process = subprocess.Popen(
-            [str(exe), *SWITCHES, *args, f"--user-data-dir={self._profile}", "--remote-debugging-port=0",
-             "about:blank"],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        cmd = [str(exe), *SWITCHES, *args, f"--user-data-dir={self._profile}", "--remote-debugging-port=0",
+               "about:blank"]
+        stdin = subprocess.DEVNULL
+        if os.name == "posix":
+            # Chromium exits on EOF of its DevTools pipe (fd 3), even after a service SIGKILL.
+            # Keep using the WebSocket for commands. exec preserves the browser PID.
+            cmd = ["/bin/sh", "-c", 'exec "$@" 3<&0 4>/dev/null', "neos75-browser",
+                   *cmd, "--remote-debugging-pipe"]
+            stdin = subprocess.PIPE
+        self.process = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self._job = _end_with_this_process(self.process)
         self._ids = itertools.count(1)
         self._lock = threading.Lock()
@@ -128,12 +148,11 @@ class Browser:
         return page
 
     def close(self) -> None:
-        if self._closed:
-            return
-        try:
-            self.send("Browser.close", timeout=5)
-        except CDPError:
-            pass
+        if not self._closed:
+            try:
+                self.send("Browser.close", timeout=5)
+            except CDPError:
+                pass
         self._kill()
 
     # --- protocol ---------------------------------------------------------------------------------------
@@ -228,6 +247,8 @@ class Browser:
                 ws.close()
             except (OSError, websocket.WebSocketException):
                 pass
+        if self.process.stdin is not None:
+            self.process.stdin.close()
         try:
             self.process.wait(5)
         except subprocess.TimeoutExpired:
@@ -249,6 +270,14 @@ def _remove_stale_profiles(max_age_s: float = 3600) -> None:
     old = time.time() - max_age_s
     for path in Path(tempfile.gettempdir()).glob("neos75-chrome-*"):
         try:
+            if os.name == "posix" and (path / "SingletonLock").is_symlink():
+                pid = os.readlink(path / "SingletonLock").rsplit("-", 1)[-1]
+                if pid.isdigit():
+                    try:
+                        os.kill(int(pid), 0)
+                        continue
+                    except ProcessLookupError:
+                        pass
             if path.is_dir() and path.stat().st_mtime < old:
                 shutil.rmtree(path, ignore_errors=True)
         except OSError:

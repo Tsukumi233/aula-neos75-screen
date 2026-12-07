@@ -127,7 +127,7 @@ const widget = name => S.widgets.find(w => w.name === name);
 const labelOf = i => `Page ${STOCK + 1 + i}`;
 
 // --- official artwork ------------------------------------------------------------------------------------
-const artUrl = file => S.info && S.info.art ? `file:///${encodeURI(S.info.art.replace(/\\/g, "/"))}/${file}` : null;
+const artUrl = file => S.info?.art ? `${S.info.art}/${encodeURIComponent(file)}` : null;
 const ART_SIZES = { "page2_bg.jpg": [480, 360], "sg25.jpg": [238, 140], "page5_bg.jpg": [82, 321] };
 function applyArt(root = document) {
   for (const e of root.querySelectorAll(".art[data-art]")) {
@@ -546,7 +546,9 @@ async function openSettings() {
   S.appSettings = appSettings;
   if (appSettings.theme && appSettings.theme !== S.themePref) applyTheme(appSettings.theme, { persist: false });
   else renderThemeControls();
-  $("#s-autostart").checked = !!appSettings.autostart;
+  $("#s-autostart").disabled = !S.info.autostartSupported;
+  $("#s-autostart").title = S.info.autostartSupported ? "" : "安装版支持登录时启动";
+  $("#s-autostart").checked = S.info.autostartSupported && !!appSettings.autostart;
   $("#s-tray").checked = !!appSettings.closeToTray;
   $("#s-run").checked = !!settings.run_on_start;
   $("#s-interval").value = settings.interval;

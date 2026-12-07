@@ -437,6 +437,7 @@ button.pill:disabled { opacity: .45; cursor: default; }
 /* --- title bar (window controls are drawn by Windows on the right) ---------------------------------- */
 .titlebar { height: 56px; display: flex; align-items: center; gap: 18px; padding: 0 156px 0 22px;
   background: var(--titlebar-bg); border-bottom: 1px solid var(--line); -webkit-app-region: drag; }
+.darwin .titlebar { padding-left: 90px; padding-right: 22px; }
 .titlebar button, .titlebar .theme-dots { -webkit-app-region: no-drag; }
 .brand { display: flex; align-items: center; gap: 14px; }
 .brand-sep { width: 1px; height: 22px; background: var(--hair); }

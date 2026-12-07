@@ -441,7 +441,7 @@ class Engine:
         caps = self.device_info.get("capabilities", {}) if self.device_state == "connected" else {}
         return {"config": self.knobs.config, "catalog": knobmap.catalog(),
                 "status": {**self.knobs.status(), "connected": self.device_state == "connected",
-                           "firmware_takeover": caps.get("knob_takeover"), "pc_input": sys.platform == "win32"}}
+                           "firmware_takeover": caps.get("knob_takeover")}}
 
     def set_knob_settings(self, config: dict) -> dict:
         saved = knobmap.save(self.knobs_path, config)

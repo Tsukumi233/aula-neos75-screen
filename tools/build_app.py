@@ -1,4 +1,4 @@
-"""Build the Windows installer of the desktop app: app/dist/Neos75Screen-Setup-<version>.exe.
+"""Build the Windows installer or Apple Silicon DMG and ZIP into app/dist.
 
 The installed app carries everything it needs, so it runs without this repository, a Python install or
 Node.js:
@@ -26,6 +26,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -38,7 +39,9 @@ APP = ROOT / "app"
 BUILD = APP / "build"
 RES = BUILD / "resources"
 CACHE = BUILD / "cache"
-VENV_PY = ROOT / "sdk" / ".venv" / "Scripts" / "python.exe"
+MAC = sys.platform == "darwin"
+VENV_PY = ROOT / "sdk" / ".venv" / ("bin/python" if MAC else "Scripts/python.exe")
+MAC_RUNTIME = "cpython-3.12.13-macos-aarch64-none"  # uv verifies the python-build-standalone download
 
 DESIGN = [  # (source under design/, ignored names)
     ("neos", []),
@@ -87,6 +90,34 @@ def python_runtime(version: str) -> None:
     pth.write_text("\n".join([*lines, "Lib\\site-packages", "import site", ""]))
 
 
+def mac_runtime() -> None:
+    if platform.machine() != "arm64":
+        sys.exit("macOS packaging requires an arm64 host")
+    uv = shutil.which("uv")
+    if not uv:
+        sys.exit("uv is required to stage the standalone macOS Python")
+    step(f"Python ({MAC_RUNTIME})")
+    run([uv, "python", "install", "--install-dir", CACHE, "--no-bin", MAC_RUNTIME])
+    target = RES / "python"
+    shutil.copytree(CACHE / MAC_RUNTIME, target, symlinks=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    python = target / "bin/python3"
+    step("SDK and widget dependencies")
+    packages = subprocess.check_output([python, "-I", "-c",
+                                        "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True).strip()
+    if not Path(packages).is_relative_to(target):
+        sys.exit(f"standalone interpreter resolved site-packages outside its bundle: {packages}")
+    run([uv, "pip", "install", "--python", python, "--target", packages, f"{ROOT / 'sdk'}[widgets]"])
+    # Console scripts contain build-time shebangs. The app and CLI use python3 -m.
+    shutil.rmtree(Path(packages) / "bin", ignore_errors=True)
+    for metadata in Path(packages).glob("neos75screen-*.dist-info"):
+        for name in ("direct_url.json", "uv_cache.json"):
+            (metadata / name).unlink(missing_ok=True)
+    for script in (target / "bin").iterdir():
+        if script.resolve() != python.resolve():
+            script.unlink()
+
+
 def site_packages() -> None:
     step("SDK and widget dependencies")
     target = RES / "python" / "Lib" / "site-packages"
@@ -124,7 +155,7 @@ def design() -> None:
 
 
 def build_info(version: str) -> None:
-    info = {"version": version, "repo": str(ROOT), "built": dt.datetime.now().isoformat(timespec="seconds")}
+    info = {"version": version, "repo": None if MAC else str(ROOT), "built": dt.datetime.now().isoformat(timespec="seconds")}
     (RES / "build-info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -136,16 +167,25 @@ def icon() -> None:
         img = Image.open(official).convert("RGBA").crop((53, 3, 53 + 134, 3 + 134))
     else:
         img = Image.open(APP / "assets" / "ring.png").convert("RGBA")
+    if MAC:
+        img.resize((1024, 1024), Image.LANCZOS).save(BUILD / "icon.icns")
+        return
     img = img.resize((256, 256), Image.LANCZOS)
     img.save(BUILD / "icon.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
 
 
-def smoke() -> None:
+def smoke(resources: Path = RES) -> None:
     step("Check the bundled Python")
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
-    env["NEOS75_ROOT"] = str(RES)
-    run([RES / "python" / "python.exe", "-B", "-c",
-         f"import {IMPORTS}; from neos75screen.live import library; "
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "NEOS75_CUSTOM")}
+    env["NEOS75_ROOT"] = str(resources)
+    if MAC:
+        imports = "neos75screen.service.server, neos75screen.live.runner, hid, qmk_via_api, PIL.Image, psutil, numpy"
+        exe = resources / "python/bin/python3"
+    else:
+        imports = IMPORTS
+        exe = resources / "python/python.exe"
+    run([exe, *(["-I"] if MAC else []), "-B", "-c",
+         f"import {imports}; from neos75screen.live import library; "
          "n = len(library.widgets()); assert n >= 10, n; print('   ok:', n, 'pages')"], env=env)
 
 
@@ -154,6 +194,16 @@ def installer(version: str) -> Path:
     npm = shutil.which("npm.cmd") or shutil.which("npm")
     if not npm:
         sys.exit("Node.js / npm not found")
+    if MAC:
+        run([npm, "run", "dist:mac"], cwd=APP)
+        dist = APP / "dist"
+        name = json.loads((APP / "package.json").read_text(encoding="utf-8"))["build"]["executableName"]
+        smoke(dist / "mac-arm64" / f"{name}.app" / "Contents/Resources")
+        dmg = dist / f"Neos75Screen-{version}-arm64.dmg"
+        for artifact in (dmg, dmg.with_suffix(".zip")):
+            if not artifact.is_file():
+                sys.exit(f"missing installer artifact: {artifact}")
+        return dmg
     run([npm, "run", "dist"], cwd=APP)
     out = APP / "dist" / f"Neos75Screen-Setup-{version}.exe"
     if not out.is_file():
@@ -165,14 +215,19 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--stage-only", action="store_true", help="prepare app/build/resources, no installer")
     args = ap.parse_args()
+    if sys.platform not in ("win32", "darwin"):
+        sys.exit("build the installer on Windows or Apple Silicon macOS")
     if not VENV_PY.is_file():
-        sys.exit("sdk/.venv is missing: run setup.ps1 first")
+        sys.exit(f"development Python not found at {VENV_PY}")
     app_version = json.loads((APP / "package.json").read_text(encoding="utf-8"))["version"]
     if RES.exists():
         shutil.rmtree(RES)   # fails loudly when a file in it is in use
     RES.mkdir(parents=True)
-    python_runtime(venv_version())
-    site_packages()
+    if MAC:
+        mac_runtime()
+    else:
+        python_runtime(venv_version())
+        site_packages()
     design()
     build_info(app_version)
     icon()

@@ -15,6 +15,7 @@ import secrets
 import signal
 import socket
 import sys
+import tempfile
 import threading
 import time
 from http import HTTPStatus
@@ -70,10 +71,11 @@ class Service:
         if self.discovery is None:
             return
         self.discovery.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.discovery.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"port": self.port, "token": self.token, "pid": os.getpid(),
-                                   "fake": self.engine.fake, "api": API_VERSION}), encoding="utf-8")
-        tmp.replace(self.discovery)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.discovery.parent,
+                                         delete=False) as tmp:
+            json.dump({"port": self.port, "token": self.token, "pid": os.getpid(),
+                       "fake": self.engine.fake, "api": API_VERSION}, tmp)
+        Path(tmp.name).replace(self.discovery)
 
     def remove_discovery(self) -> None:
         if self.discovery is None:
@@ -392,6 +394,14 @@ def _exit_with_parent(pid: int, stop, log) -> None:  # noqa: ANN001
     killed app (Task Manager, an installer replacing it) must not leave the service holding the keyboard and
     the app's files."""
     if sys.platform != "win32":
+        # Electron spawns us directly. Reparenting also detects death before the watcher starts.
+        def watch_parent() -> None:
+            while os.getppid() == pid:
+                time.sleep(0.5)
+            log(f"the desktop app (pid {pid}) is gone: stopping")
+            stop()
+
+        threading.Thread(target=watch_parent, name="parent-watch", daemon=True).start()
         return
     import ctypes
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -450,9 +460,6 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, stop)
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, stop)
-    parent = os.environ.get("NEOS75_PARENT_PID", "")
-    if parent.isdigit():
-        _exit_with_parent(int(parent), stop, engine.log)
     engine.log(f"neos75d listening on http://127.0.0.1:{service.port} ({'fake screen' if args.fake else 'keyboard screen'})")
     # after the keyboard status is known (it is part of the preview key)
     warm = threading.Timer(8.0, lambda: engine.warm_previews())
@@ -461,6 +468,9 @@ def main(argv: list[str] | None = None) -> int:
     if settings.run_on_start and not args.no_run:
         engine.start()
     thread = service.start_background()
+    parent = os.environ.get("NEOS75_PARENT_PID", "")
+    if parent.isdigit():
+        _exit_with_parent(int(parent), stop, engine.log)
     while thread.is_alive():
         thread.join(0.5)
     engine.close()

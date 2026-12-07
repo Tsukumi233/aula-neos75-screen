@@ -30,6 +30,8 @@ class _NvmlGpu:
         self._lib = None
         self._handle = None
         self._pynvml = None
+        if sys.platform == "darwin":
+            return
         candidates = (
             ("nvml.dll", r"C:\Windows\System32\nvml.dll", r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll")
             if sys.platform == "win32"
@@ -107,7 +109,7 @@ class SystemProvider:
         self._interval = interval
         self._data: dict = {"cpu": 0, "mem": 0, "disk": 0, "net": 0.0, "gpu": 0, "temp": None}
         self._nvml = _NvmlGpu()
-        self._nvidia = None if self._nvml.available else shutil.which("nvidia-smi")
+        self._nvidia = None if self._nvml.available or sys.platform == "darwin" else shutil.which("nvidia-smi")
         self._smi_failures = 0
         try:
             self._disk_root = psutil.disk_partitions()[0].mountpoint
@@ -192,7 +194,8 @@ class MediaProvider:
         self._thread = threading.Thread(target=lambda: asyncio.run(self._run()), name="neos75-media", daemon=True)
 
     def start(self) -> MediaProvider:
-        self._thread.start()
+        if sys.platform == "win32":
+            self._thread.start()
         return self
 
     def stop(self) -> None:
@@ -254,7 +257,8 @@ class AudioLevelProvider:
         self._thread = threading.Thread(target=self._run, name="neos75-audio", daemon=True)
 
     def start(self) -> AudioLevelProvider:
-        self._thread.start()
+        if sys.platform == "win32":
+            self._thread.start()
         return self
 
     def stop(self) -> None:
@@ -339,7 +343,8 @@ class SpectrumProvider:
         self._thread = threading.Thread(target=self._run, name="neos75-spectrum", daemon=True)
 
     def start(self) -> SpectrumProvider:
-        self._thread.start()
+        if sys.platform == "win32":
+            self._thread.start()
         return self
 
     def stop(self) -> None:

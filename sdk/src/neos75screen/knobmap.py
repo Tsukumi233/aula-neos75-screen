@@ -377,6 +377,9 @@ def perform(action: Action, sender, step_page: Callable[[int], None]) -> None:  
         sender.run(action.target)
 
 
+PC_INPUT_SUPPORTED = sys.platform == "win32"
+
+
 class KnobMapper:
     """Runs a configuration: owns the keyboard hook (when needed) and a worker thread that does the actions.
 
@@ -393,6 +396,7 @@ class KnobMapper:
         self._step_page = step_page or (lambda direction: None)
         self._on_action = on_action or (lambda info: None)
         self._log = log or (lambda message: None)
+        self.pc_input = PC_INPUT_SUPPORTED or (sender is not None and hook_factory is not None)
         self._sender = sender
         self._hook_factory = hook_factory if hook_factory is not None else knobpress.KnobInputHook
         self._hook = None
@@ -434,7 +438,7 @@ class KnobMapper:
 
     def status(self) -> dict:
         capture = self.machine.capture()
-        return {"hook": self._hook is not None, "hook_error": self.hook_error,
+        return {"pc_input": self.pc_input, "hook": self._hook is not None, "hook_error": self.hook_error,
                 "takeover": bool(self._takeover), "screen_turns": capture.screen_turns,
                 "screen_hold": capture.screen_hold, "held": dict(self.machine.held)}
 
@@ -486,6 +490,8 @@ class KnobMapper:
                 self._log(f"knob action failed: {exc!r}")
 
     def _apply(self) -> None:
+        if not self.pc_input:
+            self.machine.config["enabled"] = False  # retain saved mappings for use on Windows
         capture = self.machine.capture()
         if capture.hook:
             if self._hook is None or self._hook_capture != capture:

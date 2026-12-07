@@ -1,7 +1,7 @@
 # AULA Neos75 Screen
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE)
-[![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#requirements--compatibility)
+[![Platform: Windows / macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-0078D6.svg)](#requirements--compatibility)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](sdk/pyproject.toml)
 [![Electron](https://img.shields.io/badge/Desktop-Electron-47848F.svg)](app/package.json)
 
@@ -27,11 +27,13 @@ Turn the screen knob to cycle seamlessly from the 6 stock pages into your live h
 
 | Component | Details |
 |---|---|
-| **OS** | Windows 10 / 11 (64-bit) |
+| **OS** | Windows 10 / 11 (64-bit), Apple Silicon macOS (arm64) |
 | **Hardware** | AULA Neos75 keyboard (Screen HID `5542:0001`; Keyboard wired `1EA7:4884` / 2.4G dongle `6D66:8572`; Bluetooth does not expose VIA HID) |
 | **Browser** | System Google Chrome or Microsoft Edge (used via CDP for offscreen rendering; no Playwright required at runtime) |
 | **Stock Screen Firmware** | Desktop app, full keyboard configuration (keys, macros, RGB, performance), and PC-side knob remapping work out of the box; live screen pages require the patched screen firmware |
 | **Patched Screen Firmware** | Currently targets stock screen build `V1.0.3 Sep  6 2026 23:18:16` only (see [Firmware & Flashing](#firmware--flashing)) |
+
+On Apple Silicon, open the DMG and drag Neos75Screen into Applications. Install Chrome, Edge, Brave or Chromium for live pages. CPU, memory, disk and network widgets work on macOS. Host-side knob remapping, Windows media sessions and audio loopback are Windows-only. See the [macOS build instructions](README.md#3-在-apple-silicon-mac-上运行与打包).
 
 ## Quick Start
 

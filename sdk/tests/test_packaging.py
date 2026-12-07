@@ -25,6 +25,23 @@ def test_page_folders_come_from_the_environment(tmp_path):
     assert dirs == [str(root / "design" / "neos"), str(root / "design" / "widgets"), str(custom)]
 
 
+def test_macos_settings_and_cache_locations(tmp_path, monkeypatch):
+    from pathlib import Path
+    from neos75screen.service.paths import cache_dir, data_dir
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("NEOS75_HOME", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    assert data_dir() == tmp_path / "Library/Application Support/neos75screen"
+    assert library.default_config() == data_dir() / "pages.json"
+    assert cache_dir() == tmp_path / "Library/Caches/neos75screen/previews"
+    monkeypatch.setenv("NEOS75_HOME", str(tmp_path))
+    assert data_dir() == tmp_path
+    assert cache_dir() == tmp_path / "previews"
+
+
 class _Chromium:
     def __init__(self, installed):
         self.installed, self.tried = installed, []
@@ -136,11 +153,9 @@ def test_pages_render_over_devtools_without_playwright():
 
 
 def test_the_browser_ends_with_a_killed_service():
-    """No Chrome left running when the service is killed (Task Manager, a crash): a job object ends it."""
+    """No Chrome left running when the service is killed (Windows job or POSIX pipe)."""
     import subprocess
     import sys
-    import time
-
     from neos75screen.live import cdp
 
     try:
@@ -155,11 +170,12 @@ def test_the_browser_ends_with_a_killed_service():
     finally:
         child.kill()
         child.wait()
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        tasks = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
-        if str(pid) not in tasks:
-            return
-        time.sleep(0.2)
-    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
-    pytest.fail("the browser outlived the killed service")
+    import psutil
+    try:
+        browser = psutil.Process(pid)
+        browser.wait(timeout=10)
+    except psutil.NoSuchProcess:
+        pass
+    except psutil.TimeoutExpired:
+        browser.kill()
+        pytest.fail("the browser outlived the killed service")

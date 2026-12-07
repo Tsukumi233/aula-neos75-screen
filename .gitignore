@@ -2,6 +2,8 @@
 *.bin
 *.hex
 *.dfu
+*.dmg
+*.zip
 firmware/analysis/
 firmware/build/
 firmware/toolchain/

@@ -196,6 +196,22 @@ def make_mapper(cfg: dict):  # noqa: ANN202
     return mapper, takeovers, steps, done, sender
 
 
+def test_unsupported_host_preserves_mappings_without_taking_the_knob(monkeypatch) -> None:
+    monkeypatch.setattr(knobmap, "PC_INPUT_SUPPORTED", False)
+    calls = []
+    mapper = KnobMapper(set_takeover=calls.append)
+    mapper.start()
+    try:
+        mapper.configure(config(screen_cw="scroll_down", volume_press="mute"))
+        assert mapper.config["enabled"] and mapper.config["screen"]["cw"]["action"] == "scroll_down"
+        assert calls == [False]
+        status = mapper.status()
+        assert not status["pc_input"] and not status["hook"] and not status["screen_turns"]
+        assert status["hook_error"] is None
+    finally:
+        mapper.stop()
+
+
 def test_mapper_installs_the_hook_only_when_needed_and_reconfigures() -> None:
     mapper, takeovers, _, _, _ = make_mapper(knobmap.default_config())
     try:

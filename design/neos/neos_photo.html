@@ -21,7 +21,9 @@ const src = P.get("src");
 const place = e => Object.assign(e.style, {left: box[0] + "px", top: box[1] + "px", width: box[2] + "px", height: box[3] + "px"});
 if (src) {
   const img = document.createElement("img"); img.id = "pic";
-  img.src = /^[a-z]+:\/\//i.test(src) ? src : "file:///" + src.replace(/\\/g, "/");
+  const path = src.replace(/\\/g, "/");
+  const local = encodeURI(path).replace(/[#?]/g, encodeURIComponent);
+  img.src = /^[a-z]+:\/\//i.test(src) ? src : (path.startsWith("/") ? "file://" : "file:///") + local;
   img.style.objectFit = P.get("fit") === "contain" ? "contain" : "cover";
   place(img); document.body.appendChild(img);
 } else {

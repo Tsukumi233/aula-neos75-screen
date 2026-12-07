@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -10,9 +11,7 @@ from ..live import library
 
 
 def data_dir() -> Path:
-    """`%APPDATA%\\neos75screen` (the selection file lives here too). `NEOS75_HOME` overrides (tests)."""
-    override = os.environ.get("NEOS75_HOME")
-    return Path(override) if override else library.default_config().parent
+    return library.default_config().parent
 
 
 def pages_file() -> Path:
@@ -34,8 +33,13 @@ def discovery_file() -> Path:
 
 
 def cache_dir() -> Path:
-    base = os.environ.get("NEOS75_HOME") or os.environ.get("LOCALAPPDATA") or str(Path.home() / ".cache")
-    return Path(base) / "neos75screen" / "previews" if not os.environ.get("NEOS75_HOME") else Path(base) / "previews"
+    if override := os.environ.get("NEOS75_HOME"):
+        return Path(override) / "previews"
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Caches"
+    else:
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
+    return base / "neos75screen" / "previews"
 
 
 @dataclass

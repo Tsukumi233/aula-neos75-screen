@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,6 +66,10 @@ def launch_browser(pw, args: Sequence[str]):  # noqa: ANN001, ANN201
 
 
 def default_config() -> Path:
+    if override := os.environ.get("NEOS75_HOME"):
+        return Path(override) / "pages.json"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "neos75screen" / "pages.json"
     base = os.environ.get("APPDATA") or str(Path.home() / ".config")
     return Path(base) / "neos75screen" / "pages.json"
 

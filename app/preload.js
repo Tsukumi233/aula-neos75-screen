@@ -2,6 +2,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("neos", {
+  platform: process.platform,
   info: () => ipcRenderer.invoke("info"),
   pickImage: () => ipcRenderer.invoke("pick-image"),
   pickFile: extensions => ipcRenderer.invoke("pick-file", extensions),

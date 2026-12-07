@@ -6,7 +6,6 @@ selection file and the real keyboard are never touched. Tests marked `browser` s
 from __future__ import annotations
 
 import json
-import shutil
 import threading
 import time
 import urllib.error
@@ -16,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from neos75screen.live import library
+from neos75screen.live import cdp, library
 from neos75screen.service import catalog
 from neos75screen.service import cli as ctl
 from neos75screen.service.client import ApiFailure, Client, ServiceUnavailable
@@ -24,7 +23,11 @@ from neos75screen.service.engine import Engine
 from neos75screen.service.paths import Settings
 from neos75screen.service.server import Service
 
-HAS_BROWSER = shutil.which("chrome") is not None or Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe").exists()
+try:
+    cdp.find_browser()
+    HAS_BROWSER = True
+except cdp.CDPError:
+    HAS_BROWSER = False
 try:
     import playwright  # noqa: F401
 except ImportError:
@@ -501,11 +504,13 @@ def test_knob_settings_api(service, home: Path) -> None:  # noqa: ANN001
     assert svc.engine.knobs.config["screen"]["cw"] == {"action": "page_prev"}   # the bad one changed nothing
 
 
-def test_screen_knob_turns_mapped_on_the_fake_screen(home: Path) -> None:
+def test_screen_knob_turns_mapped_on_the_fake_screen(home: Path, monkeypatch) -> None:
     """Without the runner: the engine's knob mapper takes the fake screen's knob over and pages backwards."""
     from neos75screen import knobmap
     from neos75screen.screen import Screen
     from neos75screen.transport import MockTransport
+
+    monkeypatch.setattr(knobmap, "PC_INPUT_SUPPORTED", True)  # simulate a host that supports takeover
     engine = Engine(Settings(run_on_start=False), fake=True, config=home / "pages.json", log_stdout=False)
     try:
         engine.set_knob_settings({"screen": {"cw": "page_prev", "ccw": "page_next"}})

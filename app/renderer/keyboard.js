@@ -427,6 +427,7 @@ function knobNotes() {
   const { config, status } = KB.knobs;
   const notes = [];
   const custom = (k, gs) => gs.some(g => config[k][g].action !== "default");
+  if (!status.pc_input) return [["warn", "电脑端旋钮动作仅支持 Windows。当前可将转动和按下动作直接写进键盘。"]];
   if (!config.enabled) return notes;
   if (custom("screen", ["cw", "ccw", "hold_cw", "hold_ccw"])) {
     if (status.firmware_takeover === false)
@@ -436,8 +437,7 @@ function knobNotes() {
   }
   if (custom("screen", ["cw", "ccw"]))
     notes.push(["", "屏幕旋钮转动交给电脑端后，屏幕不再随它翻页；想翻页可把某个动作设成“屏幕下一页/上一页”。"]);
-  if (!status.pc_input) notes.push(["warn", "电脑端动作只支持 Windows。"]);
-  else if (status.hook_error) notes.push(["warn", `电脑端接管没有启动：${status.hook_error}`]);
+  if (status.hook_error) notes.push(["warn", `电脑端接管没有启动：${status.hook_error}`]);
   return notes;
 }
 
@@ -451,7 +451,7 @@ function pcActionLabel(entry) {
 
 function renderKnobs() {
   if (!KB.knobs) return el("div", "note warn", "没有读到电脑端旋钮设置（屏幕服务）");
-  const { config, catalog } = KB.knobs;
+  const { config, catalog, status } = KB.knobs;
   const s = KB.state;
   const parts = [];
 
@@ -460,7 +460,7 @@ function renderKnobs() {
   text.append(el("div", null, "电脑端动作"),
               el("div", "dim", "开启后，下面标着“电脑端”的动作由本应用执行，代替键盘里的设置；关闭则旋钮完全按键盘里的设置工作。"));
   const sw = el("label", "switch");
-  const input = el("input"); input.type = "checkbox"; input.checked = !!config.enabled;
+  const input = el("input"); input.type = "checkbox"; input.disabled = !status.pc_input; input.checked = status.pc_input && config.enabled;
   input.onchange = () => saveKnobConfig(c => { c.enabled = input.checked; });
   sw.append(input, el("i"));
   master.append(text, sw);
@@ -479,11 +479,12 @@ function renderKnobs() {
     card.append(el("h4", null, knob.label));
     for (const g of catalog.gestures) {
       const pc = config[knob.id][g.id];
-      const pcOn = config.enabled && pc.action !== "default";
+      const pcOn = status.pc_input && config.enabled && pc.action !== "default";
       const inKb = ["cw", "ccw", "press"].includes(g.id);
       const code = inKb ? s.encoders[KB.layer][enc][g.id] : null;
       const sel = KB.target && KB.target.kind === "knob" && KB.target.knob === knob.id && KB.target.gesture === g.id;
       const row = el("button", `gesture-row${sel ? " sel" : ""}`);
+      row.disabled = !status.pc_input && !inKb;
       row.dataset.gesture = `${knob.id}.${g.id}`;
       let value, badge;
       if (pcOn) { value = pcActionLabel(pc); badge = ["pc", "电脑端"]; }
@@ -515,7 +516,7 @@ function knobEditor() {
   const seg = el("div", "seg");
   for (const [id, label] of [["kb", "写进键盘"], ["pc", "电脑端动作"]]) {
     const b = el("button", `pill${t.tab === id ? " active" : ""}`, label);
-    b.disabled = id === "kb" && !inKb;
+    b.disabled = id === "kb" ? !inKb : !KB.knobs.status.pc_input;
     b.title = id === "kb" && !inKb ? "按住转动只能由电脑端处理" : "";
     b.onclick = () => { t.tab = id; renderKb(); };
     seg.append(b);
@@ -526,7 +527,7 @@ function knobEditor() {
   box.append(head);
 
   if (t.tab === "kb") {
-    const pcOn = config.enabled && config[t.knob][t.gesture].action !== "default";
+    const pcOn = KB.knobs.status.pc_input && config.enabled && config[t.knob][t.gesture].action !== "default";
     if (pcOn) box.append(el("div", "note warn", "这个动作现在由电脑端处理；选一个键写进键盘后，电脑端的设置会清除。"));
     box.append(keyPicker({
       title: `写进键盘（${LAYER_NAMES[KB.layer]}）`, current: KB.state.encoders[KB.layer][enc][t.gesture],
