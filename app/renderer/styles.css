@@ -887,6 +887,12 @@ img.ready + .loading, .loading.done { display: none; }
 .dirs { display: grid; gap: 6px; }
 .dirs .dir { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; padding: 6px 10px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--inset); }
+.nav-badge { margin-left: auto; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; line-height: 1.4;
+  background: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--text-strong); }
+.update-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.update-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.update-notes { font-size: 12px; line-height: 1.65; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--inset); color: var(--dim); white-space: pre-wrap; }
 .about { font-size: 12px; margin-top: 14px; line-height: 1.8; word-break: break-all; }
 pre#log-lines { margin: 14px 0 0; max-height: 64vh; overflow: auto; font: 12px/1.6 Consolas, monospace; color: var(--code-text); white-space: pre-wrap; }
 #log-lines.panel { margin: 0; max-height: none; min-height: 60vh; }

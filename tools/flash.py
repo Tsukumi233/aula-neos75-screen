@@ -51,6 +51,27 @@ class Plan:
         return self.padded[offset:offset + SECTOR]
 
 
+TRIAL_ROW_OFF = 0x7F00
+TRIAL_ROW_LEN = 0x10
+TRIAL_ROW_CLEARED = b'\xff' * TRIAL_ROW_LEN
+TRIAL_ROW_ACTIVE = struct.pack('<I', 0x55AAAA55) + b'\x00' * (TRIAL_ROW_LEN - 4)
+
+
+def verify_bootloader_compatible(device_boot: bytes, ref_boot: bytes) -> None:
+    """Verify two 32 KiB bootloader images match outside the 16-byte trial flag row (0x7F00..0x7F0F),
+    and that BOTH trial rows are strictly in known valid states (cleared FF*16 or active 0x55AAAA55 + 00*12)."""
+    require(len(device_boot) == BASE and len(ref_boot) == BASE, 'Invalid bootloader length')
+    require(device_boot[:TRIAL_ROW_OFF] == ref_boot[:TRIAL_ROW_OFF]
+            and device_boot[TRIAL_ROW_OFF + TRIAL_ROW_LEN:] == ref_boot[TRIAL_ROW_OFF + TRIAL_ROW_LEN:],
+            'Bootloader mismatch')
+    row = device_boot[TRIAL_ROW_OFF:TRIAL_ROW_OFF + TRIAL_ROW_LEN]
+    ref_row = ref_boot[TRIAL_ROW_OFF:TRIAL_ROW_OFF + TRIAL_ROW_LEN]
+    require(row in (TRIAL_ROW_CLEARED, TRIAL_ROW_ACTIVE),
+            f'Unexpected device bootloader trial row: {row.hex()}')
+    require(ref_row in (TRIAL_ROW_CLEARED, TRIAL_ROW_ACTIVE),
+            f'Unexpected backup bootloader trial row: {ref_row.hex()}')
+
+
 class Gate:
     """Validate every explicit USB transfer before the backend is called."""
     def __init__(self, plan=None):
@@ -61,6 +82,8 @@ class Gate:
         self.descriptors_ok = False
         self.erased = set()
         self.write_address = None
+        self.erase_attempted = False
+        self.manifest_attempted = False
 
     def authorize(self, incoming, request, value, payload, descriptor=False):
         require(type(value) is int and 0 <= value <= 65535, 'Invalid wValue')
@@ -140,6 +163,12 @@ class Session:
         require((self.device.idVendor, self.device.idProduct) == (0x5542, 0x1000), 'Wrong DFU device')
         request_type, index = self.gate.authorize(incoming, request, value, payload, descriptor)
         buf = array.array('B', [0] * payload if incoming else payload)
+        # Mark irreversible boundaries right before the authorized USB transfer hits the backend.
+        if not descriptor and not incoming and request == 1 and value == 0:
+            if len(payload) == 5 and payload[0] == 0x41:
+                self.gate.erase_attempted = True
+            elif not payload:
+                self.gate.manifest_attempted = True
         count = self.backend.ctrl_transfer(self.handle, request_type, request, value, index, buf, 5000)
         require(count == len(buf), 'Short USB transfer; remain in DFU')
         self.gate.completed(incoming, request, value, payload, descriptor)
@@ -299,6 +328,10 @@ def main(argv=None):
                 hashes[name] = hashlib.sha256(data).hexdigest()
             (args.dump / 'sha256.json').write_text(json.dumps(hashes, indent=2), encoding='utf-8')
         else:
+            if args.restore:
+                ref_boot_path = (args.backup if args.backup else BACKUP.parent) / 'bootloader_0000_8000.bin'
+                require(ref_boot_path.is_file(), f'Missing bootloader backup for restore binding: {ref_boot_path}')
+                verify_bootloader_compatible(session.read(0, BASE), ref_boot_path.read_bytes())
             session.write()
     finally:
         session.close()

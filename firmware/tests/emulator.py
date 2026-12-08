@@ -78,6 +78,7 @@ class Machine:
                     a.get('FN_STOP_ANIM2',0x33f80):lambda:0,
                     a.get('FN_STOP_ANIM3',0x33f88):lambda:0}
         self.stubs.update({addr:lambda:0 for n,addr in self.symbols.items() if n.startswith('stock_')})
+        self.allowed_exec=set()
         self.uc.hook_add(UC_HOOK_CODE,self.hook)
         self.call('rt_init')
         self.uc.mem_write(a.get('ADDR_PAGE_GATE',0x2000bf77),b'\x01')
@@ -91,7 +92,7 @@ class Machine:
             value=self.stubs[address]()
             uc.reg_write(UC_ARM_REG_R0,value)
             uc.reg_write(UC_ARM_REG_PC,uc.reg_read(UC_ARM_REG_LR))
-        elif address<0x4ab00:
+        elif address<0x4ab00 and address not in self.allowed_exec:
             raise AssertionError(f'Unexpected stock/peripheral execution at {address:#x}')
 
     def allocate(self):

@@ -15,7 +15,7 @@ const THEMES = [
   { id: "athena", name: "雅典娜 · 白", sub: "电泳白 · 香槟金点缀", scheme: "light" },
 ];
 const S = { info: null, base: "", token: "", status: null, widgets: [], pages: [], filter: "all", drawer: null,
-            frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, view: null,
+            frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, updateInfo: null, view: null,
             themePref: document.documentElement.dataset.themePref || "hades" };
 
 const RUNNER = { stopped: ["已停止", ""], starting: ["启动中…", "warn"], running: ["运行中", "ok"], waiting: ["等待设备", "warn"],
@@ -540,6 +540,57 @@ async function drawerPrimary() {
   } else if (await setPagesFrom(api("POST", "/api/pages/add", { entry }), `已添加到 ${labelOf(S.pages.length)}`)) closeDrawer();
 }
 
+function renderUpdateState(info) {
+  if (info) S.updateInfo = info;
+  const u = S.updateInfo;
+  const ver = (u && u.current) || (S.info && S.info.version) || "—";
+  const badge = $("#nav-update-badge");
+  if (badge) badge.classList.toggle("hidden", !(u && u.hasUpdate));
+  const vEl = $("#s-version");
+  if (!vEl) return;
+  vEl.textContent = `v${ver}`;
+  const st = $("#s-update-status"), dl = $("#s-download-update"), rn = $("#s-release-notes"), notes = $("#s-update-notes");
+  if (!u) {
+    st.textContent = "点击检查 GitHub Releases 最新版本";
+    dl.classList.add("hidden"); rn.classList.add("hidden"); notes.classList.add("hidden");
+    return;
+  }
+  if (u.error) {
+    st.textContent = `检查失败：${u.error}`;
+    dl.classList.add("hidden"); rn.classList.remove("hidden"); notes.classList.add("hidden");
+    return;
+  }
+  if (u.hasUpdate) {
+    st.textContent = `发现新版本 v${u.latest}（当前 v${u.current}）${u.assetName ? ` · ${u.assetName}` : ""}`;
+    dl.classList.toggle("hidden", !u.downloadUrl);
+    rn.classList.remove("hidden");
+    const summary = (u.notes || "").split(/\r?\n/).filter(l => l.trim().startsWith("- ")).slice(0, 4).join("\n");
+    if (summary) { notes.textContent = summary; notes.classList.remove("hidden"); }
+    else notes.classList.add("hidden");
+  } else {
+    st.textContent = `已是最新版本（v${u.current}）`;
+    dl.classList.add("hidden"); rn.classList.remove("hidden"); notes.classList.add("hidden");
+  }
+}
+
+async function runUpdateCheck({ force = false, quiet = false } = {}) {
+  if (!window.neos || !window.neos.checkUpdates) return null;
+  const btn = $("#s-check-update");
+  if (btn && !quiet) { btn.disabled = true; btn.textContent = "检查中…"; }
+  try {
+    const info = await window.neos.checkUpdates({ force });
+    renderUpdateState(info);
+    if (!quiet) {
+      if (info.error) toast(`检查更新失败：${info.error}`, true);
+      else if (info.hasUpdate) toast(`发现新版本 v${info.latest}`);
+      else toast(`当前已是最新版本 v${info.current}`);
+    }
+    return info;
+  } finally {
+    if (btn && !quiet) { btn.disabled = false; btn.textContent = "检查更新"; }
+  }
+}
+
 // --- settings and log ------------------------------------------------------------------------------------
 async function openSettings() {
   const [settings, appSettings] = await Promise.all([api("GET", "/api/settings"), window.neos.appSettings()]);
@@ -554,6 +605,7 @@ async function openSettings() {
   $("#s-interval").value = settings.interval;
   $("#s-quality").value = settings.quality;
   renderDirs(settings.extra_dirs);
+  renderUpdateState();
   const sv = S.status ? S.status.service : {};
   $("#s-about").innerHTML = "";
   $("#s-about").append(
@@ -730,6 +782,10 @@ function wire() {
     const s = await act(() => api("PUT", "/api/settings", { extra_dirs: [...current, dir] }), "已添加文件夹");
     if (s) { renderDirs(s.extra_dirs); loadWidgets(); }
   };
+  $("#s-check-update").onclick = () => runUpdateCheck({ force: true, quiet: false });
+  $("#s-download-update").onclick = () => window.neos.openUpdateLink("download");
+  $("#s-release-notes").onclick = () => window.neos.openUpdateLink("release");
+  if (window.neos.onUpdateStatus) window.neos.onUpdateStatus(info => renderUpdateState(info));
   SYSTEM_LIGHT_MQ.addEventListener("change", () => {
     if (S.themePref === "auto") applyTheme("auto", { persist: false });
     else renderThemeControls();
@@ -803,6 +859,7 @@ window.__shots = {
   }
   applyArt();
   wire();
+  if (S.info.updateInfo) renderUpdateState(S.info.updateInfo);
   if (!S.info.service) { toast("服务没有启动（见数据文件夹里的 neos75d.log）", true); return; }
   S.base = `http://127.0.0.1:${S.info.service.port}`;
   S.token = S.info.service.token;

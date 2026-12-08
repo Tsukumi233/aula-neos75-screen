@@ -8,6 +8,7 @@ const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, shell, cli
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
+const https = require("https");
 const { pathToFileURL } = require("url");
 const { spawn, execFileSync } = require("child_process");
 
@@ -312,12 +313,191 @@ function createTray() {
   if (!MAC) tray.on("click", showWindow);
 }
 
+const REPO_SLUG = "Tsukumi233/aula-neos75-screen";
+const RELEASES_PAGE = `https://github.com/${REPO_SLUG}/releases`;
+const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO_SLUG}/releases/latest`;
+let updateCache = null;
+
+const SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+
+function parseSemver(v) {
+  const m = String(v || "").trim().match(SEMVER_RE);
+  if (!m) return null;
+  return {
+    nums: [BigInt(m[1]), BigInt(m[2]), BigInt(m[3])],
+    pre: m[4] ? m[4].split(".") : [],
+  };
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemver(a), pb = parseSemver(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 3; i++) {
+    if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] < pb.nums[i] ? -1 : 1;
+  }
+  if (!pa.pre.length && !pb.pre.length) return 0;
+  if (!pa.pre.length) return 1;
+  if (!pb.pre.length) return -1;
+  const n = Math.max(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < n; i++) {
+    if (i >= pa.pre.length) return -1;
+    if (i >= pb.pre.length) return 1;
+    const ai = pa.pre[i], bi = pb.pre[i];
+    if (ai === bi) continue;
+    const aNum = /^\d+$/.test(ai), bNum = /^\d+$/.test(bi);
+    if (aNum && bNum) {
+      const ba = BigInt(ai), bb = BigInt(bi);
+      return ba < bb ? -1 : 1;
+    }
+    if (aNum !== bNum) return aNum ? -1 : 1;
+    return ai < bi ? -1 : 1;
+  }
+  return 0;
+}
+
+function isAllowedGitHubUrl(rawUrl, allowedHosts) {
+  if (typeof rawUrl !== "string") return false;
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "https:") return false;
+    if (u.username || u.password || u.port) return false;
+    if (!allowedHosts.includes(u.hostname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedReleaseUrl(rawUrl) {
+  if (!isAllowedGitHubUrl(rawUrl, ["github.com"])) return false;
+  const u = new URL(rawUrl);
+  const prefix = `/${REPO_SLUG}/releases`;
+  return u.pathname === prefix || u.pathname.startsWith(`${prefix}/`);
+}
+
+function canonicalReleaseUrl(rawUrl) {
+  return isAllowedReleaseUrl(rawUrl) ? new URL(rawUrl).href : null;
+}
+
+function fetchJsonHttps(url, timeoutMs = 8000, redirects = 3) {
+  return new Promise((resolve, reject) => {
+    if (!isAllowedGitHubUrl(url, ["api.github.com", "github.com"])) {
+      reject(new Error("不支持的更新地址"));
+      return;
+    }
+    const req = https.get(url, {
+      timeout: timeoutMs,
+      headers: {
+        "User-Agent": `Neos75Screen/${app.getVersion()}`,
+        Accept: "application/vnd.github+json",
+      },
+    }, res => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects > 0) {
+        let nextUrl;
+        try { nextUrl = new URL(res.headers.location, url).href; } catch {
+          res.resume();
+          reject(new Error("无效的重定向地址"));
+          return;
+        }
+        res.resume();
+        resolve(fetchJsonHttps(nextUrl, timeoutMs, redirects - 1));
+        return;
+      }
+      const chunks = [];
+      let total = 0;
+      const MAX_BYTES = 1024 * 1024;
+      res.on("data", chunk => {
+        total += chunk.length;
+        if (total > MAX_BYTES) {
+          req.destroy(new Error("响应体过大"));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on("error", reject);
+      res.on("end", () => {
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          reject(new Error(`HTTP ${res.statusCode}`));
+          return;
+        }
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); } catch (e) { reject(e); }
+      });
+    });
+    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error("请求超时")));
+  });
+}
+
+async function checkForUpdates({ force = false } = {}) {
+  const current = app.getVersion();
+  if (SHOTS) return { current, latest: current, hasUpdate: false, releaseUrl: RELEASES_PAGE, skipped: true };
+  if (!force && updateCache && Date.now() - updateCache.checkedAt < 10 * 60 * 1000) return updateCache;
+  try {
+    const rel = await fetchJsonHttps(LATEST_RELEASE_API);
+    const rawTag = typeof rel.tag_name === "string" ? rel.tag_name.trim() : "";
+    const parsedLatest = parseSemver(rawTag);
+    if (!parsedLatest) throw new Error("远端发布版本号格式无效");
+    const cmp = compareSemver(rawTag, current);
+    if (cmp === null) throw new Error("本机或远端版本号格式无效");
+    const latest = rawTag.replace(/^v/i, "");
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const expectedNames = MAC
+      ? [`Neos75Screen-${latest}-${process.arch}.dmg`, `Neos75Screen-${latest}-${process.arch}.zip`]
+      : [`Neos75Screen-Setup-${latest}.exe`];
+    const wanted = expectedNames
+      .map(name => assets.find(a => a.name === name))
+      .find(Boolean) || null;
+    const releaseUrl = canonicalReleaseUrl(rel.html_url) || RELEASES_PAGE;
+    const downloadUrl = wanted ? canonicalReleaseUrl(wanted.browser_download_url) : null;
+    const result = {
+      current,
+      latest,
+      hasUpdate: cmp > 0,
+      releaseUrl,
+      downloadUrl,
+      assetName: wanted && downloadUrl ? wanted.name : null,
+      publishedAt: rel.published_at || null,
+      notes: typeof rel.body === "string" ? rel.body.slice(0, 1200) : "",
+      checkedAt: Date.now(),
+      error: null,
+    };
+    updateCache = result;
+    if (win && !win.isDestroyed()) win.webContents.send("update-status", result);
+    return result;
+  } catch (e) {
+    const result = {
+      current,
+      latest: null,
+      hasUpdate: false,
+      releaseUrl: RELEASES_PAGE,
+      downloadUrl: null,
+      assetName: null,
+      publishedAt: null,
+      notes: "",
+      checkedAt: Date.now(),
+      error: String(e.message || e),
+    };
+    if (win && !win.isDestroyed()) win.webContents.send("update-status", result);
+    return result;
+  }
+}
+
 // --- IPC -------------------------------------------------------------------------------------------------
 ipcMain.handle("info", async () => {
   if (!service && serviceReady) { try { await serviceReady; } catch { /* reported in main */ } }
   const { skillFile, apiDoc, customDir } = resolveSkillPaths();
   return { service, fakeRequested: FAKE, root: ROOT, art: fs.existsSync(ART) ? pathToFileURL(ART).href : null,
-           dataDir: dataDir(), skillFile, apiDoc, customDir, autostartSupported: !MAC || PACKAGED, shots: !!SHOTS };
+           version: app.getVersion(), dataDir: dataDir(), skillFile, apiDoc, customDir,
+           autostartSupported: !MAC || PACKAGED, shots: !!SHOTS, updateInfo: updateCache };
+});
+ipcMain.handle("check-updates", (_e, opts) => checkForUpdates(opts || {}));
+ipcMain.handle("open-update-link", (e, kind) => {
+  if (!win || win.isDestroyed() || e.senderFrame !== win.webContents.mainFrame) return false;
+  let target = null;
+  if (kind === "download") target = updateCache && canonicalReleaseUrl(updateCache.downloadUrl);
+  else if (kind === "release") target = (updateCache && canonicalReleaseUrl(updateCache.releaseUrl)) || RELEASES_PAGE;
+  if (!target) return false;
+  return shell.openExternal(target);
 });
 ipcMain.handle("pick-image", async () => {
   const r = await dialog.showOpenDialog(win, { title: "选择图片", properties: ["openFile"],
@@ -446,6 +626,7 @@ if (!app.requestSingleInstanceLock()) {
       if (pref === "auto") applyWindowTheme("auto");
     });
     if (WINDOWS && !SHOTS) { try { adoptDevAutostart(); } catch { /* keep the old entry */ } }
+    if (!SHOTS) setTimeout(() => { checkForUpdates({ force: false }).catch(() => {}); }, 3000);
     serviceReady = ensureService().then(s => (service = s));
     if (!HIDDEN || SHOTS) createWindow();   // load renderer in parallel while the service starts
     try {

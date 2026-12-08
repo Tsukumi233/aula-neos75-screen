@@ -88,7 +88,7 @@ fakes the qmk-via-api object.
 
 ## Rules that are not obvious
 
-- Never send to the screen: `34 xx`, `13 xx`, `FE`, the stock wallpaper upload, or anything `guard.py`
+- Never send to the screen: `34 xx`, `13 xx` (except the dedicated DFU-entry command `13 02` inside `tools/enter_dfu.py` / `tools/patch_screen.py`), `FE`, the stock wallpaper upload, or anything `guard.py`
   rejects. Avoid stock `A5 39` in tests. After a screen reboot, wait about 20 s before any HID traffic.
 - Keyboard: only what `via.SafeApi` allows. Never send bootloader jump, EEPROM/keymap/macro reset, keymap
   buffer writes, other Vial commands (unlock, QMK settings; only `FE 0D` tap dance count/get/set), vendor `0x53`,
@@ -97,7 +97,8 @@ fakes the qmk-via-api object.
   post-keycode `15 01 00…` is a bug: it writes encoder 0 ccw on layer 1. Don't copy it.
 - Only one process may hold the screen device. Go through the service (`neos75ctl`) instead of opening HID
   directly while it runs.
-- Flashing goes only through the `hwtest/run_v3*.py` scripts, which check, back up, write, verify and restore.
+- Flashing goes only through `tools/patch_screen.py` (`tools/patch_screen.ps1`) or the `hwtest/run_v3*.py` scripts,
+  all of which go through `tools/flash.py`'s `Gate` to check, back up, write, verify and restore.
   Batch firmware changes so the screen is flashed rarely; each flash erases flash once.
 - Never commit vendor firmware, dumps, decompiled output (`firmware/analysis`, `*.bin`), the official assets
   (`design/official`, from `tools/ui_pack.py`) or `app/dist`. All of these are git-ignored. The GitHub repo is
