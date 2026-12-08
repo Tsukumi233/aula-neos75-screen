@@ -15,7 +15,7 @@ const THEMES = [
   { id: "athena", name: "雅典娜 · 白", sub: "电泳白 · 香槟金点缀", scheme: "light" },
 ];
 const S = { info: null, base: "", token: "", status: null, widgets: [], pages: [], filter: "all", drawer: null,
-            frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, updateInfo: null, fwProbe: null,
+            frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, updateInfo: null, updateProgress: null, fwProbe: null,
             fwJob: null, fwCustomBackupDir: null, view: null, themePref: document.documentElement.dataset.themePref || "hades" };
 
 const RUNNER = { stopped: ["已停止", ""], starting: ["启动中…", "warn"], running: ["运行中", "ok"], waiting: ["等待设备", "warn"],
@@ -557,36 +557,104 @@ async function drawerPrimary() {
   } else if (await setPagesFrom(api("POST", "/api/pages/add", { entry }), `已添加到 ${labelOf(S.pages.length)}`)) closeDrawer();
 }
 
+function formatBytesMb(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0.0 MB";
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function renderUpdateState(info) {
   if (info) S.updateInfo = info;
   const u = S.updateInfo;
+  const p = S.updateProgress;
+  const busy = !!(p && p.active);
   const ver = (u && u.current) || (S.info && S.info.version) || "—";
   const badge = $("#nav-update-badge");
   if (badge) badge.classList.toggle("hidden", !(u && u.hasUpdate));
   const vEl = $("#s-version");
   if (!vEl) return;
   vEl.textContent = `v${ver}`;
-  const st = $("#s-update-status"), dl = $("#s-download-update"), rn = $("#s-release-notes"), notes = $("#s-update-notes");
+  const st = $("#s-update-status"), chk = $("#s-check-update"), inst = $("#s-install-update");
+  const cancelBtn = $("#s-cancel-update"), dl = $("#s-download-update"), rn = $("#s-release-notes"), notes = $("#s-update-notes");
+  if (chk) chk.disabled = busy;
   if (!u) {
     st.textContent = "点击检查 GitHub Releases 最新版本";
+    inst.classList.add("hidden"); cancelBtn.classList.add("hidden");
     dl.classList.add("hidden"); rn.classList.add("hidden"); notes.classList.add("hidden");
     return;
   }
   if (u.error) {
     st.textContent = `检查失败：${u.error}`;
+    inst.classList.add("hidden"); cancelBtn.classList.add("hidden");
     dl.classList.add("hidden"); rn.classList.remove("hidden"); notes.classList.add("hidden");
     return;
   }
   if (u.hasUpdate) {
-    st.textContent = `发现新版本 v${u.latest}（当前 v${u.current}）${u.assetName ? ` · ${u.assetName}` : ""}`;
-    dl.classList.toggle("hidden", !u.downloadUrl);
+    const sizeHint = u.assetSize ? ` · ${formatBytesMb(u.assetSize)}` : "";
+    st.textContent = `发现新版本 v${u.latest}（当前 v${u.current}）${u.assetName ? ` · ${u.assetName}${sizeHint}` : ""}`;
+    const canAuto = !!u.canAutoUpdate;
+    inst.classList.toggle("hidden", !canAuto || busy);
+    cancelBtn.classList.toggle("hidden", !(busy && p.state === "downloading"));
+    dl.textContent = canAuto ? "浏览器下载" : "下载新版本";
+    dl.classList.toggle("primary", !canAuto);
+    dl.classList.toggle("ghost", canAuto);
+    dl.classList.toggle("hidden", !u.downloadUrl || busy);
     rn.classList.remove("hidden");
     const summary = (u.notes || "").split(/\r?\n/).filter(l => l.trim().startsWith("- ")).slice(0, 4).join("\n");
     if (summary) { notes.textContent = summary; notes.classList.remove("hidden"); }
     else notes.classList.add("hidden");
   } else {
     st.textContent = `已是最新版本（v${u.current}）`;
+    inst.classList.add("hidden"); cancelBtn.classList.add("hidden");
     dl.classList.add("hidden"); rn.classList.remove("hidden"); notes.classList.add("hidden");
+  }
+}
+
+function renderUpdateProgress(prog) {
+  if (prog) S.updateProgress = prog;
+  const p = S.updateProgress;
+  const wrap = $("#s-update-progress"), bar = $("#s-update-bar"), fill = $("#s-update-fill");
+  const txt = $("#s-update-text"), pctEl = $("#s-update-pct");
+  if (!wrap) return;
+  if (!p || p.state === "idle") {
+    wrap.classList.add("hidden");
+    renderUpdateState();
+    return;
+  }
+  const showBar = p.active || p.state === "error" || p.state === "cancelled";
+  wrap.classList.toggle("hidden", !showBar);
+  const pct = Math.max(0, Math.min(100, Number(p.percent) || 0));
+  fill.style.width = `${pct}%`;
+  bar.setAttribute("aria-valuenow", String(pct));
+  if (p.state === "downloading") {
+    const sizeDetail = p.total > 0
+      ? `${formatBytesMb(p.transferred)} / ${formatBytesMb(p.total)}`
+      : formatBytesMb(p.transferred);
+    txt.textContent = `${p.message || "正在下载更新…"}（${sizeDetail}）`;
+    pctEl.textContent = p.total > 0 ? `${pct}%` : "…";
+  } else if (p.state === "verifying" || p.state === "installing") {
+    txt.textContent = p.message || "正在安装更新…";
+    pctEl.textContent = "100%";
+  } else {
+    txt.textContent = p.message || "";
+    pctEl.textContent = p.state === "cancelled" ? "已取消" : "失败";
+  }
+  renderUpdateState();
+}
+
+async function runInAppUpdate() {
+  if (!window.neos || !window.neos.installUpdate) return;
+  const btn = $("#s-install-update");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await window.neos.installUpdate();
+    if (res && !res.ok && !res.cancelled && res.error) {
+      toast(`自动更新失败：${res.error}`, true);
+    } else if (res && res.cancelled) {
+      toast("已取消下载更新");
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+    renderUpdateState();
   }
 }
 
@@ -623,6 +691,7 @@ async function openSettings() {
   $("#s-quality").value = settings.quality;
   renderDirs(settings.extra_dirs);
   renderUpdateState();
+  renderUpdateProgress();
   const sv = S.status ? S.status.service : {};
   $("#s-about").innerHTML = "";
   $("#s-about").append(
@@ -1233,9 +1302,15 @@ function wire() {
     if (s) { renderDirs(s.extra_dirs); loadWidgets(); }
   };
   $("#s-check-update").onclick = () => runUpdateCheck({ force: true, quiet: false });
+  $("#s-install-update").onclick = () => runInAppUpdate();
+  $("#s-cancel-update").onclick = async () => {
+    const res = await window.neos.cancelUpdate();
+    if (res && !res.ok && res.error) toast(res.error, true);
+  };
   $("#s-download-update").onclick = () => window.neos.openUpdateLink("download");
   $("#s-release-notes").onclick = () => window.neos.openUpdateLink("release");
   if (window.neos.onUpdateStatus) window.neos.onUpdateStatus(info => renderUpdateState(info));
+  if (window.neos.onUpdateProgress) window.neos.onUpdateProgress(prog => renderUpdateProgress(prog));
   $("#btn-goto-firmware").onclick = () => showView("firmware");
   $("#fw-btn-refresh").onclick = () => refreshFirmwareStatus();
   $("#fw-btn-patch").onclick = () => startFirmware("patch");
@@ -1333,6 +1408,7 @@ window.__shots = {
   applyArt();
   wire();
   if (S.info.updateInfo) renderUpdateState(S.info.updateInfo);
+  if (S.info.updateProgress) renderUpdateProgress(S.info.updateProgress);
   if (!S.info.service) { toast("服务没有启动（见数据文件夹里的 neos75d.log）", true); return; }
   S.base = `http://127.0.0.1:${S.info.service.port}`;
   S.token = S.info.service.token;

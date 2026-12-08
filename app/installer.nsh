@@ -9,12 +9,10 @@
   nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$$f = Join-Path $$env:APPDATA 'neos75screen\flashing.lock'; if (Test-Path $$f) { try { $$j = Get-Content $$f -Raw | ConvertFrom-Json; if ($$j.pid -and (Get-Process -Id ([int]$$j.pid) -ErrorAction SilentlyContinue)) { exit 42 } } catch { exit 42 } }; exit 0"`
   Pop $0
   StrCmp $0 "42" 0 +3
-    MessageBox MB_ICONSTOP|MB_OK "检测到正在刷写 Neos75 屏幕固件或处于重启静默保护期。为防止损坏设备，请等待刷写完成后再安装或卸载。"
+    MessageBox MB_ICONSTOP|MB_OK "检测到正在刷写 Neos75 屏幕固件或处于重启静默保护期。为防止损坏设备，请等待刷写完成后再安装或卸载。" /SD IDOK
     Abort
-  IfFileExists "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 +2
-    ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit'
   DetailPrint "正在关闭 ${PRODUCT_NAME}…"
-  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$$d = '$INSTDIR\'; for ($$i = 0; $$i -lt 20; $$i++) { $$p = @(Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, 'OrdinalIgnoreCase') }); if (-not $$p.Count) { break }; Start-Sleep -Milliseconds 500 }; $$p | Stop-Process -Force -ErrorAction SilentlyContinue"`
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$$d = '$INSTDIR\'; $$exe = Join-Path '$INSTDIR' '${APP_EXECUTABLE_FILENAME}'; $$p = @(Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, 'OrdinalIgnoreCase') }); if ($$p.Count -and (Test-Path -LiteralPath $$exe)) { try { Start-Process -FilePath $$exe -ArgumentList '--quit' -WindowStyle Hidden } catch {} }; for ($$i = 0; $$i -lt 20; $$i++) { $$p = @(Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, 'OrdinalIgnoreCase') }); if (-not $$p.Count) { break }; Start-Sleep -Milliseconds 500 }; if ($$p.Count) { $$p | Stop-Process -Force -ErrorAction SilentlyContinue }"`
   Pop $0
-  Sleep 300
+  Sleep 200
 !macroend

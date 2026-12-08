@@ -167,6 +167,19 @@ def run_sdk_tests() -> int:
     return subprocess.run(cmd, cwd=ROOT).returncode
 
 
+def run_node_tests() -> int:
+    node = shutil.which("node")
+    if not node:
+        print("   SKIP (node not found)", flush=True)
+        return 0
+    js_tests = sorted((ROOT / "tests").glob("*.test.js"))
+    if not js_tests:
+        return 0
+    cmd = [node, "--test", *[str(p.relative_to(ROOT)) for p in js_tests]]
+    print("  $", " ".join(cmd), flush=True)
+    return subprocess.run(cmd, cwd=ROOT).returncode
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Local CI verification for AULA Neos75 Screen")
     parser.add_argument("--fast", action="store_true", help="skip pytest and run only static/hygiene checks")
@@ -200,6 +213,14 @@ def main() -> int:
         if rc != 0:
             failed = True
             print(f"   FAIL: pytest exited with {rc}", flush=True)
+        else:
+            print("   OK", flush=True)
+
+        print("== App unit tests (node --test)", flush=True)
+        nrc = run_node_tests()
+        if nrc != 0:
+            failed = True
+            print(f"   FAIL: node --test exited with {nrc}", flush=True)
         else:
             print("   OK", flush=True)
 
