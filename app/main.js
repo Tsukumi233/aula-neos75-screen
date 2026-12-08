@@ -30,6 +30,19 @@ const appSettingsPath = () => path.join(dataDir(), "app.json");
 let win = null, tray = null, child = null, service = null, serviceReady = null, quitting = false;
 let deliberate = false;          // stopService is ending the service: do not restart it
 const crashes = [];              // times of unexpected exits, to give up on a crash loop
+let flasherProc = null;
+const flasherState = {
+  active: false,
+  writing: false,
+  mode: null,
+  step: 0,
+  total: 6,
+  title: "",
+  prompt: null,
+  progress: null,
+  logs: [],
+  lastResult: null,
+};
 
 const THEME_CHROME = {
   hades:  { bg: "#08090b", overlay: "#0e0f13", symbol: "#d4d6dc" },
@@ -286,7 +299,17 @@ function createWindow() {
                       backgroundThrottling: !SHOTS },
   });
   win.loadFile(path.join(__dirname, "renderer", "index.html"));
-  win.on("close", () => {
+  win.on("close", e => {
+    if (flasherState.writing && !SHOTS) {
+      e.preventDefault();
+      dialog.showMessageBox(win, {
+        type: "warning",
+        title: "正在刷写屏幕固件",
+        message: "屏幕固件正在安全写入或重启静默保护中，请等待完成（通常只需 30 秒），不要关闭软件或拔掉键盘。",
+        buttons: ["知道了"],
+      });
+      return;
+    }
     // Closing the window really closes it, also to the tray: a hidden window kept its renderer and GPU memory
     // (about 100 MB) and kept fetching the live mirror. The tray opens a new one. Without "close to tray",
     // closing the window quits the app.
@@ -304,8 +327,8 @@ function createTray() {
   const menu = () => Menu.buildFromTemplate([
     { label: "打开 Neos75 屏幕", click: showWindow },
     { type: "separator" },
-    { label: "开始显示", click: () => service && request(service.port, "POST", "/api/runner/start", service.token).catch(() => {}) },
-    { label: "停止显示（释放设备）", click: () => service && request(service.port, "POST", "/api/runner/stop", service.token).catch(() => {}) },
+    { label: "开始显示", click: () => !flasherState.active && service && request(service.port, "POST", "/api/runner/start", service.token).catch(() => {}) },
+    { label: "停止显示（释放设备）", click: () => !flasherState.active && service && request(service.port, "POST", "/api/runner/stop", service.token).catch(() => {}) },
     { type: "separator" },
     { label: "退出", click: () => { quitting = true; app.quit(); } },
   ]);
@@ -482,6 +505,253 @@ async function checkForUpdates({ force = false } = {}) {
   }
 }
 
+// --- built-in screen firmware flasher (Windows) ----------------------------------------------------------
+const ZADIG_URL = "https://zadig.akeo.ie/";
+
+function isMainWindowFrame(e) {
+  return !!(win && !win.isDestroyed() && e && e.senderFrame === win.webContents.mainFrame);
+}
+
+function resolveFlasherPaths() {
+  const script = PACKAGED
+    ? path.join(ROOT, "flasher", "tools", "patch_screen.py")
+    : path.join(ROOT, "tools", "patch_screen.py");
+  const fwVenvPy = path.join(ROOT, "firmware", ".venv", "Scripts", "python.exe");
+  const py = PACKAGED ? pythonPath() : (WINDOWS && fs.existsSync(fwVenvPy) ? fwVenvPy : pythonPath());
+  const repoTc = path.join(ROOT, "firmware", "toolchain");
+  const toolchain = !PACKAGED && fs.existsSync(path.join(repoTc, "bin", "arm-none-eabi-gcc.exe"))
+    ? repoTc
+    : path.join(dataDir(), "toolchain");
+  const workTmp = path.join(dataDir(), "flasher_tmp");
+  return { script, py, toolchain, workTmp };
+}
+
+function flasherEnv(paths) {
+  fs.mkdirSync(paths.workTmp, { recursive: true });
+  return {
+    ...process.env,
+    PYTHONIOENCODING: "utf-8",
+    PYTHONUTF8: "1",
+    NEOS75_TOOLCHAIN: paths.toolchain,
+    NEOS75_WORK_TMP: paths.workTmp,
+    ...(PACKAGED ? { NEOS75_ROOT: ROOT } : {}),
+  };
+}
+
+function pushFlasherEvent(evt) {
+  if (evt.type === "step") {
+    flasherState.step = evt.step || 0;
+    flasherState.total = evt.total || 6;
+    flasherState.title = evt.title || "";
+    flasherState.progress = null;
+  } else if (evt.type === "progress") {
+    flasherState.progress = { phase: evt.phase, percent: evt.percent, detail: evt.detail || "" };
+  } else if (evt.type === "prompt") {
+    flasherState.prompt = evt;
+  } else if (evt.type === "log") {
+    flasherState.logs.push(evt.text || "");
+    if (flasherState.logs.length > 300) flasherState.logs.shift();
+  } else if (evt.type === "done" || evt.type === "error") {
+    flasherState.prompt = null;
+    flasherState.writing = false;
+    flasherState.lastResult = evt;
+  }
+  if (win && !win.isDestroyed()) win.webContents.send("firmware-event", evt);
+}
+
+function snapshotFlasherState() {
+  return { ...flasherState, logs: flasherState.logs.slice(-120) };
+}
+
+function probeFirmwareStatus() {
+  const paths = resolveFlasherPaths();
+  const makeBase = () => ({
+    supported: WINDOWS && fs.existsSync(paths.script),
+    fake: FAKE,
+    platform: process.platform,
+    scriptFound: fs.existsSync(paths.script),
+    state: snapshotFlasherState(),
+  });
+  if (!WINDOWS || !fs.existsSync(paths.script) || SHOTS) {
+    return Promise.resolve({
+      ...makeBase(),
+      toolchain_ready: false,
+      backups: [],
+      dfu_present: false,
+      aula_hub_running: false,
+      supported_targets: [
+        { name: "factory_20260906_2318", build_string: "V1.0.3 Sep  6 2026 23:18:16", hw_verified: true },
+        { name: "cloud_20260906_2047", build_string: "V1.0.3 Sep  6 2026 20:47:09", hw_verified: false },
+      ],
+    });
+  }
+  return new Promise(resolve => {
+    const p = spawn(paths.py, ["-B", paths.script, "--probe-json"], {
+      windowsHide: true,
+      env: flasherEnv(paths),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "", err = "";
+    const timer = setTimeout(() => { try { p.kill(); } catch { /* ignore */ } }, 10000);
+    p.stdout.on("data", d => { out += d.toString("utf8"); });
+    p.stderr.on("data", d => { err += d.toString("utf8"); });
+    p.on("error", e => {
+      clearTimeout(timer);
+      resolve({ ...makeBase(), error: String(e.message || e), backups: [], supported_targets: [] });
+    });
+    p.on("exit", code => {
+      clearTimeout(timer);
+      if (code === 0) {
+        try {
+          const parsed = JSON.parse(out.trim());
+          resolve({ ...makeBase(), ...parsed, state: snapshotFlasherState(), error: null });
+          return;
+        } catch (e) {
+          resolve({ ...makeBase(), error: `探测输出解析失败：${e.message}`, backups: [], supported_targets: [] });
+          return;
+        }
+      }
+      resolve({ ...makeBase(), error: (err || out || `exit ${code}`).trim().slice(0, 400), backups: [], supported_targets: [] });
+    });
+  });
+}
+
+function startFirmwareJob(opts) {
+  if (!WINDOWS) return { ok: false, error: "当前仅支持在 Windows 上刷写屏幕固件（刷完后可直接插回 macOS 使用全部实时页面）。" };
+  if (FAKE) return { ok: false, error: "模拟设备模式下不执行真机刷写。" };
+  if (flasherProc) return { ok: false, error: "已有刷写任务正在进行中。" };
+  const mode = opts && opts.mode === "restore" ? "restore" : opts && opts.mode === "patch" ? "patch" : null;
+  if (!mode) return { ok: false, error: "无效的刷写模式。" };
+
+  const paths = resolveFlasherPaths();
+  if (!fs.existsSync(paths.script)) return { ok: false, error: `找不到刷写脚本：${paths.script}` };
+
+  const cliArgs = ["-B", paths.script, "--gui-json"];
+  if (mode === "restore") cliArgs.push("--restore");
+  if (opts && opts.force === true) cliArgs.push("--force");
+  if (opts && typeof opts.backupDir === "string" && opts.backupDir.trim()) {
+    const bd = path.resolve(opts.backupDir.trim());
+    if (bd.startsWith("-") || !fs.existsSync(bd) || !fs.statSync(bd).isDirectory()) {
+      return { ok: false, error: `指定的原厂备份目录不存在：${bd}` };
+    }
+    cliArgs.push("--backup", bd);
+  }
+
+  Object.assign(flasherState, {
+    active: true,
+    writing: false,
+    mode,
+    step: 0,
+    total: mode === "restore" ? 5 : 6,
+    title: mode === "restore" ? "正在启动无损恢复流程…" : "正在启动一键刷写流程…",
+    prompt: null,
+    progress: null,
+    logs: [],
+    lastResult: null,
+  });
+  pushFlasherEvent({ type: "started", mode, total: flasherState.total });
+
+  const proc = spawn(paths.py, cliArgs, {
+    windowsHide: true,
+    env: flasherEnv(paths),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  flasherProc = proc;
+  let stdoutBuf = "";
+  let stderrBuf = "";
+  let gotTerminalEvent = false;
+
+  proc.stdout.on("data", chunk => {
+    stdoutBuf += chunk.toString("utf8");
+    let nl;
+    while ((nl = stdoutBuf.indexOf("\n")) >= 0) {
+      const line = stdoutBuf.slice(0, nl).replace(/\r$/, "");
+      stdoutBuf = stdoutBuf.slice(nl + 1);
+      if (!line.trim()) continue;
+      try {
+        const evt = JSON.parse(line);
+        if (evt && typeof evt === "object" && typeof evt.type === "string") {
+          if (evt.type === "done" || evt.type === "error") gotTerminalEvent = true;
+          pushFlasherEvent(evt);
+          continue;
+        }
+      } catch { /* fall through to log */ }
+      pushFlasherEvent({ type: "log", level: "info", text: line });
+    }
+  });
+  proc.stderr.on("data", chunk => {
+    stderrBuf += chunk.toString("utf8");
+    const lines = stderrBuf.split(/\r?\n/);
+    stderrBuf = lines.pop() || "";
+    for (const ln of lines) {
+      if (ln.trim()) pushFlasherEvent({ type: "log", level: "warn", text: ln });
+    }
+  });
+  proc.on("error", e => {
+    flasherProc = null;
+    flasherState.active = false;
+    flasherState.writing = false;
+    flasherState.prompt = null;
+    if (!gotTerminalEvent) pushFlasherEvent({ type: "error", message: `无法启动刷写进程：${e.message || e}` });
+  });
+  proc.on("exit", code => {
+    if (stderrBuf.trim()) pushFlasherEvent({ type: "log", level: "warn", text: stderrBuf.trim() });
+    flasherProc = null;
+    flasherState.active = false;
+    flasherState.writing = false;
+    flasherState.prompt = null;
+    if (!gotTerminalEvent) {
+      if (code === 0) pushFlasherEvent({ type: "done", mode, summary: "操作已完成。" });
+      else pushFlasherEvent({ type: "error", message: `刷写进程异常退出（code ${code}），请查看详细日志。` });
+    }
+  });
+  return { ok: true };
+}
+
+function replyFirmwarePrompt(id, action) {
+  if (!flasherProc || !flasherProc.stdin || !flasherState.prompt) return { ok: false, error: "当前没有等待确认的提示。" };
+  if (typeof id !== "string" || id !== flasherState.prompt.id) return { ok: false, error: "提示序号已过期。" };
+  const kind = flasherState.prompt.kind;
+  const allowed = kind === "confirm_write" ? ["confirm", "cancel"] : ["continue", "cancel"];
+  if (!allowed.includes(action)) return { ok: false, error: `无效的操作指令：${action}` };
+  if (kind === "confirm_write" && action === "confirm") {
+    flasherState.writing = true;
+  }
+  flasherState.prompt = null;
+  try {
+    flasherProc.stdin.write(JSON.stringify({ id, action }) + "\n", "utf8");
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+}
+
+function cancelFirmwareJob() {
+  if (!flasherProc) return { ok: true };
+  if (flasherState.prompt) {
+    return replyFirmwarePrompt(flasherState.prompt.id, "cancel");
+  }
+  if (flasherState.writing) {
+    return { ok: false, error: "正在写入闪存或等待 20 秒重启静默期，为保护硬件无法强制终止，请等待当前步骤完成。" };
+  }
+  const proc = flasherProc;
+  try {
+    // Cooperative cancellation first so patch_screen.py exits cleanly through finally (resuming neos75d & removing lock).
+    if (proc.stdin && !proc.stdin.destroyed) {
+      proc.stdin.write(JSON.stringify({ type: "cancel" }) + "\n", "utf8");
+      proc.stdin.end();
+    }
+    setTimeout(() => {
+      if (flasherProc === proc && !flasherState.writing) {
+        try { proc.kill(); } catch { /* ignore */ }
+      }
+    }, 3500);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+}
+
 // --- IPC -------------------------------------------------------------------------------------------------
 ipcMain.handle("info", async () => {
   if (!service && serviceReady) { try { await serviceReady; } catch { /* reported in main */ } }
@@ -492,13 +762,18 @@ ipcMain.handle("info", async () => {
 });
 ipcMain.handle("check-updates", (_e, opts) => checkForUpdates(opts || {}));
 ipcMain.handle("open-update-link", (e, kind) => {
-  if (!win || win.isDestroyed() || e.senderFrame !== win.webContents.mainFrame) return false;
+  if (!isMainWindowFrame(e)) return false;
   let target = null;
   if (kind === "download") target = updateCache && canonicalReleaseUrl(updateCache.downloadUrl);
   else if (kind === "release") target = (updateCache && canonicalReleaseUrl(updateCache.releaseUrl)) || RELEASES_PAGE;
   if (!target) return false;
   return shell.openExternal(target);
 });
+ipcMain.handle("firmware-status", e => (isMainWindowFrame(e) ? probeFirmwareStatus() : { supported: false }));
+ipcMain.handle("firmware-start", (e, opts) => (isMainWindowFrame(e) ? startFirmwareJob(opts || {}) : { ok: false, error: "未授权的调用来源" }));
+ipcMain.handle("firmware-reply", (e, { id, action } = {}) => (isMainWindowFrame(e) ? replyFirmwarePrompt(id, action) : { ok: false }));
+ipcMain.handle("firmware-cancel", e => (isMainWindowFrame(e) ? cancelFirmwareJob() : { ok: false }));
+ipcMain.handle("open-zadig", e => (isMainWindowFrame(e) ? shell.openExternal(ZADIG_URL) : false));
 ipcMain.handle("pick-image", async () => {
   const r = await dialog.showOpenDialog(win, { title: "选择图片", properties: ["openFile"],
     filters: [{ name: "图片", extensions: ["jpg", "jpeg", "png", "webp", "gif", "svg", "bmp"] }] });
@@ -641,6 +916,20 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => { if (quitting || SHOTS) app.quit(); });
   let stopping = false;
   app.on("before-quit", e => {
+    if (flasherState.writing && !SHOTS) {
+      e.preventDefault();
+      quitting = false;
+      if (win && !win.isDestroyed()) {
+        showWindow();
+        dialog.showMessageBox(win, {
+          type: "warning",
+          title: "正在刷写屏幕固件",
+          message: "屏幕固件正在安全写入或等待重启静默期，请等待完成后再退出。",
+          buttons: ["知道了"],
+        });
+      }
+      return;
+    }
     quitting = true;
     if (!stopping && service && service.spawned && child) {  // the service we started ends with the app
       e.preventDefault();

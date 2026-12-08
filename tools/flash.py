@@ -249,10 +249,11 @@ class Session:
         self.idle()
         return bytes(out)
 
-    def write(self):
+    def write(self, on_progress=None):
         plan = self.gate.plan
         require(plan is not None, 'Read-only session')
-        for address in plan.sectors:
+        total = len(plan.sectors)
+        for idx, address in enumerate(plan.sectors, 1):
             self.idle()
             self.ctrl(False, 1, 0, b'\x41' + struct.pack('<I', address))
             self.poll()
@@ -260,6 +261,10 @@ class Session:
             self.ctrl(False, 1, 2, plan.sector(address))
             self.poll()
             print(f'Written 0x{address:05X}', flush=True)
+            if on_progress is not None:
+                on_progress('write', idx, total, address)
+        if on_progress is not None:
+            on_progress('readback', total, total, None)
         readback = self.read(BASE, len(plan.padded))
         require(readback == plan.padded, 'Readback mismatch; remain in DFU')
         # The bootloader, not this tool, sets the trial flag during app erase.
@@ -267,6 +272,8 @@ class Session:
                 'Trial flag mismatch; remain in DFU')
         self.gate.verify(readback)
         print('Exact readback verified: ' + plan.sha256, flush=True)
+        if on_progress is not None:
+            on_progress('manifest', total, total, None)
         self.idle()
         self.ctrl(False, 1, 0, b'')
         # The original bootloader disconnects after manifestation.

@@ -6,6 +6,11 @@
 ; (it stops its service first), wait up to 10 s for everything started from the install folder to end, then end
 ; what is left.
 !macro customCheckAppRunning
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$$f = Join-Path $$env:APPDATA 'neos75screen\flashing.lock'; if (Test-Path $$f) { try { $$j = Get-Content $$f -Raw | ConvertFrom-Json; if ($$j.pid -and (Get-Process -Id ([int]$$j.pid) -ErrorAction SilentlyContinue)) { exit 42 } } catch { exit 42 } }; exit 0"`
+  Pop $0
+  StrCmp $0 "42" 0 +3
+    MessageBox MB_ICONSTOP|MB_OK "检测到正在刷写 Neos75 屏幕固件或处于重启静默保护期。为防止损坏设备，请等待刷写完成后再安装或卸载。"
+    Abort
   IfFileExists "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 +2
     ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit'
   DetailPrint "正在关闭 ${PRODUCT_NAME}…"

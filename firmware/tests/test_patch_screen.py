@@ -482,3 +482,91 @@ def test_patch_screen_cli_guards_and_dry_run():
     assert rc == 0
     rc_restore = patch_screen.main(['--dry-run', '--restore', '--backup', str(patch.BACKUP.parent)])
     assert rc_restore == 0
+
+
+def test_probe_json_discovers_primary_and_isolated_backups(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    bl, factory_bytes, cfg = _factory_boot_and_app()
+    target = patch.TARGETS[0]
+    primary = tmp_path / 'aula_neos75_backup'
+    patch_screen.ensure_verified_backup(primary, bl, factory_bytes, cfg, target)
+    # Create an isolated sibling backup and a corrupted sibling backup
+    sib_ok = tmp_path / 'aula_neos75_backup_factory_20260906_2318_ae48c257_20261208_120000'
+    patch_screen.ensure_verified_backup(sib_ok, bl, factory_bytes, cfg, target)
+    sib_bad = tmp_path / 'aula_neos75_backup_broken'
+    sib_bad.mkdir()
+    (sib_bad / 'app_8000_7F000.bin').write_bytes(b'\x00' * 16)
+
+    rc = patch_screen.main(['--probe-json', '--backup', str(primary)])
+    assert rc == 0
+    data = __import__('json').loads(capsys.readouterr().out)
+    assert data['default_backup_dir'] == str(primary.resolve())
+    by_name = {b['name']: b for b in data['backups']}
+    assert by_name['aula_neos75_backup']['valid'] is True
+    assert by_name[sib_ok.name]['valid'] is True
+    assert by_name[sib_bad.name]['valid'] is False
+
+
+def test_gui_bridge_jsonl_framing_and_prompt_roundtrip():
+    import io
+    import json
+
+    raw_out = io.StringIO()
+    raw_in = io.StringIO(
+        json.dumps({'id': 'p1', 'action': 'confirm'}) + '\n'
+        + json.dumps({'id': 'p2', 'action': 'continue'}) + '\n'
+    )
+    bridge = patch_screen.GuiBridge(raw_out, raw_in)
+    stream = patch_screen._LogCaptureStream(bridge.emit)
+    stream.write('line one\nline two\r\n')
+    bridge.step(1, 6, '检查环境')
+    bridge.progress('download', 42.5, '100 / 250 MB')
+    ans = bridge.prompt('confirm_write', '确认', '是否继续', {'sectors': 69})
+    assert ans == 'confirm'
+    # confirm_before_write strictly rejects `continue` (only accepts `confirm`)!
+    prev_gui = patch_screen._GUI
+    patch_screen._GUI = bridge
+    try:
+        assert patch_screen.confirm_before_write('确认写入？', assume_yes=False) is False
+    finally:
+        patch_screen._GUI = prev_gui
+    # EOF returns cancel safely
+    assert bridge.prompt('zadig', '驱动', '安装') == 'cancel'
+
+    events = [json.loads(line) for line in raw_out.getvalue().splitlines() if line.strip()]
+    assert [e['type'] for e in events] == ['log', 'log', 'step', 'progress', 'prompt', 'prompt', 'prompt']
+    assert events[0]['text'] == 'line one' and events[1]['text'] == 'line two'
+    assert events[3]['percent'] == 42.5
+
+    # Broken stdout pipe must degrade silently to no-ops and NEVER raise during flashing/rollback!
+    class BrokenPipeOut:
+        def write(self, s):
+            raise BrokenPipeError('parent GUI closed pipe')
+        def flush(self):
+            raise BrokenPipeError('parent GUI closed pipe')
+
+    broken_bridge = patch_screen.GuiBridge(BrokenPipeOut(), io.StringIO(''))
+    broken_bridge.emit({'type': 'log', 'text': 'sector written'})
+    broken_bridge.progress('flash', 50.0, 'halfway')
+    assert broken_bridge._broken is True
+
+
+def test_safe_extract_zip_rejects_path_traversal(tmp_path: Path):
+    import zipfile
+
+    zpath = tmp_path / 'evil.zip'
+    with zipfile.ZipFile(zpath, 'w') as zf:
+        zf.writestr('../escape.txt', 'boom')
+    with zipfile.ZipFile(zpath, 'r') as zf:
+        with pytest.raises(ValueError, match='越界'):
+            patch_screen._safe_extract_zip(zf, tmp_path / 'out')
+
+
+def test_toolchain_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    fake_tc = tmp_path / 'custom_tc'
+    (fake_tc / 'bin').mkdir(parents=True)
+    for exe in ('arm-none-eabi-gcc.exe', 'arm-none-eabi-nm.exe', 'arm-none-eabi-objcopy.exe'):
+        (fake_tc / 'bin' / exe).write_bytes(b'stub')
+    monkeypatch.setenv('NEOS75_TOOLCHAIN', str(fake_tc))
+    assert patch.toolchain_dir() == fake_tc.resolve()
+    assert patch.compiler() == (fake_tc / 'bin' / 'arm-none-eabi-gcc.exe').resolve()
+

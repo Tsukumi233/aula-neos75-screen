@@ -30,15 +30,20 @@ from dataclasses import dataclass
 from datetime import datetime
 import errno
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import queue
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.request
+import zipfile
 
 REPO = Path(__file__).resolve().parents[1]
 for extra in (REPO / 'firmware', REPO / 'tools', REPO / 'sdk' / 'src'):
@@ -53,11 +58,148 @@ BOOT_WAIT_S = 20
 DFU_WAIT_S = 15
 DEFAULT_BACKUP_DIR = Path(os.environ.get('NEOS75_BACKUP') or Path.home() / 'Tools' / 'aula_neos75_backup')
 
+ARM_GCC_URL = (
+    'https://developer.arm.com/-/media/Files/downloads/gnu/14.3.rel1/binrel/'
+    'arm-gnu-toolchain-14.3.rel1-mingw-w64-x86_64-arm-none-eabi.zip'
+)
+ARM_GCC_SHA256 = '864c0c8815857d68a1bbba2e5e2782255bb922845c71c97636004a3d74f60986'
+
 BACKUP_FILES = (
     ('bootloader_0000_8000.bin', dfu_flash.BASE),
     ('app_8000_7F000.bin', dfu_flash.LIMIT - dfu_flash.BASE),
     ('config_7F000_80000.bin', dfu_flash.SECTOR),
 )
+
+
+class _LogCaptureStream(io.TextIOBase):
+    """Redirect plain `print()` calls into structured JSONL `log` events in `--gui-json` mode."""
+    def __init__(self, emit_fn):  # noqa: ANN001
+        self._emit = emit_fn
+        self._buf = ''
+
+    def write(self, s: str) -> int:
+        if not s:
+            return 0
+        self._buf += s
+        while '\n' in self._buf:
+            line, self._buf = self._buf.split('\n', 1)
+            text = line.rstrip('\r')
+            if text.strip():
+                self._emit({'type': 'log', 'level': 'info', 'text': text})
+        return len(s)
+
+    def flush(self) -> None:
+        if self._buf.strip():
+            self._emit({'type': 'log', 'level': 'info', 'text': self._buf.rstrip('\r')})
+            self._buf = ''
+
+
+class CancelledByUser(RuntimeError):
+    """Raised when the user cooperatively cancels a flasher job before any erase has started."""
+
+
+class GuiBridge:
+    """Structured newline-delimited JSON bridge between `patch_screen.py` and the Electron desktop UI.
+
+    Resilient to broken stdout pipes: if the parent GUI exits unexpectedly mid-flash, logging/progress
+    writes degrade silently to no-ops so verified flashing, rollback, and 20 s silence complete safely.
+    """
+    def __init__(self, raw_out, raw_in):  # noqa: ANN001
+        self._out = raw_out
+        self._in = raw_in
+        self._seq = 0
+        self._broken = False
+        self._emit_lock = threading.Lock()
+        self._cancel = threading.Event()
+        self._replies: queue.Queue[dict | None] = queue.Queue()
+        self._reader = threading.Thread(target=self._read_loop, name='gui-stdin', daemon=True)
+        self._reader.start()
+
+    def _read_loop(self) -> None:
+        try:
+            while True:
+                line = self._in.readline()
+                if not line:
+                    self._replies.put(None)
+                    return
+                try:
+                    msg = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    continue
+                if isinstance(msg, dict):
+                    if msg.get('type') == 'cancel':
+                        self._cancel.set()
+                        self._replies.put({'id': None, 'action': 'cancel'})
+                    else:
+                        self._replies.put(msg)
+        except Exception:  # noqa: BLE001
+            self._cancel.set()
+            self._replies.put(None)
+
+    def check_cancelled(self) -> None:
+        if self._cancel.is_set():
+            raise CancelledByUser('用户已取消操作（未擦写设备）。')
+
+    def emit(self, event: dict) -> None:
+        if self._broken:
+            return
+        with self._emit_lock:
+            if self._broken:
+                return
+            try:
+                self._out.write(json.dumps(event, ensure_ascii=False) + '\n')
+                self._out.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                self._broken = True
+
+    def step(self, n: int, total: int, title: str) -> None:
+        self.emit({'type': 'step', 'step': n, 'total': total, 'title': title})
+
+    def progress(self, phase: str, percent: float, detail: str = '') -> None:
+        pct = max(0.0, min(100.0, float(percent)))
+        self.emit({'type': 'progress', 'phase': phase, 'percent': round(pct, 1), 'detail': detail})
+
+    def prompt(self, kind: str, title: str, message: str, details: dict | None = None) -> str:
+        if self._cancel.is_set() or self._broken:
+            return 'cancel'
+        self._seq += 1
+        pid = f'p{self._seq}'
+        self.emit({
+            'type': 'prompt',
+            'id': pid,
+            'kind': kind,
+            'title': title,
+            'message': message,
+            'details': details or {},
+        })
+        while True:
+            msg = self._replies.get()
+            if msg is None:
+                self._cancel.set()
+                return 'cancel'
+            if msg.get('id') is None and msg.get('action') == 'cancel':
+                return 'cancel'
+            if msg.get('id') == pid:
+                return str(msg.get('action') or 'cancel').strip().lower()
+
+    def done(self, mode: str, summary: str, backup_dir: Path | None = None, info: dict | None = None) -> None:
+        self.emit({
+            'type': 'done',
+            'mode': mode,
+            'summary': summary,
+            'backup_dir': str(backup_dir) if backup_dir else None,
+            'info': info or {},
+        })
+
+    def error(self, message: str, backup_dir: Path | None = None) -> None:
+        self.emit({
+            'type': 'error',
+            'message': message,
+            'backup_dir': str(backup_dir) if backup_dir else None,
+        })
+
+
+_GUI: GuiBridge | None = None
 
 
 @dataclass
@@ -67,7 +209,295 @@ class FlashOutcome:
 
 
 def step(n: int, total: int, title: str) -> None:
-    print(f'\n[{n}/{total}] {title}', flush=True)
+    if _GUI is not None:
+        _GUI.step(n, total, title)
+    else:
+        print(f'\n[{n}/{total}] {title}', flush=True)
+
+
+def _emit_progress(phase: str, percent: float, detail: str = '') -> None:
+    if _GUI is not None:
+        _GUI.progress(phase, percent, detail)
+
+
+def _toolchain_ready(tc_dir: Path) -> bool:
+    return all((tc_dir / 'bin' / tool).is_file() for tool in (
+        'arm-none-eabi-gcc.exe', 'arm-none-eabi-nm.exe', 'arm-none-eabi-objcopy.exe'
+    ))
+
+
+def _acquire_win_mutex(name: str, timeout_ms: int = 15 * 60 * 1000):  # noqa: ANN202
+    if sys.platform != 'win32':
+        return None
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    handle = k32.CreateMutexW(None, False, name)
+    if not handle:
+        return None
+    res = k32.WaitForSingleObject(handle, timeout_ms)
+    if res not in (0, 0x80):  # WAIT_OBJECT_0 or WAIT_ABANDONED
+        k32.CloseHandle(handle)
+        raise RuntimeError('等待另一个编译工具链初始化任务超时，请稍后重试。')
+    return handle
+
+
+def _release_win_mutex(handle) -> None:  # noqa: ANN001
+    if handle is None or sys.platform != 'win32':
+        return
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    try:
+        k32.ReleaseMutex(handle)
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _check_cancelled() -> None:
+    if _GUI is not None:
+        _GUI.check_cancelled()
+
+
+def _flash_lock_path() -> Path | None:
+    try:
+        from neos75screen.service.paths import data_dir
+        return data_dir() / 'flashing.lock'
+    except Exception:  # noqa: BLE001
+        appdata = os.environ.get('NEOS75_HOME') or (
+            str(Path(os.environ['APPDATA']) / 'neos75screen') if os.environ.get('APPDATA') else None
+        )
+        return Path(appdata) / 'flashing.lock' if appdata else None
+
+
+def _acquire_flash_lock() -> Path | None:
+    p = _flash_lock_path()
+    if p is None:
+        return None
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({'pid': os.getpid(), 'started_at': datetime.now().astimezone().isoformat(timespec='seconds')})
+    p.write_text(payload, encoding='utf-8')
+    return p
+
+
+def _release_flash_lock(p: Path | None) -> None:
+    if p is None:
+        return
+    try:
+        p.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _identify_device_app_target(device_app: bytes) -> make_patch.Target | None:
+    """Identify which known target `device_app` belongs to (stock or registered patch), or None if unknown."""
+    try:
+        t, _ = make_patch.check_input(device_app)
+        return t
+    except ValueError:
+        pass
+    if len(device_app) != make_patch.APP_SIZE:
+        return None
+    for t in make_patch.TARGETS:
+        for known_len, known_sha in t.known_patch_images:
+            if (known_len <= len(device_app)
+                    and digest(device_app[:known_len]) == known_sha
+                    and device_app[known_len:] == b'\xff' * (len(device_app) - known_len)):
+                return t
+    return None
+
+
+def _safe_extract_zip(zf: zipfile.ZipFile, dest_dir: Path) -> None:
+    dest_root = dest_dir.resolve()
+    members = zf.infolist()
+    total = max(1, len(members))
+    last_emit = 0.0
+    for idx, info in enumerate(members, 1):
+        _check_cancelled()
+        out_path = (dest_root / info.filename).resolve()
+        if not out_path.is_relative_to(dest_root):
+            raise ValueError(f'压缩包路径越界：{info.filename}')
+        zf.extract(info, dest_root)
+        now = time.monotonic()
+        if idx == total or now - last_emit >= 0.2:
+            last_emit = now
+            _emit_progress('extract', idx * 100.0 / total, f'正在解压编译工具链（{idx}/{total}）…')
+
+
+def ensure_toolchain_ready() -> Path:
+    """Ensure Arm GNU 14.3.Rel1 toolchain exists at `make_patch.toolchain_dir()`, downloading & SHA-256
+    verifying it automatically on first use (Windows only)."""
+    tc_dir = make_patch.toolchain_dir()
+    if _toolchain_ready(tc_dir):
+        return make_patch.compiler()
+    if sys.platform != 'win32':
+        raise RuntimeError('自动下载官方 Arm GNU 工具链目前仅支持 Windows。')
+
+    mutex = _acquire_win_mutex('Local\\Neos75PatchSetupLock')
+    try:
+        if _toolchain_ready(tc_dir):
+            return make_patch.compiler()
+        tmp_parent = tc_dir.parent / '.toolchain_tmp'
+        tmp_parent.mkdir(parents=True, exist_ok=True)
+        zip_path = tmp_parent / 'arm-gnu-toolchain-14.3.rel1.zip'
+
+        need_download = True
+        if zip_path.is_file():
+            print('  检测到本地缓存的 Arm 工具链压缩包，正在校验 SHA-256…', flush=True)
+            h = hashlib.sha256()
+            with zip_path.open('rb') as f:
+                while chunk := f.read(1024 * 1024):
+                    h.update(chunk)
+            if h.hexdigest().lower() == ARM_GCC_SHA256:
+                need_download = False
+            else:
+                zip_path.unlink(missing_ok=True)
+
+        if need_download:
+            print('  首次刷写需要下载官方 Arm GNU Toolchain 14.3.Rel1（约 250 MB，下载后永久缓存）…', flush=True)
+            fd, part_name = tempfile.mkstemp(dir=tmp_parent, prefix='arm_gcc_', suffix='.part')
+            part_path = Path(part_name)
+            try:
+                req = urllib.request.Request(ARM_GCC_URL, headers={'User-Agent': 'Neos75Screen-Flasher/1.3'})
+                h = hashlib.sha256()
+                downloaded = 0
+                last_emit = 0.0
+                with urllib.request.urlopen(req, timeout=60) as resp, os.fdopen(fd, 'wb') as out_f:
+                    total_bytes = int(resp.headers.get('Content-Length') or 0)
+                    while chunk := resp.read(256 * 1024):
+                        _check_cancelled()
+                        out_f.write(chunk)
+                        h.update(chunk)
+                        downloaded += len(chunk)
+                        now = time.monotonic()
+                        if now - last_emit >= 0.2 or (total_bytes and downloaded >= total_bytes):
+                            last_emit = now
+                            mb_done = downloaded / (1024 * 1024)
+                            if total_bytes > 0:
+                                mb_tot = total_bytes / (1024 * 1024)
+                                pct = downloaded * 100.0 / total_bytes
+                                _emit_progress('download', pct, f'正在下载官方 Arm 编译工具链：{mb_done:.1f} / {mb_tot:.1f} MB')
+                            else:
+                                _emit_progress('download', 50.0, f'正在下载官方 Arm 编译工具链：{mb_done:.1f} MB')
+                actual = h.hexdigest().lower()
+                if actual != ARM_GCC_SHA256:
+                    part_path.unlink(missing_ok=True)
+                    raise ValueError(f'Arm 工具链 SHA-256 校验失败：{actual} != {ARM_GCC_SHA256}')
+                part_path.replace(zip_path)
+            except BaseException:
+                part_path.unlink(missing_ok=True)
+                raise
+
+        print('  SHA-256 校验通过，正在解压 Arm GNU 工具链…', flush=True)
+        extract_dir = Path(tempfile.mkdtemp(dir=tmp_parent, prefix='gcc_extract_'))
+        old_backup = tmp_parent / f'toolchain_old_{extract_dir.name}'
+        try:
+            with zipfile.ZipFile(zip_path, 'r') as zf:
+                _safe_extract_zip(zf, extract_dir)
+            if _toolchain_ready(extract_dir):
+                stage_root = extract_dir
+            else:
+                nested = [p for p in extract_dir.iterdir() if p.is_dir() and _toolchain_ready(p)]
+                if not nested:
+                    raise RuntimeError('解压 Arm 工具链后未找到完整的 bin/arm-none-eabi-{gcc,nm,objcopy}.exe')
+                stage_root = nested[0]
+            if tc_dir.exists():
+                tc_dir.replace(old_backup)
+            try:
+                stage_root.replace(tc_dir)
+            except BaseException:
+                if old_backup.exists() and not tc_dir.exists():
+                    old_backup.replace(tc_dir)
+                raise
+            shutil.rmtree(old_backup, ignore_errors=True)
+        finally:
+            shutil.rmtree(extract_dir, ignore_errors=True)
+        return make_patch.compiler()
+    finally:
+        _release_win_mutex(mutex)
+
+
+def discover_backups(default_dir: Path) -> list[dict]:
+    """Scan `default_dir` and any isolated sibling `default_dir_*` folders for stock firmware backups."""
+    candidates: list[Path] = []
+    if default_dir.is_dir():
+        candidates.append(default_dir)
+    if default_dir.parent.is_dir():
+        prefix = f'{default_dir.name}_'
+        for child in sorted(default_dir.parent.iterdir(), reverse=True):
+            if child.is_dir() and child.name.startswith(prefix) and not child.name.endswith('_runs'):
+                candidates.append(child)
+    results: list[dict] = []
+    for d in candidates:
+        if not any((d / f).exists() for f, _ in BACKUP_FILES):
+            continue
+        meta_path = d / 'backup_meta.json'
+        saved_at = None
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding='utf-8'))
+                if isinstance(meta, dict) and isinstance(meta.get('saved_at'), str):
+                    saved_at = meta['saved_at']
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            target, _boot, padded, _cfg = verify_backup_dir(d)
+            results.append({
+                'path': str(d),
+                'name': d.name,
+                'target': target.name,
+                'build_string': target.build_string,
+                'app_sha256': digest(padded),
+                'saved_at': saved_at,
+                'valid': True,
+                'error': None,
+            })
+        except Exception as exc:  # noqa: BLE001
+            results.append({
+                'path': str(d),
+                'name': d.name,
+                'target': None,
+                'build_string': None,
+                'app_sha256': None,
+                'saved_at': saved_at,
+                'valid': False,
+                'error': str(exc),
+            })
+    return results
+
+
+def run_probe_json(backup_dir: Path) -> int:
+    """Fast, non-destructive read-only status probe for the desktop UI."""
+    tc_dir = make_patch.toolchain_dir()
+    dfu_present = False
+    dfu_error = None
+    if sys.platform == 'win32':
+        try:
+            _, dev = find_dfu_device()
+            dfu_present = dev is not None
+        except Exception as exc:  # noqa: BLE001
+            dfu_error = str(exc)
+    payload = {
+        'platform': sys.platform,
+        'supported': sys.platform == 'win32',
+        'toolchain_dir': str(tc_dir),
+        'toolchain_ready': _toolchain_ready(tc_dir),
+        'default_backup_dir': str(backup_dir),
+        'backups': discover_backups(backup_dir),
+        'dfu_present': dfu_present,
+        'dfu_error': dfu_error,
+        'aula_hub_running': _aula_hub_running(),
+        'supported_targets': [
+            {
+                'name': t.name,
+                'build_string': t.build_string,
+                'sha256': t.sha256,
+                'approved_release_sha256': t.approved_release_sha256,
+                'hw_verified': t.name == 'factory_20260906_2318',
+            }
+            for t in make_patch.TARGETS
+        ],
+    }
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
+    return 0
 
 
 def digest(data: bytes) -> str:
@@ -470,6 +900,15 @@ def _aula_hub_running() -> bool:
 
 def ensure_aula_hub_closed() -> None:
     while _aula_hub_running():
+        if _GUI is not None:
+            action = _GUI.prompt(
+                'aula_hub',
+                '请先完全退出 Aula Hub',
+                '检测到官方驱动 Aula Hub 正在运行。刷写前请先在系统托盘右键彻底退出 Aula Hub，避免两个程序争抢 USB 屏幕设备。',
+            )
+            if action != 'continue':
+                raise RuntimeError('用户取消（Aula Hub 仍在运行）')
+            continue
         print('  警告：检测到 Aula Hub 正在运行！刷写前请先完全退出 Aula Hub（托盘右键退出），避免争抢 USB 设备。',
               flush=True)
         ans = input('  退出 Aula Hub 后按回车继续（输入 q 退出）：').strip().lower()
@@ -630,6 +1069,7 @@ def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
         deadline = time.monotonic() + wait_s
         backend, dev = None, None
         while time.monotonic() < deadline:
+            _check_cancelled()
             backend, dev = find_dfu_device()
             if dev is not None:
                 break
@@ -644,6 +1084,26 @@ def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
                     f'DFU 设备存在但无法打开（设备正忙或已断开，非驱动问题）：{exc}\n'
                     '请确认 Aula Hub 与其他刷机工具已完全关闭，或重新插拔键盘 USB 线后重试。'
                 ) from exc
+            if _GUI is not None:
+                action = _GUI.prompt(
+                    'zadig',
+                    '首次刷机：请为 DFU 设备安装 WinUSB 驱动',
+                    '键盘屏幕已进入 DFU 刷机模式，但 Windows 尚未给该接口绑定 WinUSB 驱动（仅首次需要，不影响键盘正常打字，刷完退出 DFU 后会自动恢复）。',
+                    details={
+                        'error': str(exc),
+                        'usb_id': '5542 1000',
+                        'device_name': 'UBEST DFU Screen Firmware Update',
+                        'steps': [
+                            '点击下方「打开 Zadig 官网」下载并运行 Zadig（免费开源小工具）',
+                            '在顶部菜单勾选 Options → List All Devices',
+                            '下拉列表选择 "UBEST DFU Screen Firmware Update"（USB ID: 5542 1000）',
+                            '右侧目标驱动选 WinUSB，点击 Replace Driver / Install Driver，完成后点下方「已安装，继续重试」',
+                        ],
+                    },
+                )
+                if action != 'continue':
+                    raise RuntimeError('用户取消（未绑定 WinUSB 驱动）') from exc
+                continue
             print(f'\n  检测到 DFU 设备，但暂时无法打开 USB 接口（通常是首次刷机未绑定 WinUSB 驱动）：{exc}', flush=True)
             print('  请按以下步骤一次性安装 WinUSB 驱动（不影响键盘正常打字，屏幕退出 DFU 后会自动恢复 HID）：', flush=True)
             print('    1. 下载并打开 Zadig（https://zadig.akeo.ie/）', flush=True)
@@ -679,10 +1139,23 @@ def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
     session = dfu_flash.Session(backend, dev, plan=plan)
     outcome = FlashOutcome()
     session_closed = False
+    def _on_flash_progress(stage: str, idx: int, total: int, addr: int | None) -> None:
+        if stage == 'write':
+            pct = idx * 85.0 / max(1, total)
+            _emit_progress('flash', pct, f'正在安全写入 App 扇区 {idx} / {total}（0x{addr:05X}）…')
+        elif stage == 'readback':
+            _emit_progress('flash', 90.0, '正在逐字节全量回读校验…')
+        elif stage == 'manifest':
+            _emit_progress('flash', 98.0, '回读完全一致，正在退出 DFU 重启屏幕…')
+
     try:
         session.validate()
         session.idle()
-        session.write()
+        if _GUI is not None:
+            session.write(on_progress=_on_flash_progress)
+        else:
+            session.write()
+        _emit_progress('flash', 100.0, '写入与回读校验全部完成')
         outcome.reboot_triggered = True
         return outcome
     except BaseException as exc:
@@ -804,15 +1277,20 @@ def wait_for_reboot_silence(deadline: float) -> None:
     if rem <= 0:
         return
     print(f'  等待屏幕重启静默期（还剩 {int(rem + 0.999)} 秒，请勿插拔键盘或发送 HID 指令）…', flush=True)
+    step_s = 1.0 if _GUI is not None else 5.0
     while True:
         rem = deadline - time.monotonic()
         if rem <= 0:
+            _emit_progress('boot', 100.0, '重启静默期结束，正在验收通信…')
             break
-        chunk = min(5.0, rem)
-        time.sleep(chunk)
-        left = int(max(0.0, deadline - time.monotonic()) + 0.999)
-        if left > 0:
-            print(f'    剩余 {left} 秒…', flush=True)
+        left = int(rem + 0.999)
+        pct = max(0.0, min(100.0, (BOOT_WAIT_S - rem) * 100.0 / BOOT_WAIT_S))
+        _emit_progress('boot', pct, f'屏幕重启静默保护中，剩余 {left} 秒（请勿插拔键盘）…')
+        time.sleep(min(step_s, rem))
+        if _GUI is None:
+            left_after = int(max(0.0, deadline - time.monotonic()) + 0.999)
+            if left_after > 0:
+                print(f'    剩余 {left_after} 秒…', flush=True)
 
 
 def wait_and_verify_boot(silence_deadline: float, expect_realtime: bool, backup_dir: Path) -> dict:
@@ -881,17 +1359,29 @@ def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
     return 0
 
 
-def confirm_before_write(prompt: str, assume_yes: bool) -> bool:
+def confirm_before_write(prompt: str, assume_yes: bool, details: dict | None = None) -> bool:
     if assume_yes:
         return True
+    if _GUI is not None:
+        action = _GUI.prompt(
+            'confirm_write',
+            '写入前最终安全确认',
+            prompt,
+            details=details or {},
+        )
+        # Strictly accept only explicit `confirm` for destructive erase/write operations.
+        return action == 'confirm'
     ans = input(f'  {prompt}输入 y 并回车继续（其他键取消，不擦写设备）：').strip().lower()
     return ans == 'y'
 
 
 def main(argv: list[str] | None = None) -> int:
+    global _GUI
     ap = argparse.ArgumentParser(description='AULA Neos75 屏幕固件全自动识别与安全刷写工具')
     ap.add_argument('--restore', action='store_true', help='从本机原厂备份无损恢复原厂屏幕固件')
     ap.add_argument('--dry-run', action='store_true', help='离线干跑：自动识别固件并试编译，不访问 USB 设备')
+    ap.add_argument('--probe-json', action='store_true', help='快速只读探测本机备份、编译工具链与 DFU 状态（JSON）')
+    ap.add_argument('--gui-json', action='store_true', help='桌面端结构化 JSON 事件流交互模式')
     ap.add_argument('--input', type=Path, help='配合 --dry-run 指定测试用的固件文件')
     ap.add_argument('--backup', type=Path, default=DEFAULT_BACKUP_DIR,
                     help=f'原厂备份目录（默认 {DEFAULT_BACKUP_DIR}）')
@@ -911,155 +1401,246 @@ def main(argv: list[str] | None = None) -> int:
     if sys.stdout is not None and hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
-    print('=== AULA Neos75 屏幕固件一键刷写工具（支持出厂版 & Aula Hub 云端版）===', flush=True)
-    if args.dry_run:
-        return run_dry(args.input, args.backup, args.restore, allow_unapproved=args.allow_unapproved_build)
+    if args.probe_json:
+        return run_probe_json(args.backup)
 
-    # Check Arm GCC toolchain BEFORE touching USB/HID so we never enter DFU and fail at compile time.
-    if not args.restore:
-        make_patch.compiler()
+    orig_stdout = sys.stdout
+    gui_bridge: GuiBridge | None = None
+    if args.gui_json:
+        gui_bridge = GuiBridge(orig_stdout, sys.stdin)
+        _GUI = gui_bridge
+        sys.stdout = _LogCaptureStream(gui_bridge.emit)
 
-    total_steps = 5 if args.restore else 6
-    step(1, total_steps, '检查桌面服务与冲突程序')
-    ensure_aula_hub_closed()
-    svc_client, svc_was_running = pause_service()
-    reboot_silence_until = 0.0
+    active_backup_dir = args.backup
     try:
-        step(2, total_steps, '探测键盘屏幕状态（HID / DFU）')
-        _, dfu_dev = find_dfu_device()
-        if dfu_dev is None:
-            try:
-                hid_info = probe_hid_screen()
-            except Exception as exc:  # noqa: BLE001
-                raise RuntimeError(f'读取屏幕 HID 状态失败（通信超时或异常，无法判断当前固件状态）：{exc}') from exc
-            if hid_info is None:
-                raise RuntimeError('未检测到 Neos75 键盘屏幕（HID 5542:0001 或 DFU 5542:1000）。请确认键盘通过 USB 有线连接电脑。')
-            print(f"  屏幕型号：{hid_info['model']}  当前构建：{hid_info['build']}", flush=True)
-            if not args.restore and hid_info['realtime'] and hid_info['flags'] == LATEST_FLAGS and not args.force:
-                print('  检测到屏幕已运行实时补丁（flags=127）。如当前为 dev 测试版或需重刷，请附加 `--force` 运行。')
-                return 0
-            # Note: for --restore, never trust `realtime=False` alone (HELLO could time out); always inspect DFU flash!
-            print('  正在发送 DFU 进入指令（尚不擦写闪存，读取备份并识别版本后会再次确认）…', flush=True)
-            enter_dfu_via_hid(expected_path=hid_info.get('path'))
-            time.sleep(1.5)
-        else:
-            print('  检测到屏幕已处于 DFU 模式（5542:1000）。', flush=True)
+        print('=== AULA Neos75 屏幕固件一键刷写工具（支持出厂版 & Aula Hub 云端版）===', flush=True)
+        if args.dry_run:
+            return run_dry(args.input, args.backup, args.restore, allow_unapproved=args.allow_unapproved_build)
 
-        step(3, total_steps, 'DFU 连接与全量只读备份')
-        backend, dev, ro_session = open_dfu_with_driver_help()
-        dev_serial = _dfu_identity(dev).get('serial')
-        run_ts = datetime.now().strftime('%Y%m%d_%H%M%S')
-        # Keep transient per-run snapshots outside `args.backup` so fresh permanent backups publish via one atomic dir rename.
-        run_dir = args.backup.parent / f'{args.backup.name}_runs' / run_ts
+        total_steps = 5 if args.restore else 6
+        step(1, total_steps, '检查桌面服务、冲突程序与编译工具链' if not args.restore else '检查桌面服务与冲突程序')
+        # Prepare/check Arm GCC toolchain BEFORE touching USB/HID so we never enter DFU and fail at compile time.
+        if not args.restore:
+            if _GUI is not None:
+                ensure_toolchain_ready()
+            else:
+                make_patch.compiler()
+
+        ensure_aula_hub_closed()
+        _check_cancelled()
+        svc_client, svc_was_running = pause_service()
+        flash_lock = _acquire_flash_lock()
+        reboot_silence_until = 0.0
         try:
-            bootloader, device_app, config = dump_flash_regions(ro_session, run_dir / 'pre')
-        finally:
-            ro_session.close()
-        print(f'  本次刷前只读快照已保存到：{run_dir / "pre"}', flush=True)
+            _check_cancelled()
+            step(2, total_steps, '探测键盘屏幕状态（HID / DFU）')
+            _, dfu_dev = find_dfu_device()
+            if dfu_dev is None:
+                try:
+                    hid_info = probe_hid_screen()
+                except Exception as exc:  # noqa: BLE001
+                    raise RuntimeError(f'读取屏幕 HID 状态失败（通信超时或异常，无法判断当前固件状态）：{exc}') from exc
+                if hid_info is None:
+                    raise RuntimeError('未检测到 Neos75 键盘屏幕（HID 5542:0001 或 DFU 5542:1000）。请确认键盘通过 USB 有线连接电脑。')
+                print(f"  屏幕型号：{hid_info['model']}  当前构建：{hid_info['build']}", flush=True)
+                if not args.restore and hid_info['realtime'] and hid_info['flags'] == LATEST_FLAGS and not args.force:
+                    msg = '检测到屏幕已运行最新实时补丁（flags=127），无需重复刷写。如需强制重刷，可勾选「强制重刷」。'
+                    print(f'  {msg}')
+                    if _GUI is not None:
+                        _GUI.done('already_latest', msg, backup_dir=active_backup_dir, info=hid_info)
+                    return 0
+                # Note: for --restore, never trust `realtime=False` alone (HELLO could time out); always inspect DFU flash!
+                print('  正在发送 DFU 进入指令（尚不擦写闪存，读取备份并识别版本后会再次确认）…', flush=True)
+                enter_dfu_via_hid(expected_path=hid_info.get('path'))
+                time.sleep(1.5)
+            else:
+                print('  检测到屏幕已处于 DFU 模式（5542:1000）。', flush=True)
 
-        if args.restore:
-            target, ref_boot, stock_app, _ref_cfg = verify_backup_dir(args.backup, expected_bootloader=bootloader)
-            verify_bootloader_sanity(bootloader, target, allow_unknown=args.allow_unknown_bootloader)
-            confirmed_stock_sha = digest(stock_app)
-            if digest(device_app) == confirmed_stock_sha and not args.force:
-                print(f'  校验结果：设备当前 App 区与原厂备份（{target.name}）完全一致，无需擦写。')
-                print('  提示：当前屏幕停留在 DFU 模式，重新插拔键盘 USB 线即可回到正常显示。')
-                return 0
-            plan = dfu_flash.Plan(stock_app)
-            print(f'  将恢复原厂固件：{target.name}（{target.build_string}，共 {len(plan.sectors)} 扇区，SHA-256={confirmed_stock_sha[:16]}…）', flush=True)
-            if not confirm_before_write('确认恢复原厂屏幕固件？', args.yes):
-                print('  已取消，未擦写设备（屏幕当前仍停留在 DFU，断电重插即可退出）。')
-                return 0
-            step(4, total_steps, '写入原厂固件并全量回读校验')
-            # Re-verify backup on disk AFTER confirmation, locking the exact confirmed stock App SHA-256.
-            _, ref_boot, stock_app, _ = verify_backup_dir(
-                args.backup, expected_bootloader=bootloader, expected_app_sha=confirmed_stock_sha
-            )
+            step(3, total_steps, 'DFU 连接与全量只读备份')
+            backend, dev, ro_session = open_dfu_with_driver_help()
+            dev_serial = _dfu_identity(dev).get('serial')
+            run_ts = datetime.now().strftime('%Y%m%d_%H%M%S')
+            # Keep transient per-run snapshots outside `args.backup` so fresh permanent backups publish via one atomic dir rename.
+            run_dir = args.backup.parent / f'{args.backup.name}_runs' / run_ts
             try:
-                outcome = write_image_with_recovery(backend, dev, stock_app, stock_app, ref_boot, args.backup)
+                bootloader, device_app, config = dump_flash_regions(ro_session, run_dir / 'pre')
+            finally:
+                ro_session.close()
+            print(f'  本次刷前只读快照已保存到：{run_dir / "pre"}', flush=True)
+
+            if args.restore:
+                expected_serial_arg = str(dev_serial) if (dev_serial and (args.backup / 'backup_meta.json').is_file()) else None
+                target, ref_boot, stock_app, _ref_cfg = verify_backup_dir(
+                    args.backup, expected_bootloader=bootloader, expected_serial=expected_serial_arg
+                )
+                verify_bootloader_sanity(bootloader, target, allow_unknown=args.allow_unknown_bootloader)
+                # Guard against cross-build restore when both builds share the same bootloader fingerprint.
+                cur_target = _identify_device_app_target(device_app)
+                if cur_target is not None and cur_target.name != target.name:
+                    raise ValueError(
+                        f'检测到设备当前固件属于 {cur_target.name}（{cur_target.build_string}），'
+                        f'但所选备份目录 {args.backup} 保存的是 {target.name}（{target.build_string}）。\n'
+                        '为防止跨构建误刷，已拒绝恢复；请选择与当前设备对应的原厂备份目录。'
+                    )
+                confirmed_stock_sha = digest(stock_app)
+                if digest(device_app) == confirmed_stock_sha and not args.force:
+                    msg = f'设备当前 App 区与原厂备份（{target.name}）完全一致，无需擦写。重新插拔键盘 USB 线即可回到正常显示。'
+                    print(f'  校验结果：{msg}')
+                    if _GUI is not None:
+                        _GUI.done('already_stock', msg, backup_dir=args.backup)
+                    return 0
+                plan = dfu_flash.Plan(stock_app)
+                print(f'  将恢复原厂固件：{target.name}（{target.build_string}，共 {len(plan.sectors)} 扇区，SHA-256={confirmed_stock_sha[:16]}…）', flush=True)
+                if not confirm_before_write(
+                    '确认将已校验的原厂备份写回屏幕 App 区（不动 Bootloader 与 Config）？',
+                    args.yes,
+                    details={
+                        'mode': 'restore',
+                        'target': target.name,
+                        'build_string': target.build_string,
+                        'backup_dir': str(args.backup),
+                        'sha256': confirmed_stock_sha,
+                        'sectors': len(plan.sectors),
+                        'range': f'0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X}',
+                    },
+                ):
+                    msg = '已取消恢复，未擦写设备（屏幕当前停留在 DFU，重新插拔键盘 USB 线即可退出）。'
+                    print(f'  {msg}')
+                    if _GUI is not None:
+                        _GUI.done('cancelled', msg, backup_dir=args.backup)
+                    return 0
+                step(4, total_steps, '写入原厂固件并全量回读校验')
+                # Re-verify backup on disk AFTER confirmation, locking the exact confirmed stock App SHA-256.
+                _, ref_boot, stock_app, _ = verify_backup_dir(
+                    args.backup,
+                    expected_bootloader=bootloader,
+                    expected_app_sha=confirmed_stock_sha,
+                    expected_serial=expected_serial_arg,
+                )
+                try:
+                    outcome = write_image_with_recovery(backend, dev, stock_app, stock_app, ref_boot, args.backup)
+                    if outcome.reboot_triggered:
+                        reboot_silence_until = max(reboot_silence_until, time.monotonic() + BOOT_WAIT_S)
+                except BaseException:
+                    # If rollback succeeded and rebooted, still enforce 20 s silence before exiting/resuming.
+                    reboot_silence_until = max(reboot_silence_until, time.monotonic() + BOOT_WAIT_S)
+                    raise
+                step(5, total_steps, '等待重启并验收')
+                info = wait_and_verify_boot(reboot_silence_until, expect_realtime=False, backup_dir=args.backup)
+                msg = f"验收通过！已无损恢复原厂固件：{info['model']} / {info['build']}"
+                print(f'  {msg}')
+                if _GUI is not None:
+                    _GUI.done('restore', msg, backup_dir=args.backup, info=info)
+                return 0
+
+            step(4, total_steps, '自动识别固件版本并编译对应补丁')
+            target, stock_app, device_is_stock = resolve_stock_source(
+                device_app, bootloader, args.backup,
+                allow_unregistered_patch=args.allow_unregistered_patch,
+                allow_unknown_bootloader=args.allow_unknown_bootloader,
+            )
+            print(f'  识别成功：{target.name}（{target.build_string}）', flush=True)
+            if device_is_stock:
+                active_backup_dir, saved_new = ensure_verified_backup(
+                    args.backup, bootloader, stock_app, config, target,
+                    device_serial=str(dev_serial) if dev_serial else None,
+                )
+                if saved_new:
+                    print(f'  已原子保存并校验原厂备份到：{active_backup_dir}', flush=True)
+                    if active_backup_dir != args.backup:
+                        print(f'  注意：原默认目录 {args.backup} 已有其他设备/构建备份，已保留不动；'
+                              f'今后恢复此设备请使用 `--backup "{active_backup_dir}"`。', flush=True)
+                else:
+                    print(f'  已核验现有原厂备份完整匹配当前设备（保留不动）：{active_backup_dir}', flush=True)
+            else:
+                print(f'  当前设备为基于 {active_backup_dir} 原厂备份的已登记补丁，将原地编译最新 Release 补丁升级。', flush=True)
+
+            confirmed_stock_sha = digest(stock_app)
+            build_dir = run_dir / 'build'
+            image, meta = make_patch.build(stock_app, 'release', build_dir)
+            actual_sha = digest(image)
+            if not args.allow_unapproved_build and actual_sha != target.approved_release_sha256:
+                raise ValueError(
+                    f'本地编译产物 SHA-256（{actual_sha}）与 {target.name} 的已验收发布摘要'
+                    f'（{target.approved_release_sha256}）不一致，已拒绝刷写。\n'
+                    '请检查仓库源码与 Arm GNU 14.3.Rel1 工具链是否被修改；'
+                    '若确为开发者自编译测试，请显式附加 `--allow-unapproved-build`。'
+                )
+            plan = dfu_flash.Plan(image)
+            print(f"  编译并核验通过：{meta['target']} release  SHA-256={actual_sha[:16]}… "
+                  f"({len(image)} 字节，擦写 0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X})", flush=True)
+            if not confirm_before_write(
+                '已完整备份原厂固件并完成 Release 补丁编译校验。确认将补丁写入屏幕 App 区（不动 Bootloader 与 Config）？',
+                args.yes,
+                details={
+                    'mode': 'patch',
+                    'target': target.name,
+                    'build_string': target.build_string,
+                    'backup_dir': str(active_backup_dir),
+                    'sha256': actual_sha,
+                    'bytes': len(image),
+                    'sectors': len(plan.sectors),
+                    'range': f'0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X}',
+                },
+            ):
+                msg = '已取消写入，未擦写设备（原厂备份已保存，重新插拔键盘 USB 线即可退出 DFU）。'
+                print(f'  {msg}')
+                if _GUI is not None:
+                    _GUI.done('cancelled', msg, backup_dir=active_backup_dir)
+                return 0
+
+            # Re-read and verify complete backup from disk AFTER user confirmation, immediately BEFORE first erase!
+            _, ref_boot, verified_stock_app, _ = verify_backup_dir(
+                active_backup_dir, expected_bootloader=bootloader, expected_app_sha=confirmed_stock_sha
+            )
+
+            step(5, total_steps, '安全擦写 App 区并全量回读校验')
+            try:
+                outcome = write_image_with_recovery(backend, dev, image, verified_stock_app, ref_boot, active_backup_dir)
                 if outcome.reboot_triggered:
                     reboot_silence_until = max(reboot_silence_until, time.monotonic() + BOOT_WAIT_S)
             except BaseException:
-                # If rollback succeeded and rebooted, still enforce 20 s silence before exiting/resuming.
+                # Conservative: if rollback succeeded and rebooted, enforce 20 s silence before exiting/resuming.
                 reboot_silence_until = max(reboot_silence_until, time.monotonic() + BOOT_WAIT_S)
                 raise
-            step(5, total_steps, '等待重启并验收')
-            info = wait_and_verify_boot(reboot_silence_until, expect_realtime=False, backup_dir=args.backup)
-            print(f"  验收通过！已恢复原厂固件：{info['model']} / {info['build']}")
-            return 0
 
-        step(4, total_steps, '自动识别固件版本并编译对应补丁')
-        target, stock_app, device_is_stock = resolve_stock_source(
-            device_app, bootloader, args.backup,
-            allow_unregistered_patch=args.allow_unregistered_patch,
-            allow_unknown_bootloader=args.allow_unknown_bootloader,
-        )
-        print(f'  识别成功：{target.name}（{target.build_string}）', flush=True)
-        active_backup_dir = args.backup
-        if device_is_stock:
-            active_backup_dir, saved_new = ensure_verified_backup(
-                args.backup, bootloader, stock_app, config, target,
-                device_serial=str(dev_serial) if dev_serial else None,
+            step(6, total_steps, '等待屏幕重启并验收实时协议')
+            info = wait_and_verify_boot(reboot_silence_until, expect_realtime=True, backup_dir=active_backup_dir)
+            msg = (
+                f"成功！实时补丁固件已生效：{info['model']} / {info['build']}（proto={info['proto_version']}, "
+                f"patch={info['patch_version']}, flags={info['flags']}）。保持键盘通电约 60 秒后会自动锁定永久生效。"
             )
-            if saved_new:
-                print(f'  已原子保存并校验原厂备份到：{active_backup_dir}', flush=True)
-                if active_backup_dir != args.backup:
-                    print(f'  注意：原默认目录 {args.backup} 已有其他设备/构建备份，已保留不动；'
-                          f'今后恢复此设备请使用 `--backup "{active_backup_dir}"`。', flush=True)
-            else:
-                print(f'  已核验现有原厂备份完整匹配当前设备（保留不动）：{active_backup_dir}', flush=True)
-        else:
-            print(f'  当前设备为基于 {active_backup_dir} 原厂备份的已登记补丁，将原地编译最新 Release 补丁升级。', flush=True)
-
-        confirmed_stock_sha = digest(stock_app)
-        build_dir = run_dir / 'build'
-        image, meta = make_patch.build(stock_app, 'release', build_dir)
-        actual_sha = digest(image)
-        if not args.allow_unapproved_build and actual_sha != target.approved_release_sha256:
-            raise ValueError(
-                f'本地编译产物 SHA-256（{actual_sha}）与 {target.name} 的已验收发布摘要'
-                f'（{target.approved_release_sha256}）不一致，已拒绝刷写。\n'
-                '请检查仓库源码与 Arm GNU 14.3.Rel1 工具链是否被修改；'
-                '若确为开发者自编译测试，请显式附加 `--allow-unapproved-build`。'
-            )
-        plan = dfu_flash.Plan(image)
-        print(f"  编译并核验通过：{meta['target']} release  SHA-256={actual_sha[:16]}… "
-              f"({len(image)} 字节，擦写 0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X})", flush=True)
-        if not confirm_before_write('确认将上述 Release 补丁写入屏幕 App 区（不动 Bootloader 与 Config）？', args.yes):
-            print('  已取消，未擦写设备（屏幕当前仍停留在 DFU，断电重插即可退出）。')
+            print(f'\n{msg}')
+            print(f'您的原厂备份保存在：{active_backup_dir}')
+            if _GUI is not None:
+                _GUI.done('patch', msg, backup_dir=active_backup_dir, info=info)
             return 0
-
-        # Re-read and verify complete backup from disk AFTER user confirmation, immediately BEFORE first erase!
-        _, ref_boot, verified_stock_app, _ = verify_backup_dir(
-            active_backup_dir, expected_bootloader=bootloader, expected_app_sha=confirmed_stock_sha
-        )
-
-        step(5, total_steps, '安全擦写 App 区并全量回读校验')
-        try:
-            outcome = write_image_with_recovery(backend, dev, image, verified_stock_app, ref_boot, active_backup_dir)
-            if outcome.reboot_triggered:
-                reboot_silence_until = max(reboot_silence_until, time.monotonic() + BOOT_WAIT_S)
-        except BaseException:
-            # Conservative: if rollback succeeded and rebooted, enforce 20 s silence before exiting/resuming.
-            reboot_silence_until = max(reboot_silence_until, time.monotonic() + BOOT_WAIT_S)
-            raise
-
-        step(6, total_steps, '等待屏幕重启并验收实时协议')
-        info = wait_and_verify_boot(reboot_silence_until, expect_realtime=True, backup_dir=active_backup_dir)
-        print(f"\n成功！实时补丁固件已生效：{info['model']} / {info['build']}（proto={info['proto_version']}, "
-              f"patch={info['patch_version']}, flags={info['flags']}）")
-        print(f'您的原厂备份保存在：{active_backup_dir}')
-        print('提示：保持键盘通电约 60 秒后，试运行确认标记会自动锁定为永久生效。')
+        finally:
+            # Enforce the 20 s HID silence window on EVERY exit path BEFORE releasing the flash lock or resuming service.
+            if reboot_silence_until > time.monotonic():
+                try:
+                    wait_for_reboot_silence(reboot_silence_until)
+                except KeyboardInterrupt:
+                    print('  已中断静默等待，跳过自动恢复 neos75d（请等待满 20 秒后再操作屏幕）。', flush=True)
+                    svc_was_running = False
+            _release_flash_lock(flash_lock)
+            resume_service(svc_client, svc_was_running)
+    except CancelledByUser as exc:
+        if _GUI is not None:
+            _GUI.done('cancelled', str(exc), backup_dir=active_backup_dir)
+            return 0
+        print(f'\n{exc}')
         return 0
+    except Exception as exc:  # noqa: BLE001
+        if _GUI is not None:
+            _GUI.error(str(exc), backup_dir=active_backup_dir)
+            return 1
+        raise
     finally:
-        # Enforce the 20 s HID silence window on EVERY exit path (even if neos75d was not running).
-        if reboot_silence_until > time.monotonic():
-            try:
-                wait_for_reboot_silence(reboot_silence_until)
-            except KeyboardInterrupt:
-                print('  已中断静默等待，跳过自动恢复 neos75d（请等待满 20 秒后再操作屏幕）。', flush=True)
-                svc_was_running = False
-        resume_service(svc_client, svc_was_running)
+        if gui_bridge is not None:
+            sys.stdout.flush()
+            sys.stdout = orig_stdout
+            _GUI = None
 
 
 if __name__ == '__main__':

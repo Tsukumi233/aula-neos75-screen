@@ -15,8 +15,8 @@ const THEMES = [
   { id: "athena", name: "雅典娜 · 白", sub: "电泳白 · 香槟金点缀", scheme: "light" },
 ];
 const S = { info: null, base: "", token: "", status: null, widgets: [], pages: [], filter: "all", drawer: null,
-            frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, updateInfo: null, view: null,
-            themePref: document.documentElement.dataset.themePref || "hades" };
+            frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, updateInfo: null, fwProbe: null,
+            fwJob: null, view: null, themePref: document.documentElement.dataset.themePref || "hades" };
 
 const RUNNER = { stopped: ["已停止", ""], starting: ["启动中…", "warn"], running: ["运行中", "ok"], waiting: ["等待设备", "warn"],
                  stopping: ["停止中…", "warn"], error: ["出错", "err"] };
@@ -185,10 +185,13 @@ function renderStatus() {
                                    : (d.state === "connected" ? "键盘还没有上报状态" : "—");
 
   const active = ["starting", "running", "waiting"].includes(r.state);
+  const fwBusy = !!(S.fwJob && S.fwJob.active);
   const run = $("#btn-run");
   run.textContent = active ? "停止显示" : "开始显示";
   run.classList.toggle("primary", !active);
-  $("#btn-restart").disabled = !active;
+  run.disabled = fwBusy;
+  run.title = fwBusy ? "正在刷写屏幕固件，请等待完成后再操作显示" : "";
+  $("#btn-restart").disabled = !active || fwBusy;
   // the knob from the PC: always on the fake device, on the keyboard when its firmware can (test_knob)
   const pcKnob = !sim && r.state === "running" && !!(d.capabilities && d.capabilities.test_knob);
   $("#knob-sim").classList.toggle("hidden", !(sim || pcKnob));
@@ -226,6 +229,13 @@ function renderStatus() {
     img.style.opacity = r.visible === false ? ".35" : "1";
   }
   highlightCurrent();
+  const fwBanner = $("#screen-fw-banner");
+  if (fwBanner) {
+    const needsFw = !sim && ((d.state === "connected" && d.realtime === false)
+      || (r.error && /原厂|realtime|实时补丁|hello/i.test(r.error)));
+    fwBanner.classList.toggle("hidden", !needsFw);
+  }
+  if (S.view === "firmware") renderFirmwareView();
 }
 
 function renderTitleStatus() {
@@ -337,6 +347,13 @@ function renderCycle() {
   $("#cycle").replaceChildren(strip, grid);
   $("#cycle-count").textContent = `${S.pages.length} / ${MAX_PAGES}`;
   highlightCurrent();
+  const fwBanner = $("#screen-fw-banner");
+  if (fwBanner) {
+    const needsFw = !sim && ((d.state === "connected" && d.realtime === false)
+      || (r.error && /原厂|realtime|实时补丁|hello/i.test(r.error)));
+    fwBanner.classList.toggle("hidden", !needsFw);
+  }
+  if (S.view === "firmware") renderFirmwareView();
 }
 
 function highlightCurrent() {
@@ -654,8 +671,357 @@ function shortcutFrom(e) {
   return [...mods, key].join("+");
 }
 
+// --- screen firmware flasher & restorer ------------------------------------------------------------------
+const FW_STEP_NAMES_PATCH = [
+  "检查服务与编译工具链",
+  "探测屏幕并进入 DFU",
+  "全量只读备份原厂",
+  "识别固件并编译校验",
+  "安全写入与全量回读",
+  "20 秒静默重启并验收",
+];
+const FW_STEP_NAMES_RESTORE = [
+  "检查服务与冲突程序",
+  "探测屏幕并进入 DFU",
+  "全量只读备份与校验",
+  "写回原厂与全量回读",
+  "20 秒静默重启并验收",
+];
+
+async function refreshFirmwareStatus() {
+  if (!window.neos || !window.neos.firmwareStatus) return;
+  const data = await window.neos.firmwareStatus().catch(e => ({ supported: false, error: String(e.message || e) }));
+  S.fwProbe = data;
+  if (data && data.state && (data.state.active || data.state.lastResult) && !(S.fwJob && S.fwJob.active)) {
+    S.fwJob = {
+      active: !!data.state.active,
+      writing: !!data.state.writing,
+      mode: data.state.mode || "patch",
+      step: data.state.step || 0,
+      total: data.state.total || 6,
+      title: data.state.title || "",
+      progress: data.state.progress || null,
+      prompt: data.state.prompt || null,
+      logs: Array.isArray(data.state.logs) ? [...data.state.logs] : [],
+      result: data.state.lastResult || null,
+    };
+  }
+  renderFirmwareView();
+  renderStatus();
+}
+
+function renderFirmwareView() {
+  const probe = S.fwProbe;
+  const st = S.status || {};
+  const dev = st.device || {};
+  const caps = dev.capabilities || {};
+  const sim = !!(st.service && st.service.fake) || !!(probe && probe.fake);
+  const job = S.fwJob;
+  const running = !!(job && job.active);
+
+  const badge = $("#fw-state-badge"), buildTxt = $("#fw-build-text"), desc = $("#fw-state-desc");
+  const btnPatch = $("#fw-btn-patch"), btnRestore = $("#fw-btn-restore"), btnCancel = $("#fw-btn-cancel");
+  const forceWrap = $("#fw-force-wrap"), forceChk = $("#fw-force");
+  const bkPick = $("#fw-backup-pick"), bkSelect = $("#fw-backup-select");
+  if (!badge) return;
+
+  const validBackups = ((probe && probe.backups) || []).filter(b => b.valid);
+  const supported = !!(probe && probe.supported);
+  const isPatchedLatest = !sim && dev.state === "connected" && dev.realtime !== false && caps.flags === 127;
+  const isStock = !sim && dev.state === "connected" && dev.realtime === false;
+  const inDfu = !sim && !!(probe && probe.dfu_present);
+
+  let badgeText = "等待连接", badgeCls = "", descText = "";
+  let buildInfoText = dev.build ? `当前构建：${dev.build}` : "";
+
+  if (probe && !supported) {
+    if (probe.platform === "darwin") {
+      badgeText = "macOS 提示";
+      badgeCls = "warn";
+      descText = "屏幕固件刷写仅需在 Windows 电脑上执行一次（因为 DFU 驱动与一键工具基于 Windows）。刷完后直接插回 Mac 即可流畅使用全部实时屏幕页面。";
+    } else {
+      badgeText = "暂不支持";
+      badgeCls = "err";
+      descText = probe.error || "当前环境缺少内置刷写组件。";
+    }
+  } else if (sim) {
+    badgeText = "模拟设备模式";
+    badgeCls = "warn";
+    descText = "当前运行在模拟设备模式（--fake），不会访问真实键盘或刷写闪存。正常启动应用并 USB 有线连接键盘后即可一键刷写。";
+  } else if (running) {
+    badgeText = job.mode === "restore" ? "正在恢复原厂…" : "正在刷写固件…";
+    badgeCls = "warn";
+    descText = job.title || "请保持 USB 有线连接，不要拔掉键盘。";
+  } else if (inDfu) {
+    badgeText = "已处于 DFU 刷机模式";
+    badgeCls = "warn";
+    descText = "检测到键盘屏幕已处于 DFU 刷机模式（5542:1000），可直接点击一键刷入实时固件或无损恢复原厂备份。";
+  } else if (isPatchedLatest) {
+    badgeText = "已解锁实时屏幕（最新版）";
+    badgeCls = "ok";
+    descText = `屏幕已运行实时补丁（第 ${caps.patch_version || 3} 版，flags=127），所有自定义页面与旋钮功能均已解锁。无需重复刷写，随时可无损恢复原厂。`;
+  } else if (isStock) {
+    badgeText = "原厂固件 · 可一键升级";
+    badgeCls = "accent";
+    descText = "检测到键盘屏幕运行原厂固件。点击「一键刷入实时屏幕固件」，软件会自动备份原厂、识别版本、编译校验并安全写入。";
+  } else if (dev.state === "connected") {
+    badgeText = "屏幕已连接";
+    badgeCls = "ok";
+    descText = "点击「一键刷入实时屏幕固件」会自动检测屏幕当前状态、保存原厂备份并刷入最新 Release 补丁。";
+  } else {
+    badgeText = "未检测到有线屏幕";
+    badgeCls = "";
+    descText = "请使用 USB 数据线将 Neos75 直连电脑（2.4G 接收器和蓝牙模式无法访问屏幕），并确保已退出官方 Aula Hub。";
+  }
+
+  badge.textContent = badgeText;
+  badge.className = `fw-badge ${badgeCls}`;
+  buildTxt.textContent = buildInfoText;
+  desc.textContent = descText;
+
+  btnPatch.textContent = isPatchedLatest ? "重新校验 / 升级固件" : "一键刷入实时屏幕固件";
+  btnPatch.disabled = !supported || sim || running;
+  btnRestore.disabled = !supported || sim || running || validBackups.length === 0;
+  btnCancel.classList.toggle("hidden", !running);
+  btnCancel.disabled = !!(job && job.writing && !job.prompt);
+  btnCancel.title = btnCancel.disabled ? "正在安全写入或等待重启静默期，为保护设备不能强制中止" : "";
+  forceWrap.classList.toggle("hidden", !isPatchedLatest || running);
+
+  if (validBackups.length > 0) {
+    const prev = bkSelect.value;
+    bkSelect.replaceChildren(...validBackups.map(b => {
+      const op = el("option", null, `${b.name}（${b.build_string || b.target}）`);
+      op.value = b.path;
+      return op;
+    }));
+    if (prev && validBackups.some(b => b.path === prev)) bkSelect.value = prev;
+    bkPick.classList.toggle("hidden", validBackups.length === 0);
+    bkSelect.disabled = running;
+  } else {
+    bkPick.classList.add("hidden");
+  }
+
+  // Active / last job panel
+  const jobPanel = $("#fw-job");
+  if (!job) {
+    jobPanel.classList.add("hidden");
+  } else {
+    jobPanel.classList.remove("hidden");
+    const names = job.mode === "restore" ? FW_STEP_NAMES_RESTORE : FW_STEP_NAMES_PATCH;
+    $("#fw-job-title").textContent = job.title || (job.mode === "restore" ? "恢复原厂固件" : "刷入实时屏幕固件");
+    $("#fw-job-step").textContent = `${job.step || 0} / ${job.total || names.length}`;
+
+    const isErr = !job.active && job.result && job.result.type === "error";
+    const isOk = !job.active && job.result && job.result.type === "done" && job.result.mode !== "cancelled";
+    $("#fw-stepper").replaceChildren(...names.map((label, idx) => {
+      const num = idx + 1;
+      let cls = "fw-step";
+      if (isOk || (job.step > num)) cls += " done";
+      else if (job.step === num) cls += isErr ? " err" : " active";
+      const item = el("div", cls);
+      item.append(el("span", "fw-step-num", isOk || job.step > num ? "✓" : String(num)), el("span", null, label));
+      return item;
+    }));
+
+    const pWrap = $("#fw-progress");
+    if (job.progress && job.active) {
+      pWrap.classList.remove("hidden");
+      const pct = Math.max(0, Math.min(100, Number(job.progress.percent) || 0));
+      $("#fw-progress-fill").style.width = `${pct}%`;
+      $("#fw-progress-text").textContent = job.progress.detail || "";
+      $("#fw-progress-pct").textContent = `${Math.round(pct)}%`;
+    } else {
+      pWrap.classList.add("hidden");
+    }
+
+    const promptBox = $("#fw-prompt");
+    if (job.prompt && job.active) {
+      promptBox.classList.remove("hidden");
+      const pr = job.prompt, det = pr.details || {};
+      const children = [el("h4", null, pr.title || "需要你的确认"), el("p", null, pr.message || "")];
+      if (pr.kind === "zadig" && Array.isArray(det.steps)) {
+        const ol = el("ol", "fw-zadig-steps");
+        for (const s of det.steps) ol.append(el("li", null, s));
+        children.push(ol);
+      } else if (pr.kind === "confirm_write") {
+        const dl = el("dl", "facts wide fw-confirm-facts");
+        const addF = (k, v) => dl.append(el("dt", null, k), el("dd", null, v));
+        if (det.build_string) addF("识别固件", `${det.target}（${det.build_string}）`);
+        if (det.backup_dir) addF("原厂备份", det.backup_dir);
+        if (det.range) addF("写入范围", `${det.range}（仅 App 区，共 ${det.sectors} 扇区）`);
+        if (det.sha256) addF("核验摘要", det.sha256);
+        children.push(dl);
+      }
+      const actRow = el("div", "fw-prompt-actions");
+      if (pr.kind === "zadig") {
+        const openZ = el("button", "pill", "打开 Zadig 官网");
+        openZ.onclick = () => window.neos.openZadig();
+        const cont = el("button", "pill primary", "已安装 WinUSB，继续重试");
+        cont.onclick = () => replyFirmware("continue");
+        const cancel = el("button", "pill ghost", "取消");
+        cancel.onclick = () => replyFirmware("cancel");
+        actRow.append(openZ, cont, cancel);
+      } else if (pr.kind === "aula_hub") {
+        const cont = el("button", "pill primary", "我已退出 Aula Hub，继续");
+        cont.onclick = () => replyFirmware("continue");
+        const cancel = el("button", "pill ghost", "取消");
+        cancel.onclick = () => replyFirmware("cancel");
+        actRow.append(cont, cancel);
+      } else {
+        const ok = el("button", "pill primary", det.mode === "restore" ? "确认恢复原厂固件" : "确认安全写入补丁");
+        ok.onclick = () => replyFirmware("confirm");
+        const cancel = el("button", "pill ghost", "取消（不擦写设备）");
+        cancel.onclick = () => replyFirmware("cancel");
+        actRow.append(ok, cancel);
+      }
+      children.push(actRow);
+      promptBox.replaceChildren(...children);
+    } else {
+      promptBox.classList.add("hidden");
+    }
+
+    const resBox = $("#fw-result");
+    if (!job.active && job.result) {
+      resBox.classList.remove("hidden");
+      const ok = job.result.type === "done" && job.result.mode !== "cancelled";
+      const cancelled = job.result.type === "done" && job.result.mode === "cancelled";
+      resBox.className = `fw-result ${ok ? "ok" : cancelled ? "warn" : "err"}`;
+      const parts = [el("div", "fw-result-title", ok ? "操作成功" : cancelled ? "已安全取消" : "操作未完成")];
+      parts.push(el("p", null, job.result.summary || job.result.message || ""));
+      const btns = el("div", "fw-prompt-actions");
+      if (job.result.backup_dir) {
+        const openBk = el("button", "pill", "打开原厂备份目录");
+        openBk.onclick = () => window.neos.openPath(job.result.backup_dir);
+        btns.append(openBk);
+      }
+      if (ok && (job.result.mode === "patch" || job.result.mode === "already_latest")) {
+        const goScr = el("button", "pill primary", "前往屏幕页面 →");
+        goScr.onclick = () => showView("screen");
+        btns.append(goScr);
+      }
+      if (btns.children.length) parts.push(btns);
+      resBox.replaceChildren(...parts);
+    } else {
+      resBox.classList.add("hidden");
+    }
+
+    $("#fw-log").textContent = job.logs.join("\n") || "（暂无日志）";
+  }
+
+  // Env & backups card
+  const envFacts = $("#fw-env-facts");
+  if (envFacts) {
+    envFacts.replaceChildren();
+    const addE = (k, v) => envFacts.append(el("dt", null, k), el("dd", null, v));
+    addE("编译工具链", probe && probe.toolchain_ready
+      ? "已就绪（Arm GNU 14.3.Rel1）"
+      : "首次刷写时自动下载并校验 SHA-256（约 250 MB，永久缓存）");
+    addE("备份目录", (probe && probe.default_backup_dir) || "~/Tools/aula_neos75_backup");
+    if (probe && probe.aula_hub_running) addE("冲突检测", "检测到 Aula Hub 正在运行，刷写前请先退出");
+  }
+  const bkList = $("#fw-backups");
+  if (bkList) {
+    const items = (probe && probe.backups) || [];
+    if (!items.length) {
+      bkList.replaceChildren(el("p", "dim", "尚无原厂备份：首次刷写时会自动全量只读备份并校验完整性。"));
+    } else {
+      bkList.replaceChildren(...items.map(b => {
+        const row = el("div", "fw-bk-row");
+        const left = el("div");
+        left.append(
+          el("div", null, `${b.name} ${b.valid ? "· 校验通过" : "· 校验未通过"}`),
+          el("div", "dim", b.valid ? `${b.build_string || b.target}${b.saved_at ? ` · ${b.saved_at}` : ""}` : (b.error || "文件不完整"))
+        );
+        const btn = el("button", "pill ghost", "打开目录");
+        btn.onclick = () => window.neos.openPath(b.path);
+        row.append(left, btn);
+        return row;
+      }));
+    }
+  }
+
+  const tgtList = $("#fw-targets");
+  if (tgtList) {
+    const targets = (probe && probe.supported_targets) || [];
+    tgtList.replaceChildren(...targets.map(t => {
+      const row = el("div", "fw-tgt-row");
+      const title = t.name === "factory_20260906_2318" ? "出厂预装版" : "Aula Hub 云端最新版（ID 420）";
+      row.append(
+        el("div", null, `${title} · ${t.build_string}`),
+        el("span", `chip ${t.hw_verified ? "ok" : ""}`, t.hw_verified ? "真机已验收" : "模拟校验通过")
+      );
+      return row;
+    }));
+  }
+}
+
+async function startFirmware(mode) {
+  if (!window.neos || !window.neos.firmwareStart) return;
+  const force = mode === "patch" && $("#fw-force") && $("#fw-force").checked;
+  const backupDir = mode === "restore" && $("#fw-backup-select") && $("#fw-backup-select").value || undefined;
+  S.fwJob = {
+    active: true, writing: false, mode, step: 0, total: mode === "restore" ? 5 : 6,
+    title: mode === "restore" ? "正在启动恢复流程…" : "正在启动刷写流程…",
+    progress: null, prompt: null, logs: [], result: null,
+  };
+  renderFirmwareView();
+  const res = await window.neos.firmwareStart({ mode, force, backupDir });
+  if (!res || !res.ok) {
+    S.fwJob.active = false;
+    S.fwJob.result = { type: "error", message: (res && res.error) || "启动失败" };
+    renderFirmwareView();
+    toast((res && res.error) || "启动失败", true);
+  }
+}
+
+async function replyFirmware(action) {
+  if (!S.fwJob || !S.fwJob.prompt) return;
+  const id = S.fwJob.prompt.id;
+  if (S.fwJob.prompt.kind === "confirm_write" && action === "confirm") S.fwJob.writing = true;
+  S.fwJob.prompt = null;
+  renderFirmwareView();
+  const res = await window.neos.firmwareReply(id, action);
+  if (res && !res.ok && res.error) toast(res.error, true);
+}
+
+function handleFirmwareEvent(evt) {
+  if (!evt || typeof evt !== "object") return;
+  if (!S.fwJob) {
+    S.fwJob = { active: true, writing: false, mode: evt.mode || "patch", step: 0, total: evt.total || 6,
+                title: "", progress: null, prompt: null, logs: [], result: null };
+  }
+  const j = S.fwJob;
+  switch (evt.type) {
+    case "started":
+      j.active = true; j.writing = false; j.mode = evt.mode || j.mode; j.total = evt.total || j.total; j.result = null;
+      break;
+    case "step":
+      j.step = evt.step || j.step; j.total = evt.total || j.total; j.title = evt.title || j.title; j.progress = null;
+      break;
+    case "progress":
+      j.progress = { phase: evt.phase, percent: evt.percent, detail: evt.detail || "" };
+      break;
+    case "prompt":
+      j.prompt = evt;
+      break;
+    case "log":
+      j.logs.push(evt.text || "");
+      if (j.logs.length > 300) j.logs.shift();
+      break;
+    case "done":
+    case "error":
+      j.active = false; j.writing = false; j.prompt = null; j.progress = null; j.result = evt;
+      if (evt.type === "done" && evt.mode !== "cancelled") toast(evt.mode === "restore" ? "已恢复原厂屏幕固件" : "屏幕实时固件已生效");
+      else if (evt.type === "error") toast("屏幕固件操作未完成，请查看详情", true);
+      setTimeout(() => { refreshFirmwareStatus(); reloadStatus(); }, 600);
+      break;
+  }
+  renderFirmwareView();
+  renderStatus();
+}
+
 // --- views ---------------------------------------------------------------------------------------------------
-const VIEWS = ["keys", "knobs", "macros", "advanced", "lighting", "performance", "screen", "device", "settings", "log"];
+const VIEWS = ["keys", "knobs", "macros", "advanced", "lighting", "performance", "screen", "firmware", "device", "settings", "log"];
 function showView(name) {
   if (!VIEWS.includes(name)) name = "keys";
   S.view = name;
@@ -666,6 +1032,7 @@ function showView(name) {
   if (name !== "screen") closeDrawer();
   if (KB_VIEWS[name]) showKbView(name);
   else stopRecording();
+  if (name === "firmware") refreshFirmwareStatus().catch(e => toast(e.message, true));
   if (name === "settings") openSettings().catch(e => toast(e.message, true));
   if (name === "log") api("GET", "/api/log").then(l => { S.logs = l; renderLog(); }).catch(() => renderLog());
 }
@@ -786,6 +1153,15 @@ function wire() {
   $("#s-download-update").onclick = () => window.neos.openUpdateLink("download");
   $("#s-release-notes").onclick = () => window.neos.openUpdateLink("release");
   if (window.neos.onUpdateStatus) window.neos.onUpdateStatus(info => renderUpdateState(info));
+  $("#btn-goto-firmware").onclick = () => showView("firmware");
+  $("#fw-btn-refresh").onclick = () => refreshFirmwareStatus();
+  $("#fw-btn-patch").onclick = () => startFirmware("patch");
+  $("#fw-btn-restore").onclick = () => startFirmware("restore");
+  $("#fw-btn-cancel").onclick = async () => {
+    const res = await window.neos.firmwareCancel();
+    if (res && !res.ok && res.error) toast(res.error, true);
+  };
+  if (window.neos.onFirmwareEvent) window.neos.onFirmwareEvent(evt => handleFirmwareEvent(evt));
   SYSTEM_LIGHT_MQ.addEventListener("change", () => {
     if (S.themePref === "auto") applyTheme("auto", { persist: false });
     else renderThemeControls();

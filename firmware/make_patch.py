@@ -244,9 +244,14 @@ def branch(source, target, link=False):
     return bytes(encoded)
 
 
+def toolchain_dir() -> Path:
+    override = os.environ.get('NEOS75_TOOLCHAIN')
+    return Path(override).expanduser().resolve() if override else (ROOT / 'toolchain')
+
+
 def compiler():
-    path = ROOT / 'toolchain/bin/arm-none-eabi-gcc.exe'
-    require(path.is_file(), 'Extract official Arm GNU 14.3.Rel1 toolchain under firmware/toolchain')
+    path = toolchain_dir() / 'bin/arm-none-eabi-gcc.exe'
+    require(path.is_file(), f'Extract official Arm GNU 14.3.Rel1 toolchain under {toolchain_dir()}')
     for tool in ('arm-none-eabi-nm.exe', 'arm-none-eabi-objcopy.exe'):
         require((path.parent / tool).is_file(), f'Incomplete Arm GNU toolchain: missing {tool}')
     return path
@@ -279,10 +284,11 @@ def build(data, variant, outdir):
     outdir = Path(outdir).resolve()
     outdir.mkdir(parents=True, exist_ok=True)
     gcc = compiler()
-    env = dict(os.environ, TEMP=str(ROOT/'.tmp'), TMP=str(ROOT/'.tmp'), SOURCE_DATE_EPOCH='0')
-    (ROOT/'.tmp').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=outdir, prefix=f'.work_{target.name}_{variant}_') as tmp_str:
         workdir = Path(tmp_str)
+        tmp_root = Path(os.environ['NEOS75_WORK_TMP']).expanduser().resolve() if os.environ.get('NEOS75_WORK_TMP') else (workdir / 'tmp')
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ, TEMP=str(tmp_root), TMP=str(tmp_root), SOURCE_DATE_EPOCH='0')
         _write_target_header(target, workdir)
         # Generate trampoline symbols before linking; all code is after the suffix.
         asm = ['.syntax unified', '.thumb', '.section .text.trampolines,"ax",%progbits', '.balign 4']

@@ -33,25 +33,22 @@ Download the latest installer from [**GitHub Releases**](https://github.com/Tsuk
 
 Connect your Neos75 over **USB or 2.4G receiver** (Bluetooth does not expose VIA) and open **Neos75 Screen** to configure keys, knobs, macros, tap dance, RGB lighting, and performance settings immediately. Your first read automatically saves a full keyboard backup (`keyboard_backup.json`) for one-click restore.
 
-### 3. Unlock Live Custom Screen Pages (One-Click Auto-Detect Screen Patch)
+### 3. Unlock Live Custom Screen Pages (One-Click Built-In GUI Flasher)
 
 To display live 480×360 web pages on the screen (Page 7–14), flash the screen patch once (writes only the App region `0x08000..0x7EFFF`, leaving bootloader `0x00000..0x07FFF` and config page `0x7F000..0x7FFFF` untouched; realtime pages run in RAM only).
 
-**Prerequisites (Windows)**: **no Git or repo clone required** (fetches and caches the flasher under `%LOCALAPPDATA%\Neos75Screen\patcher`), **Python 3.10+** (install via `winget install Python.Python.3.12` if needed), internet access on first run (to install `firmware/.venv` and the official ~250 MB Arm GNU Toolchain), keyboard connected over **USB**, and Aula Hub closed. Open PowerShell and run this single line:
+- **In the Desktop App (Recommended — Windows, zero terminal / zero Python / zero Git)**:
+  1. Connect your Neos75 over **USB** and close Aula Hub;
+  2. Open **Screen Firmware** in the left sidebar (or click the prompt banner in **Screen Pages**);
+  3. Click **One-Click Flash Realtime Firmware** — the app automatically downloads and SHA-256-verifies the official Arm GNU Toolchain (~250 MB, cached permanently), guides first-time Zadig WinUSB setup if needed, atomically saves and verifies a permanent backup of `bootloader`/`app`/`config` under `~/Tools/aula_neos75_backup` (isolating conflicts into a sibling folder), **auto-detects your stock build** (factory `Sep  6 2026 23:18:16` or Aula Hub cloud `Sep  6 2026 20:47:09`), compiles and verifies the approved release SHA-256, asks for final confirmation before erasing App-only with byte-for-byte readback (attempting automatic rollback on post-erase failure), waits 20 s quietly, and verifies `HELLO flags=127`.
+  4. Restore stock screen firmware anytime right inside the same **Screen Firmware** view.
+
+- **Optional PowerShell One-Liner (no Git / no repo clone, requires Python 3.10+)**:
 
 ```powershell
 irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/bootstrap_patch.ps1 | iex
-```
-
-> If you already cloned this repository, you can also run `powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1` directly from the repo root.
-
-The script automatically fetches the latest patcher from GitHub (preserving your cached `firmware/.venv` and SHA-256-verified official Arm GNU Toolchain), pauses `neos75d` and confirms USB release, enters DFU on the verified `FF60:61` interface (with guided Zadig WinUSB steps if needed), atomically saves and verifies a permanent backup of `bootloader`/`app`/`config` under `~/Tools/aula_neos75_backup` (isolating into a new sibling folder if an existing backup belongs to a different device/build), **auto-detects your stock build** (factory `Sep  6 2026 23:18:16` or Aula Hub cloud `Sep  6 2026 20:47:09`), builds and checks the approved release SHA-256, flashes App-only with byte-for-byte readback (attempting automatic rollback if an error occurs after erase while DFU remains reachable; if disconnected or post-reboot HELLO fails, run `--restore` manually with your saved backup), enforces a 20 s quiet boot window, and verifies `HELLO flags=127`.
-
-Restore stock screen firmware anytime from your saved backup (no clone needed; if the flasher isolated this device's backup into a sibling folder, pass the exact `--backup "<path>"` printed by the script):
-```powershell
+# Restore stock anytime:
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/bootstrap_patch.ps1))) --restore
-# Or offline / with an isolated backup folder:
-powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Neos75Screen\patcher\tools\patch_screen.ps1" --restore --backup "<backup-dir>"
 ```
 
 ### 4. Customize Screen Pages & Use AI Agents

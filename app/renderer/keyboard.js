@@ -1050,6 +1050,10 @@ function renderDevice() {
     add2("实时功能", Object.entries(names).filter(([k]) => c[k]).map(([, v]) => v).join("、") || "—");
   }
   scCard.append(sf);
+  const fwBtn = el("button", "pill", "屏幕固件刷写 / 恢复 →");
+  fwBtn.style.marginTop = "12px";
+  fwBtn.onclick = () => showView("firmware");
+  scCard.append(fwBtn);
 
   const bk = el("div", "panel info-card");
   bk.append(el("h3", null, "备份"));

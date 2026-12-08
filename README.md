@@ -42,36 +42,36 @@
 - **标题栏右上角四色圆点**：一键切换四款 Neos75 官方配色主题（哈迪斯黑 / 塞勒涅灰 / 维纳斯银 / 雅典娜白 / 跟随系统）。
 - **电脑端双旋钮动作**（Windows）：可给屏幕旋钮和音量旋钮的 5 种手势（顺时针、逆时针、按下、按住顺/逆时针）绑定任意快捷键、媒体控制、滚动缩放或启动程序。
 
-### 第 3 步：解锁实时自定义屏幕页面（一键刷入屏幕补丁固件）
+### 第 3 步：解锁实时自定义屏幕页面（软件内一键刷入）
 
-> 若只想替代 Aula Hub 改键/调灯，可跳过此步；如需在键盘屏幕上显示 14 套实时页面或自定义 HTML 网页，需要给屏幕芯片刷入本项目的实时补丁固件（写入范围严格限定在 App 区 `0x08000..0x7EFFF`，不触碰 Bootloader `0x00000..0x07FFF` 与 Config 配置页 `0x7F000..0x7FFFF`；运行时实时协议仅在 RAM 中工作，不修改原厂 Page 1–6）。
+> 若只想替代 Aula Hub 改键/调灯，可跳过此步；如需在键盘屏幕上显示 14 套实时页面或自定义 HTML 网页，只需给屏幕芯片刷入一次本项目的实时补丁固件（写入范围严格限定在 App 区 `0x08000..0x7EFFF`，不触碰 Bootloader `0x00000..0x07FFF` 与 Config 配置页 `0x7F000..0x7FFFF`；运行时实时协议仅在 RAM 中工作，不修改原厂 Page 1–6）。
 
-**前置条件**（Windows）：
-- **无需安装 Git、无需克隆仓库**（脚本会自动从 GitHub 拉取刷写工具并缓存到 `%LOCALAPPDATA%\Neos75Screen\patcher`）；
-- 已安装 **Python 3.10+**（若尚未安装，可先在 PowerShell 运行 `winget install Python.Python.3.12` 并重开终端；首次运行需联网自动准备环境与约 250 MB 官方 Arm GNU Toolchain）；
-- 键盘通过 **USB 数据线直连电脑**，且已完全退出 Aula Hub。
+#### 方式 A：直接在桌面端界面一键刷入（推荐，无需任何命令行）
 
-直接打开任意 PowerShell 窗口，**复制执行下面这一行命令即可**：
+1. 用 **USB 数据线直连**键盘（确保已退出 Aula Hub），打开 **Neos75 屏幕**；
+2. 点击左侧菜单 **「屏幕固件」**（若检测到原厂固件，「屏幕页面」顶部也会显示一键引导条）；
+3. 点击 **「一键刷入实时屏幕固件」**，按界面提示操作即可——**无需安装 Python、无需 Git、无需敲命令**：
+   - 首次刷写会自动下载并校验官方 Arm GNU Toolchain（SHA-256 严格核对，约 250 MB，带进度条并永久缓存）；
+   - 自动暂停本地 `neos75d` 并进入 DFU（首次刷机若尚未绑定 WinUSB，界面会弹出 4 步图文向导与 Zadig 一键打开按钮）；
+   - **强制先做全量只读备份**（`bootloader` / `app` / `config` 与校验清单原子保存至 `~/Tools/aula_neos75_backup`；若目录已有其他设备/构建备份，自动隔离到独立子目录，绝不覆盖）；
+   - **自动识别键盘内固件版本**（同时兼容出厂预装版 `23:18:16` 与 Aula Hub 云端最新版 `20:47:09`；未知版本安全拒绝写入），本地编译并核对已验收 Release 摘要；
+   - 经界面弹窗二次确认后仅擦写 App 区并全量逐字节回读校验（若已开始擦除且写入/回读异常、设备仍在 DFU 可达，会核验设备身份后尝试自动回刷原厂备份），最后静默等待 20 秒并自动验收实时协议（`flags=127`）；
+   - 随时可在同一页面点 **「无损恢复原厂固件」** 还原（支持下拉选择隔离保存的原厂备份）。
+
+#### 方式 B：命令行一行刷入（无需克隆仓库，适合无安装版或手动恢复）
+
+在任意 PowerShell 窗口复制执行（需已安装 Python 3.10+）：
 
 ```powershell
 irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/bootstrap_patch.ps1 | iex
 ```
 
-> 若你已经克隆了本仓库源码，也可以直接在仓库根目录运行：`powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1`。
-
-脚本会保姆式自动完成全部流程，自动兼容**出厂预装版**与 **Aula Hub 云端最新版**屏幕固件：
-1. 自动从 GitHub 拉取并缓存最新刷写脚本与固件源码（复用已缓存的 `firmware/.venv` 与官方 Arm GNU Toolchain，SHA-256 严格核对，仅首次需要下载）；
-2. 自动暂停本地 `neos75d` 并确认 USB 已释放，通过已核验的 `FF60:61` 接口引导屏幕进入 DFU 模式（首次刷机若尚未为 DFU 设备 `5542:1000` 绑定 WinUSB，脚本会给出 4 步 Zadig 引导并支持原位回车重试）；
-3. **强制先做全量只读备份**（`bootloader` / `app` / `config` 与校验清单原子保存至 `~/Tools/aula_neos75_backup`；若目录已有其他设备/构建备份，自动隔离到独立子目录，绝不覆盖已有原厂备份）；
-4. **自动识别键盘内固件版本**（出厂版 `23:18:16` 或 Aula Hub 云端版 `20:47:09`，升级旧补丁需核对 Bootloader 与已登记补丁摘要；未知版本安全拒绝写入），本地编译并核对已验收 Release 摘要；
-5. 经二次确认后仅擦写 App 区并全量逐字节回读校验（若已开始擦除且写入/回读异常、设备仍在 DFU 可达，会核验设备身份后尝试自动回刷原厂备份；若中途断连或重启后验收失败，请保持连接运行下方 `--restore` 命令手动恢复），最后强制静默等待 20 秒并验收实时协议（`flags=127`）。
-
-随时使用本机备份无损恢复原厂屏幕固件（无需克隆仓库；若刷写时脚本将本次备份隔离到了同级目录，请按脚本打印的路径附加 `--backup` 参数）：
+命令行无损恢复原厂（若备份在隔离目录，按提示附加 `--backup`）：
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/bootstrap_patch.ps1))) --restore
-# 若备份保存在隔离目录，或已断网需直接调用本地缓存：
-powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Neos75Screen\patcher\tools\patch_screen.ps1" --restore --backup "~/Tools/aula_neos75_backup_<目标>_<指纹>_<时间>"
 ```
+
+> 若已克隆本仓库源码，也可直接在仓库根目录运行 `powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1`（或附加 `--restore`）。
 
 ### 第 4 步：玩转自定义屏幕页面与 AI Agent
 

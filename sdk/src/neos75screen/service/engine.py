@@ -23,7 +23,7 @@ from .. import knobmap
 from ..live import library
 from ..live.runner import WidgetRunner
 from . import API_VERSION, catalog
-from .paths import Settings, pages_file
+from .paths import Settings, data_dir, pages_file
 
 RETRY_S = 3.0
 APPEAR_WAIT_S = 5.0
@@ -152,6 +152,39 @@ def fake_keyboard_raw(battery: int | None = None, charging: bool = False, link: 
     return bytes(raw)
 
 
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+        if not h:
+            return False
+        try:
+            code = ctypes.c_ulong(0)
+            ok = ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+            return bool(ok and code.value == 259)
+        finally:
+            ctypes.windll.kernel32.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _flash_lock_active(data_dir: Path) -> bool:
+    lock_file = data_dir / "flashing.lock"
+    if not lock_file.is_file():
+        return False
+    try:
+        doc = json.loads(lock_file.read_text(encoding="utf-8"))
+        pid = int(doc.get("pid") or 0) if isinstance(doc, dict) else 0
+    except Exception:  # noqa: BLE001
+        return True
+    return bool(pid and _pid_alive(pid))
+
+
 class Engine:
     def __init__(self, settings: Settings | None = None, fake: bool = False, config: Path | None = None,
                  settings_path: Path | None = None, previewer=None, log_stdout: bool = True) -> None:  # noqa: ANN001
@@ -265,6 +298,8 @@ class Engine:
     # --- runner lifecycle ----------------------------------------------------------------------------
 
     def start(self) -> None:
+        if not self.fake and _flash_lock_active(data_dir()):
+            raise RuntimeError("正在刷写屏幕固件或处于 20 秒重启静默保护期，请等待刷写完成后再启动显示")
         with self._lock:
             self._want_run = True
             self._interrupt.clear()

@@ -50,7 +50,16 @@ DESIGN = [  # (source under design/, ignored names)
     ("vendor/misans/Normal", []),
 ]
 IMPORTS = ("neos75screen.service.server, neos75screen.live.runner, neos75screen.live.cdp, hid, PIL, psutil, numpy, "
-           "soundcard, winrt.windows.media.control")
+           "soundcard, winrt.windows.media.control, usb, libusb_package, keystone")
+FLASHER_PACKAGES = ("pyusb==1.3.1", "libusb-package==1.0.30.0", "importlib_resources==7.1.0", "keystone-engine==0.9.2")
+FLASHER_FILES = (
+    ("firmware/make_patch.py", "flasher/firmware/make_patch.py"),
+    ("firmware/runtime.c", "flasher/firmware/runtime.c"),
+    ("firmware/runtime.ld", "flasher/firmware/runtime.ld"),
+    ("tools/flash.py", "flasher/tools/flash.py"),
+    ("tools/enter_dfu.py", "flasher/tools/enter_dfu.py"),
+    ("tools/patch_screen.py", "flasher/tools/patch_screen.py"),
+)
 
 
 def step(text: str) -> None:
@@ -118,15 +127,28 @@ def mac_runtime() -> None:
 
 
 def site_packages() -> None:
-    step("SDK and widget dependencies")
+    step("SDK, widget, and built-in flasher dependencies")
     target = RES / "python" / "Lib" / "site-packages"
     run([VENV_PY, "-m", "pip", "install", "--disable-pip-version-check", "--no-warn-script-location", "-q",
-         "--target", target, f"{ROOT / 'sdk'}[widgets]"])
+         "--target", target, f"{ROOT / 'sdk'}[widgets]", *FLASHER_PACKAGES])
     shutil.rmtree(target / "bin", ignore_errors=True)
     # setuptools leaves these in the source tree when it builds the wheel
     shutil.rmtree(ROOT / "sdk" / "build", ignore_errors=True)
     for egg in (ROOT / "sdk" / "src").glob("*.egg-info"):
         shutil.rmtree(egg, ignore_errors=True)
+
+
+def flasher_bundle() -> None:
+    if MAC:
+        return
+    step("Built-in screen firmware flasher")
+    for rel_src, rel_dst in FLASHER_FILES:
+        src = ROOT / rel_src
+        if not src.is_file():
+            sys.exit(f"missing flasher source file: {src}")
+        dst = RES / rel_dst
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
 
 
 def design() -> None:
@@ -187,6 +209,9 @@ def smoke(resources: Path = RES) -> None:
     run([exe, *(["-I"] if MAC else []), "-B", "-c",
          f"import {imports}; from neos75screen.live import library; "
          "n = len(library.widgets()); assert n >= 10, n; print('   ok:', n, 'pages')"], env=env)
+    if not MAC:
+        probe = resources / "flasher" / "tools" / "patch_screen.py"
+        run([exe, "-B", probe, "--probe-json"], env=env)
 
 
 def installer(version: str) -> Path:
@@ -229,6 +254,7 @@ def main() -> None:
         python_runtime(venv_version())
         site_packages()
     design()
+    flasher_bundle()
     build_info(app_version)
     icon()
     smoke()
