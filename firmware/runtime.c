@@ -1,12 +1,13 @@
 /* Freestanding Thumb-2 runtime. All protocol and display work runs in GUI context. */
 #include <stdint.h>
 #include <stddef.h>
+#include "target_addrs.h"
 
 #define RX_CAP 0x2a304u
-#define RX ((uint8_t *)0x800d4200u)
+#define RX ((uint8_t *)ADDR_RX)
 #define CANVAS_W 480u
 #define CANVAS_H 360u
-#define RGB_BASE 0x800fe604u
+#define RGB_BASE ADDR_RGB_BASE
 #define RGB_BYTES (CANVAS_W * CANVAS_H * 2u)
 /* The borrowed pool (capacity 0x7e900) behind the full canvas: region frames decode at its start, the
  * rest caches one JPEG per host page (shown at once when the knob turns to that page).
@@ -78,7 +79,7 @@ static uint32_t le32(const uint8_t *p) {
 }
 static void put16(uint8_t *p, uint32_t x) { p[0]=x; p[1]=x>>8; }
 static void put32(uint8_t *p, uint32_t x) { put16(p,x); put16(p+2,x>>16); }
-static uint32_t ticks(void) { return U32(0x20003a54); }
+static uint32_t ticks(void) { return U32(ADDR_TICKS); }
 
 /* Replace the stock confirmation init entry with explicit runtime initialization. */
 uint32_t rt_init(void) {
@@ -89,7 +90,7 @@ uint32_t rt_init(void) {
 
 /* Carve known external RAM from the stock GUI heap, preserving its upper bound. */
 uint32_t rt_heap(uint32_t base, uint32_t size) {
-    return FN(0x2c88c,uint32_t (*)(uint32_t,uint32_t))(base+0x1200,size-0x1200);
+    return FN(FN_HEAP_INIT,uint32_t (*)(uint32_t,uint32_t))(base+0x1200,size-0x1200);
 }
 
 static void enqueue(const uint8_t *p, uint32_t n) {
@@ -325,31 +326,31 @@ uint32_t rt_validate(void) {
 static uint32_t enter(void) {
     if (rt.active) return 0;
     /* Do not steal the scratch area from an in-progress stock transfer. */
-    if (U32(0x20004758) || U32(0x20004768)) return 4;
+    if (U32(ADDR_UPLOAD_BUSY1) || U32(ADDR_UPLOAD_BUSY2)) return 4;
     /* Borrow the fixed resource JPEG pool (capacity 0x7e900), never static RGB. */
     rt.rgb=RGB_BASE;
     if (!rt.screen) {
-        rt.screen=FN(0x26dd4,uint32_t (*)(uint32_t))(0);
+        rt.screen=FN(FN_LV_OBJ_CREATE,uint32_t (*)(uint32_t))(0);
         if (!rt.screen) return 3;
-        FN(0x2a770,void (*)(uint32_t,uint32_t,uint32_t))(rt.screen,CANVAS_W,CANVAS_H);
+        FN(FN_LV_OBJ_SET_SIZE,void (*)(uint32_t,uint32_t,uint32_t))(rt.screen,CANVAS_W,CANVAS_H);
         /* Explicit zero insets keep child coordinates relative to canvas (0,0). */
-        FN(0x2aa60,void (*)(uint32_t))(rt.screen);
-        FN(0x2a744,void (*)(uint32_t,uint32_t))(rt.screen,0);
-        FN(0x2a9d4,void (*)(uint32_t,uint32_t,uint32_t))(rt.screen,255,0);
-        FN(0x2a9b4,void (*)(uint32_t,uint32_t,uint32_t))(rt.screen,0,0);
-        FN(0x2a9c4,void (*)(uint32_t,uint32_t,uint32_t))(rt.screen,0,0);
+        FN(FN_LV_CLEAR_INSETS,void (*)(uint32_t))(rt.screen);
+        FN(FN_LV_SET_SCROLLBAR,void (*)(uint32_t,uint32_t))(rt.screen,0);
+        FN(FN_LV_SET_BG_OPA,void (*)(uint32_t,uint32_t,uint32_t))(rt.screen,255,0);
+        FN(FN_LV_SET_BG_COLOR,void (*)(uint32_t,uint32_t,uint32_t))(rt.screen,0,0);
+        FN(FN_LV_SET_BG_GRAD,void (*)(uint32_t,uint32_t,uint32_t))(rt.screen,0,0);
     }
     if (!rt.image) {
-        rt.image=FN(0x2412c,uint32_t (*)(uint32_t))(rt.screen);
+        rt.image=FN(FN_LV_IMG_CREATE,uint32_t (*)(uint32_t))(rt.screen);
         if (!rt.image) return 3;
-        FN(0x2a6e8,void (*)(uint32_t,uint32_t,uint32_t))(rt.image,0,0);
-        FN(0x2a770,void (*)(uint32_t,uint32_t,uint32_t))(rt.image,CANVAS_W,CANVAS_H);
+        FN(FN_LV_OBJ_SET_POS,void (*)(uint32_t,uint32_t,uint32_t))(rt.image,0,0);
+        FN(FN_LV_OBJ_SET_SIZE,void (*)(uint32_t,uint32_t,uint32_t))(rt.image,CANVAS_W,CANVAS_H);
     }
     /* A previous session's descriptor must not expose borrowed resource pixels. */
-    FN(0x26798,void (*)(uint32_t,uint32_t))(rt.image,1);
+    FN(FN_LV_OBJ_ADD_FLAG,void (*)(uint32_t,uint32_t))(rt.image,1);
     rt.canvas=0;
-    rt.previous=FN(0x2b114,uint32_t (*)(void))();
-    rt.previous_page=U8(0x200044ad);
+    rt.previous=FN(FN_LV_SCR_ACT,uint32_t (*)(void))();
+    rt.previous_page=U8(ADDR_CUR_PAGE);
     /* A stream started while hidden is being discarded; end it explicitly so the
      * host does not wait for ACKs that the reset below would otherwise swallow.
      */
@@ -359,7 +360,7 @@ static uint32_t enter(void) {
     rt.restoring=0;
     /* Guards become active before loading a screen or accepting frame packets. */
     rt.armed=1; rt.active=1; BARRIER();
-    FN(0x2b120,void (*)(uint32_t))(rt.screen);
+    FN(FN_LV_SCR_LOAD,void (*)(uint32_t))(rt.screen);
     return 0;
 }
 static void hide(void) {
@@ -370,15 +371,15 @@ static void hide(void) {
          * That poll updates the live status UI before attempting to persist it.
          */
         rt.restoring=2;
-        FN(0x26798,void (*)(uint32_t,uint32_t))(rt.image,1);
+        FN(FN_LV_OBJ_ADD_FLAG,void (*)(uint32_t,uint32_t))(rt.image,1);
         rt.canvas=0;   /* stock code may reuse the pool while hidden */
         /* Close cached file handles, not just the resource decoder's cookie.
          * The next stock draw must reopen and regenerate the borrowed pixels.
          * Static/animation RGB was never modified, so no settings path is used.
          */
-        FN(0x23fa0,void (*)(uint32_t))(0);
-        FN(0x235d4,void (*)(void))();
-        U32(0x2000bd94)=0;
+        FN(FN_LV_CACHE_INVAL,void (*)(uint32_t))(0);
+        FN(FN_CLOSE_COOKIE,void (*)(void))();
+        U32(ADDR_RES_COOKIE)=0;
         BARRIER(); rt.active=0;
     }
 }
@@ -387,9 +388,9 @@ static void restore_previous(void) {
      * A pending save from an earlier genuine stock selection remains untouched.
      */
     rt.restoring=2;
-    U8(0x200044ad)=rt.previous_page;
-    FN(0x2b120,void (*)(uint32_t))(rt.previous);
-    FN(0x29558,void (*)(uint32_t))(rt.previous);
+    U8(ADDR_CUR_PAGE)=rt.previous_page;
+    FN(FN_LV_SCR_LOAD,void (*)(uint32_t))(rt.previous);
+    FN(FN_LV_OBJ_INVAL,void (*)(uint32_t))(rt.previous);
 }
 static uint32_t leave(void) {
     /* Only a visible slot is replaced by its entry page. When hidden, the user
@@ -415,18 +416,18 @@ static uint32_t leave(void) {
  */
 static void stop_previous_animation(void) {
     uint32_t prev=rt.previous;
-    if (prev && prev==U32(0x200034ac) && U32(0x200034d8)) FN(0x33f64,void (*)(uint32_t))(0x2000349c);
-    if (prev && prev==U32(0x20003544) && U32(0x20003564)) FN(0x33f80,void (*)(void))();
-    if (prev && prev==U32(0x20003580) && U32(0x200035a0)) FN(0x33f88,void (*)(uint32_t))(0x2000349c);
+    if (prev && prev==U32(ADDR_GUI_CTX+0x10u) && U32(ADDR_GUI_CTX+0x3cu)) FN(FN_STOP_ANIM1,void (*)(uint32_t))(ADDR_GUI_CTX);
+    if (prev && prev==U32(ADDR_GUI_CTX+0xa8u) && U32(ADDR_GUI_CTX+0xc8u)) FN(FN_STOP_ANIM2,void (*)(void))();
+    if (prev && prev==U32(ADDR_GUI_CTX+0xe4u) && U32(ADDR_GUI_CTX+0x104u)) FN(FN_STOP_ANIM3,void (*)(uint32_t))(ADDR_GUI_CTX);
 }
-/* Called only by the original GUI input callback (BL at 0x1d268).
+/* Called only by the original GUI input callback (BL at key_gui_call).
  * UART/GPIO producers continue to use the original bounded key-message queue.
  */
 static void show_cached(void);
 void rt_key(uint32_t code) {
     uint32_t dir=(code==0x12 || code==0x13)?1:(code==0x11 || code==0x14)?255:0;
     if (!rt.armed || !dir) {
-        FN(0x1d094,void (*)(uint32_t))(code); return;
+        FN(FN_STOCK_KEY,void (*)(uint32_t))(code); return;
     }
     uint8_t f[3]={0x21,dir,1};
     /* Takeover (sub 07): the host maps the turn to its own action, so it is only
@@ -442,8 +443,8 @@ void rt_key(uint32_t code) {
      * The key handler has a weaker early gate; passing the original key here
      * also preserves its RAM-only index change when page switching is blocked.
      */
-    if ((!(U8(0x2000bf77)&1) && U32(0x2000349c)) || U8(0x200044ae)) {
-        FN(0x1d094,void (*)(uint32_t))(code); return;
+    if ((!(U8(ADDR_PAGE_GATE)&1) && U32(ADDR_GUI_CTX)) || U8(ADDR_PAGE_BUSY)) {
+        FN(FN_STOCK_KEY,void (*)(uint32_t))(code); return;
     }
     if (rt.active) {
         /* Host pages (sub 06) behave like stock pages: a step moves between
@@ -457,10 +458,10 @@ void rt_key(uint32_t code) {
         /* The slot has no factory index. Seed the predecessor and let the
          * original key and page code select/save the user's genuine neighbour.
          */
-        U8(0x200044ad)=dir==1?5:0;
-        FN(0x1d094,void (*)(uint32_t))(code);
+        U8(ADDR_CUR_PAGE)=dir==1?5:0;
+        FN(FN_STOCK_KEY,void (*)(uint32_t))(code);
         visibility_event(1);
-    } else if ((dir==1 && U8(0x200044ad)==5) || (dir==255 && U8(0x200044ad)==0)) {
+    } else if ((dir==1 && U8(ADDR_CUR_PAGE)==5) || (dir==255 && U8(ADDR_CUR_PAGE)==0)) {
         if (!enter()) {
             /* Clockwise from stock page 6 lands on the first host page,
              * counter-clockwise from page 1 on the last. */
@@ -468,19 +469,19 @@ void rt_key(uint32_t code) {
             show_cached();
             if (page_count()>1) page_event();
             visibility_event(1);
-        } else FN(0x1d094,void (*)(uint32_t))(code);
-    } else FN(0x1d094,void (*)(uint32_t))(code);
+        } else FN(FN_STOCK_KEY,void (*)(uint32_t))(code);
+    } else FN(FN_STOCK_KEY,void (*)(uint32_t))(code);
 }
 void rt_static_save(uint32_t key, uint32_t value) {
-    if (rt.restoring!=1) FN(0x17a1c,void (*)(uint32_t,uint32_t))(key,value);
+    if (rt.restoring!=1) FN(FN_STATIC_SAVE,void (*)(uint32_t,uint32_t))(key,value);
 }
 void rt_status_save(const void *data, uint32_t key, uint32_t size) {
-    /* Only the passive status-cache save at 0x3379c is redirected here.
+    /* Only the passive status-cache save is redirected here.
      * The stock updater already refreshed its last-drawn RAM state, so later
      * unchanged timer polls will not retry the omitted persistence operation.
      */
-    if (rt.restoring==2 && data==(const void *)0x2000466d && key==0x11 && size==2) return;
-    FN(0x179d8,void (*)(const void *,uint32_t,uint32_t))(data,key,size);
+    if (rt.restoring==2 && data==(const void *)ADDR_STATUS_SAVE_BUF && key==0x11 && size==2) return;
+    FN(FN_STATUS_SAVE,void (*)(const void *,uint32_t,uint32_t))(data,key,size);
 }
 void rt_control(const uint8_t *p) {
     if (p[0]!=0xa5 || p[1]!=0x3b) return;
@@ -493,15 +494,15 @@ void rt_control(const uint8_t *p) {
     uint8_t f[32]; zero(f,32); f[0]=p[5];
     /* HELLO flags bit 0: a knob step from the PC (desktop app, CLI, unattended
      * hardware tests). It enters the stock key queue exactly as the UART `A5 39 01/02`
-     * handler does (0x35220 -> table 0x433EE -> producer 0x1CD4C), so the queue,
-     * the GUI read callback, rt_key and the stock page code all run for real.
-     * Like a real turn onto a stock page, it leads to the stock 2 s page save.
+     * handler does, so the queue, the GUI read callback, rt_key and the stock page
+     * code all run for real. Like a real turn onto a stock page, it leads to the
+     * stock 2 s page save.
      */
     if (f[0]==0x30 && n==3) {
         uint8_t d=p[6];
         if (rt.takeover && (d==1 || d==0xff) && rt.pass<8) rt.pass++;
-        if (d==1) FN(0x1cd4c,void (*)(uint32_t,uint32_t))(2,0);
-        else if (d==0xff) FN(0x1cd4c,void (*)(uint32_t,uint32_t))(1,0);
+        if (d==1) FN(FN_KEY_PUSH,void (*)(uint32_t,uint32_t))(2,0);
+        else if (d==0xff) FN(FN_KEY_PUSH,void (*)(uint32_t,uint32_t))(1,0);
         f[1]=(d==1 || d==0xff)?0:0xee; reply(f,2); return;
     }
     if (f[0]==7 && n==3) {
@@ -540,11 +541,11 @@ void rt_control(const uint8_t *p) {
         f[10]=rt.last_error; put16(f+11,rt.decode_ms);
         f[13]=rt.active; f[14]=rt.armed; f[15]=rt.page; f[16]=page_count(); reply(f,17);
     } else if (f[0]==5) {
-        /* Read-only: the last keyboard status the stock A5 35 handler (0x35220)
+        /* Read-only: the last keyboard status the stock A5 35 handler
          * copied to RAM. The stock status bar draws battery (+14), charge mode
          * (+13) and connection (+16) from it; nothing here touches that path.
          */
-        copy(f+1,(const void *)0x20004660,26); reply(f,27);
+        copy(f+1,(const void *)ADDR_KB_TELEMETRY,26); reply(f,27);
     } else { f[1]=0xee; reply(f,2); }
 }
 
@@ -552,14 +553,14 @@ static void show_canvas(void);
 static void display_region(void) {
     /* Decode beside the canvas, then copy whole words row by row into it: the
      * shown image never exposes a half-decoded rectangle, and LVGL redraws
-     * only that rectangle (lv_obj_invalidate_area 0x295a4, int16 x1 y1 x2 y2).
+     * only that rectangle (lv_obj_invalidate_area, int16 x1 y1 x2 y2).
      */
     copy(RX,RX+14,rt.jpeg_len);
     BARRIER();
-    U8(0x20003662)=0;
-    uint32_t result=FN(0x1cb88,uint32_t (*)(const void *,uint32_t,void *,uint32_t,uint32_t,uint32_t))
+    U8(ADDR_JPEG_DONE)=0;
+    uint32_t result=FN(FN_JPEG_DECODE,uint32_t (*)(const void *,uint32_t,void *,uint32_t,uint32_t,uint32_t))
         (RX,rt.jpeg_len,0,REGION_RGB,REGION_BYTES,1);
-    if (!result || !U8(0x20003662)) { rt.state=0; rt_event(2,ticks()-rt.frame_tick); return; }
+    if (!result || !U8(ADDR_JPEG_DONE)) { rt.state=0; rt_event(2,ticks()-rt.frame_tick); return; }
     const uint32_t *src=(const uint32_t *)REGION_RGB;
     for (uint32_t r=0;r<rt.rh;r++) {
         uint32_t *dst=(uint32_t *)(rt.rgb+((rt.ry+r)*CANVAS_W+rt.rx)*2);
@@ -567,7 +568,7 @@ static void display_region(void) {
     }
     BARRIER();
     int16_t area[4]={(int16_t)rt.rx,(int16_t)rt.ry,(int16_t)(rt.rx+rt.rw-1),(int16_t)(rt.ry+rt.rh-1)};
-    FN(0x295a4,void (*)(uint32_t,const int16_t *))(rt.image,area);
+    FN(FN_LV_OBJ_INVAL_AREA,void (*)(uint32_t,const int16_t *))(rt.image,area);
     rt.state=0; rt_event(1,ticks()-rt.frame_tick);
 }
 static void display(void) {
@@ -592,17 +593,17 @@ static void display(void) {
         /* GUI rendering cannot read the single output pool during mutation.
          * RGB copies span callbacks; the opaque black root remains visible.
          */
-        FN(0x26798,void (*)(uint32_t,uint32_t))(rt.image,1);
-        FN(0x23fa0,void (*)(uint32_t))(0);
+        FN(FN_LV_OBJ_ADD_FLAG,void (*)(uint32_t,uint32_t))(rt.image,1);
+        FN(FN_LV_CACHE_INVAL,void (*)(uint32_t))(0);
         if (rt.type==0x5b) { rt.copy_offset=0; rt.state=3; return; }
         /* Match the aligned source used by all three stock JPEG paths. */
         copy(RX,RX+13,rt.jpeg_len);
         BARRIER();
         /* The stock wait is 10 RTOS ticks. Completion is checked separately. */
-        U8(0x20003662)=0;
-        uint32_t result=FN(0x1cb88,uint32_t (*)(const void *,uint32_t,void *,uint32_t,uint32_t,uint32_t))
+        U8(ADDR_JPEG_DONE)=0;
+        uint32_t result=FN(FN_JPEG_DECODE,uint32_t (*)(const void *,uint32_t,void *,uint32_t,uint32_t,uint32_t))
             (RX,rt.jpeg_len,0,rt.rgb,RGB_BYTES,1);
-        if (!result || !U8(0x20003662)) {
+        if (!result || !U8(ADDR_JPEG_DONE)) {
             rt.state=0; rt_event(2,ticks()-rt.frame_tick); return;
         }
     } else if (rt.state==3) {
@@ -620,13 +621,13 @@ static void show_canvas(void) {
     BARRIER();
     rt.descriptor.header=4u | (rt.width<<10) | (rt.height<<21);
     rt.descriptor.size=rt.width*rt.height*2; rt.descriptor.data=rt.rgb;
-    FN(0x24e78,void (*)(uint32_t,const Image *))(rt.image,&rt.descriptor);
+    FN(FN_LV_IMG_SET_SRC,void (*)(uint32_t,const Image *))(rt.image,&rt.descriptor);
     /* Packed decoder output needs no custom stride: center the frame object. */
-    FN(0x2a770,void (*)(uint32_t,uint32_t,uint32_t))(rt.image,rt.width,rt.height);
-    FN(0x2a6e8,void (*)(uint32_t,uint32_t,uint32_t))
+    FN(FN_LV_OBJ_SET_SIZE,void (*)(uint32_t,uint32_t,uint32_t))(rt.image,rt.width,rt.height);
+    FN(FN_LV_OBJ_SET_POS,void (*)(uint32_t,uint32_t,uint32_t))
         (rt.image,(CANVAS_W-rt.width)/2,(CANVAS_H-rt.height)/2);
-    FN(0x26cb8,void (*)(uint32_t,uint32_t))(rt.image,1);
-    FN(0x29558,void (*)(uint32_t))(rt.image);
+    FN(FN_LV_OBJ_CLEAR_FLAG,void (*)(uint32_t,uint32_t))(rt.image,1);
+    FN(FN_LV_OBJ_INVAL,void (*)(uint32_t))(rt.image);
     rt.canvas=rt.width==CANVAS_W && rt.height==CANVAS_H;
 }
 /* The knob reached host page rt.page (or entered the slot): show its cached JPEG at once. A stream
@@ -641,14 +642,14 @@ static void show_cached(void) {
     if (rt.state) { rt.state=rt.total=rt.received=0; rt_event(7,0); }
     rt.frame_tick=ticks();
     rt.canvas=0;
-    FN(0x26798,void (*)(uint32_t,uint32_t))(rt.image,1);
-    FN(0x23fa0,void (*)(uint32_t))(0);
+    FN(FN_LV_OBJ_ADD_FLAG,void (*)(uint32_t,uint32_t))(rt.image,1);
+    FN(FN_LV_CACHE_INVAL,void (*)(uint32_t))(0);
     copy(RX,src,n);   /* the aligned source of the stock JPEG paths */
     BARRIER();
-    U8(0x20003662)=0;
-    uint32_t result=FN(0x1cb88,uint32_t (*)(const void *,uint32_t,void *,uint32_t,uint32_t,uint32_t))
+    U8(ADDR_JPEG_DONE)=0;
+    uint32_t result=FN(FN_JPEG_DECODE,uint32_t (*)(const void *,uint32_t,void *,uint32_t,uint32_t,uint32_t))
         (RX,n,0,rt.rgb,RGB_BYTES,1);
-    if (!result || !U8(0x20003662)) return;   /* stays hidden: black until the host's frame */
+    if (!result || !U8(ADDR_JPEG_DONE)) return;   /* stays hidden: black until the host's frame */
     rt.width=CANVAS_W; rt.height=CANVAS_H;
     show_canvas();
     rt.decode_ms=ticks()-rt.frame_tick;
@@ -697,7 +698,7 @@ void rt_gui(void *timer) {
     }
     if (rt.active && (rt.state==2 || rt.state==3)) display();
     if (rt.tx_head!=rt.tx_tail) {
-        FN(0x32034,void (*)(const void *))(rt.tx[rt.tx_tail & (TX_RING-1)]);
+        FN(FN_USB_SEND,void (*)(const void *))(rt.tx[rt.tx_tail & (TX_RING-1)]);
         rt.tx_tail++;
     }
 #ifdef RELEASE
@@ -708,13 +709,13 @@ void rt_gui(void *timer) {
     if (!rt.confirmed && rt.gui_ticks>=1000 && ticks()-rt.boot_tick>=60000) {
         rt.confirmed=1;
         /* Only the original routine may erase the trial flag page. */
-        FN(0x2e010,uint32_t (*)(void))();
+        FN(FN_TRIAL_CONFIRM,uint32_t (*)(void))();
     }
 #endif
     if (!rt.active) {
         stock_poll(timer);
         rt.restoring=0;
-    } else FN(0x33fa4,void (*)(uint32_t))(0);
+    } else FN(FN_POLL_ACTIVE,void (*)(uint32_t))(0);
 }
 
 void rt_static(void *p) { if (!rt.active) stock_static(p); }

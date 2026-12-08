@@ -96,11 +96,20 @@ USB HID on the screen MCU is capped at 64 bytes/ms (~58 KB/s measured). By encod
 > [!WARNING]
 > **This repository does NOT include or distribute any vendor firmware binaries.** Flashing custom firmware carries hardware risk. Always create and verify a full read-only backup of your own device before making any changes.
 
-- **Supported Stock Build**: `V1.0.3 Sep  6 2026 23:18:16` (App region SHA-256: `66679ff2cb06ab5a5e47673f679e14e68bf2082fb6401b3808ca58d7f2e1a40c`). Unknown builds are strictly rejected.
-- **Workflow**:
-  1. Back up your own screen flash in DFU mode using [`tools/dfu_probe.py`](tools/dfu_probe.py) (stored in `NEOS75_BACKUP`, default `~/Tools/aula_neos75_backup`).
-  2. Build the Thumb-2 patch locally with Arm GNU Toolchain and `firmware/make_patch.py`, then verify with the Unicorn emulator test suite (see [`firmware/README.md`](firmware/README.md)).
-  3. Flash via [`hwtest/run_v3l.py`](hwtest/run_v3l.py) (preflight verification, SHA approval, 20 s post-reboot quiet window, verification, config-page audit, and automatic rollback on failure). Restore stock firmware anytime with [`tools/dfu_restore.py`](tools/dfu_restore.py).
+- **Supported Stock Builds (auto-detected)**:
+  - Factory pre-installed: `V1.0.3 Sep  6 2026 23:18:16` (App SHA-256 `66679ff2cb06ab5a5e47673f679e14e68bf2082fb6401b3808ca58d7f2e1a40c`)
+  - Aula Hub cloud latest (file 420): `V1.0.3 Sep  6 2026 20:47:09` (App SHA-256 `74f2fa47a76206526ade19dc66c398fa18dbfecf779c008b4470cf63706a726b`)
+  - Unknown builds are strictly rejected after read-only backup.
+- **One-Click Guided Flashing (Windows)**:
+  Connect the keyboard via USB and run this single command from the repository root in PowerShell:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1
+  ```
+  The script automatically sets up `firmware/.venv` and the official Arm GNU Toolchain (SHA-256 verified), releases `neos75d`, enters DFU (with guided Zadig WinUSB prompt if needed), backs up `bootloader`/`app`/`config` permanently to `~/Tools/aula_neos75_backup`, auto-detects your stock build, compiles the matching release patch, flashes App-only with full readback verification (auto-restoring stock on any error), waits 20 s quietly, and verifies HELLO (`flags=127`).
+  Restore stock firmware anytime with:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1 --restore
+  ```
 
 Full protocol and firmware documentation (in Chinese): [`docs/PROTOCOL.md`](docs/PROTOCOL.md), [`docs/DESIGN.md`](docs/DESIGN.md), [`docs/FIRMWARE.md`](docs/FIRMWARE.md), [`docs/HWTEST.md`](docs/HWTEST.md).
 

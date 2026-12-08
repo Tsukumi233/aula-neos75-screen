@@ -31,7 +31,7 @@
 | **硬件** | AULA Neos75 键盘（屏幕 HID `5542:0001`；键盘有线 `1EA7:4884` / 2.4G 接收器 `6D66:8572`，蓝牙不支持 VIA 配置） |
 | **浏览器** | 系统已安装 Chrome 或 Edge（用于离屏渲染页面，无需安装 Playwright） |
 | **原厂屏幕固件** | 桌面端、键盘本体配置（按键/宏/灯光/性能）及电脑端按键/音量旋钮映射**均可直接使用**；实时屏幕页面需要补丁固件 |
-| **补丁屏幕固件** | 当前仅适配原厂屏幕固件构建 `V1.0.3 Sep  6 2026 23:18:16`（见下文[固件与刷写](#固件与刷写)） |
+| **补丁屏幕固件** | 同时适配出厂版 `V1.0.3 Sep  6 2026 23:18:16` 与 Aula Hub 云端版 `V1.0.3 Sep  6 2026 20:47:09`，刷写脚本自动识别（见下文[固件与刷写](#固件与刷写)） |
 
 ## 快速开始
 
@@ -130,16 +130,41 @@ sdk\.venv\Scripts\neos75 pages neos_clock neos_hifi_player "neos_photo?src=D:/pi
 > [!WARNING]
 > **本仓库不包含也不分发任何厂商原厂固件二进制。** 刷写固件存在硬件变砖风险，请务必先完整备份自己键盘的原厂固件并妥善保存。
 
-### 支持范围
+### 支持范围（刷写脚本全自动识别）
 
-- 当前补丁仅针对屏幕原厂构建 **`V1.0.3 Sep  6 2026 23:18:16`**（App 区 SHA-256：`66679ff2cb06ab5a5e47673f679e14e68bf2082fb6401b3808ca58d7f2e1a40c`）。
-- 补丁生成器与刷写工具会严格校验原厂备份的完整 SHA-256；若你的键盘是其他固件版本，工具会拒绝写入（欢迎提交 [新固件适配 Issue](.github/ISSUE_TEMPLATE/firmware_support.md)）。
+| 来源 | 原厂构建串 | App 区完整 SHA-256（`0x8000..0x7EFFF`） | 状态 |
+|---|---|---|---|
+| **出厂预装版** | `V1.0.3 Sep  6 2026 23:18:16` | `66679ff2cb06ab5a5e47673f679e14e68bf2082fb6401b3808ca58d7f2e1a40c` | ✅ 真机验收通过 |
+| **Aula Hub 云端最新版**（ID 420） | `V1.0.3 Sep  6 2026 20:47:09` | `74f2fa47a76206526ade19dc66c398fa18dbfecf779c008b4470cf63706a726b` | ✅ 已适配并经 Unicorn 全链路校验 |
 
-### 构建与刷写流程概览
+- 补丁生成器与刷写工具会严格校验原厂备份的完整 SHA-256 与全部钩子原字节；若你的键盘是其他未适配版本，脚本会先只读备份后**安全拒绝写入**（欢迎提交 [新固件适配 Issue](.github/ISSUE_TEMPLATE/firmware_support.md)）。
 
-1. **只读备份原厂固件**：将屏幕切入 DFU 模式（需 WinUSB 驱动），使用 [`tools/dfu_probe.py`](tools/dfu_probe.py) 只读导出你键盘的 `bootloader` / `app` / `config` 到备份目录（默认 `~/Tools/aula_neos75_backup`，可通过环境变量 `NEOS75_BACKUP` 指定）。
-2. **本地编译补丁固件**：准备 Arm GNU Toolchain（见 [`firmware/README.md`](firmware/README.md)），运行 `firmware/make_patch.py` 在本地生成补丁镜像，并运行 Unicorn 离线模拟器测试。
-3. **带安全校验的刷写与恢复**：通过 [`hwtest/run_v3l.py`](hwtest/run_v3l.py) 执行刷写（预检、只读备份、SHA 核对、写入、重启 20 秒静默等待、功能验证、配置页比对；任何异常自动回刷原厂备份）。随时可用 [`tools/dfu_restore.py`](tools/dfu_restore.py) 恢复原厂固件。
+### 保姆式一键刷写（推荐，Windows）
+
+用 USB 数据线直连 Neos75 键盘，在仓库根目录打开 PowerShell，**复制执行下面这一条命令即可**：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1
+```
+
+脚本会自动完成全部流程，无需手动准备工具链或区分版本：
+1. 自动创建隔离环境 `firmware/.venv`、下载并校验官方 Arm GNU Toolchain（`14.3.Rel1`，SHA-256 校验，仅首次需要）；
+2. 自动暂停本地 `neos75d` 释放屏幕 USB，引导进入 DFU（首次刷机若尚未给 DFU 设备 `5542:1000` 绑定 WinUSB，会给出 4 步 Zadig 引导并支持原位回车重试）；
+3. 全量只读备份 `bootloader` / `app` / `config` 到 `~/Tools/aula_neos75_backup`（永不覆盖已有原厂备份）；
+4. **自动识别键盘内固件版本**（出厂版或 Aula Hub 云端版，或从已有原厂备份原地升级旧版补丁），本地编译对应的 Release 补丁；
+5. 仅擦写 App 区（不动 Bootloader 和 Config）、全量回读逐字节校验、异常自动回刷原厂备份；
+6. 严格静默等待 20 秒重启后自动验收实时协议（`flags=127`），并恢复桌面端显示。
+
+常用附加参数：
+```powershell
+# 随时无损恢复原厂屏幕固件
+powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1 --restore
+
+# 离线干跑测试（仅识别与编译，不连接或改写设备）
+powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1 --dry-run
+```
+
+> 进阶开发或分步手动验证可参阅 [`firmware/README.md`](firmware/README.md) 与 [`hwtest/run_v3l.py`](hwtest/run_v3l.py)。
 
 补丁版本演进（均已在真机验收通过）：
 

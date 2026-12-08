@@ -32,7 +32,10 @@ class Machine:
     def __init__(self,variant='dev',cpu_model=None,build_dir=None):
         build_dir=Path(build_dir) if build_dir else BUILD
         meta=json.loads((build_dir/f'neos75_rt_{variant}.json').read_text())
+        self.meta=meta
         self.symbols={k:int(v,16) for k,v in meta['symbols'].items()}
+        a={k:int(v,16) for k,v in meta.get('addrs',{}).items()}
+        self.addrs=a
         self.uc=Uc(UC_ARCH_ARM,UC_MODE_THUMB|UC_MODE_MCLASS)
         if cpu_model is not None: self.uc.ctl_set_cpu_model(cpu_model)
         self.uc.mem_map(0,0x80000)
@@ -44,26 +47,40 @@ class Machine:
         self.pending_knobs=[]; self.pending_codes=[]; self.current_screen=0x80003000
         self.objects={}; self.decode_calls=[]; self.invalidated=[]
         self.alloc=0x80060000
-        self.stubs={0x2637c:self.allocate,0x26dd4:lambda:0x80001000,
-                    0x2412c:lambda:0x80002000,0x2b114:lambda:self.current_screen,
-                    0x2a770:lambda:self.object_set('size',2),
-                    0x2a6e8:lambda:self.object_set('pos',2),0x2b120:self.load_screen,
-                    0x2aa60:self.clear_insets,
-                    0x2a744:lambda:self.object_set('scrollbar',1),
-                    0x2a9b4:lambda:self.object_set('bg_color',1),
-                    0x2a9c4:lambda:self.object_set('bg_gradient',1),
-                    0x2a9d4:lambda:self.object_set('bg_opa',1),
-                    0x26798:lambda:self.visibility(True),
-                    0x26cb8:lambda:self.visibility(False),
-                    0x23fa0:lambda:0,0x235d4:self.clear_resource_cookie,
-                    0x24e78:lambda:self.object_set('source',1),0x29558:lambda:0,0x295a4:self.invalidate_area,0x32034:self.send,
-                    0x1cb88:self.decode,0x2e010:lambda:1,
-                    0x2c88c:lambda:self.uc.reg_read(UC_ARM_REG_R0),0x17a1c:lambda:0,
-                    0x1d094:self.stock_key,0x33fa4:lambda:0,0x1cd4c:self.key_push}
-        self.stubs.update({a:lambda:0 for n,a in self.symbols.items() if n.startswith('stock_')})
+        self.stubs={0x2637c:self.allocate,
+                    a.get('FN_LV_OBJ_CREATE',0x26dd4):lambda:0x80001000,
+                    a.get('FN_LV_IMG_CREATE',0x2412c):lambda:0x80002000,
+                    a.get('FN_LV_SCR_ACT',0x2b114):lambda:self.current_screen,
+                    a.get('FN_LV_OBJ_SET_SIZE',0x2a770):lambda:self.object_set('size',2),
+                    a.get('FN_LV_OBJ_SET_POS',0x2a6e8):lambda:self.object_set('pos',2),
+                    a.get('FN_LV_SCR_LOAD',0x2b120):self.load_screen,
+                    a.get('FN_LV_CLEAR_INSETS',0x2aa60):self.clear_insets,
+                    a.get('FN_LV_SET_SCROLLBAR',0x2a744):lambda:self.object_set('scrollbar',1),
+                    a.get('FN_LV_SET_BG_COLOR',0x2a9b4):lambda:self.object_set('bg_color',1),
+                    a.get('FN_LV_SET_BG_GRAD',0x2a9c4):lambda:self.object_set('bg_gradient',1),
+                    a.get('FN_LV_SET_BG_OPA',0x2a9d4):lambda:self.object_set('bg_opa',1),
+                    a.get('FN_LV_OBJ_ADD_FLAG',0x26798):lambda:self.visibility(True),
+                    a.get('FN_LV_OBJ_CLEAR_FLAG',0x26cb8):lambda:self.visibility(False),
+                    a.get('FN_LV_CACHE_INVAL',0x23fa0):lambda:0,
+                    a.get('FN_CLOSE_COOKIE',0x235d4):self.clear_resource_cookie,
+                    a.get('FN_LV_IMG_SET_SRC',0x24e78):lambda:self.object_set('source',1),
+                    a.get('FN_LV_OBJ_INVAL',0x29558):lambda:0,
+                    a.get('FN_LV_OBJ_INVAL_AREA',0x295a4):self.invalidate_area,
+                    a.get('FN_USB_SEND',0x32034):self.send,
+                    a.get('FN_JPEG_DECODE',0x1cb88):self.decode,
+                    a.get('FN_TRIAL_CONFIRM',0x2e010):lambda:1,
+                    a.get('FN_HEAP_INIT',0x2c88c):lambda:self.uc.reg_read(UC_ARM_REG_R0),
+                    a.get('FN_STATIC_SAVE',0x17a1c):lambda:0,
+                    a.get('FN_STOCK_KEY',0x1d094):self.stock_key,
+                    a.get('FN_POLL_ACTIVE',0x33fa4):lambda:0,
+                    a.get('FN_KEY_PUSH',0x1cd4c):self.key_push,
+                    a.get('FN_STOP_ANIM1',0x33f64):lambda:0,
+                    a.get('FN_STOP_ANIM2',0x33f80):lambda:0,
+                    a.get('FN_STOP_ANIM3',0x33f88):lambda:0}
+        self.stubs.update({addr:lambda:0 for n,addr in self.symbols.items() if n.startswith('stock_')})
         self.uc.hook_add(UC_HOOK_CODE,self.hook)
         self.call('rt_init')
-        self.uc.mem_write(0x2000bf77,b'\x01')
+        self.uc.mem_write(a.get('ADDR_PAGE_GATE',0x2000bf77),b'\x01')
 
     def hook(self,uc,address,size,_):
         if address==0x7e000: uc.emu_stop(); return
@@ -85,10 +102,11 @@ class Machine:
         # The lightweight harness models only page indices. StockGUI drops this
         # stub and executes the original key, LVGL page and delayed-save code.
         code=self.uc.reg_read(UC_ARM_REG_R0)
+        cur_page=self.addrs.get('ADDR_CUR_PAGE',0x200044ad)
         if code in (0x11,0x14,0x12,0x13):
-            page=self.uc.mem_read(0x200044ad,1)[0]
+            page=self.uc.mem_read(cur_page,1)[0]
             page=(page+(1 if code in (0x12,0x13) else -1))%6
-            self.uc.mem_write(0x200044ad,bytes([page]))
+            self.uc.mem_write(cur_page,bytes([page]))
             self.current_screen=0x80003000+page*0x100
         return 0
     def object_set(self,key,count):
@@ -131,7 +149,7 @@ class Machine:
                     self.uc.mem_write(args[3],word*(size//2))
                 else:
                     self.uc.mem_write(args[3],bytes.fromhex('34 12')*(size//2))
-        self.uc.mem_write(0x20003662,bytes([self.decode_success]))
+        self.uc.mem_write(self.addrs.get('ADDR_JPEG_DONE',0x20003662),bytes([self.decode_success]))
         return self.uc.reg_read(UC_ARM_REG_R3) if self.decode_success else 0
 
     def invalidate_area(self):
@@ -179,8 +197,9 @@ class Machine:
         self.call('rt_gui',0)
     def advance(self,milliseconds):
         assert milliseconds>=0
-        tick=(struct.unpack('<I',self.uc.mem_read(0x20003a54,4))[0]+milliseconds)&0xffffffff
-        for address in (0x20003a54,0x20003a58,0x2000bfcc):
+        t_addr=self.addrs.get('ADDR_TICKS',0x20003a54)
+        tick=(struct.unpack('<I',self.uc.mem_read(t_addr,4))[0]+milliseconds)&0xffffffff
+        for address in (t_addr,t_addr+4,0x2000bfcc if t_addr==0x20003a54 else 0x2000bfa4):
             self.uc.mem_write(address,struct.pack('<I',tick))
         self.gui()
     def control(self,sub):

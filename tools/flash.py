@@ -18,6 +18,10 @@ BASE, LIMIT, SECTOR = 0x8000, 0x7F000, 0x1000
 # The stock-firmware backup of this keyboard: the folder in NEOS75_BACKUP, else ~/Tools/aula_neos75_backup.
 BACKUP = Path(os.environ.get('NEOS75_BACKUP') or Path.home() / 'Tools' / 'aula_neos75_backup') / 'app_8000_7F000.bin'
 BACKUP_SHA = '66679ff2cb06ab5a5e47673f679e14e68bf2082fb6401b3808ca58d7f2e1a40c'
+BACKUP_SHAS = (
+    BACKUP_SHA,                                                           # factory V1.0.3 Sep  6 2026 23:18:16
+    '74f2fa47a76206526ade19dc66c398fa18dbfecf779c008b4470cf63706a726b',   # Aula Hub cloud V1.0.3 Sep  6 2026 20:47:09
+)
 MEMORY_NAME = '@Internal Flash  /0x00000000/8*4Ka,120*4Kg,3583*512Ka,4096*4Kg'
 FUNC = bytes.fromhex('09 21 0b ff 00 00 10 1a 01')
 
@@ -264,7 +268,7 @@ def main(argv=None):
         backup = args.backup / BACKUP.name if args.backup else BACKUP
         data = (backup if args.restore else args.image).read_bytes()
         if args.restore:
-            require(hashlib.sha256(data).hexdigest() == BACKUP_SHA, 'Backup SHA-256 mismatch')
+            require(hashlib.sha256(data).hexdigest() in BACKUP_SHAS, 'Backup SHA-256 mismatch')
         plan = Plan(data)
         print(json.dumps({'sha256': plan.sha256, 'bytes': len(data),
                           'erase_write_sectors': [f'0x{x:05X}' for x in plan.sectors]}, indent=2))
