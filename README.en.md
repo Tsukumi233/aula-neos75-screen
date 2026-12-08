@@ -37,19 +37,21 @@ Connect your Neos75 over **USB or 2.4G receiver** (Bluetooth does not expose VIA
 
 To display live 480×360 web pages on the screen (Page 7–14), flash the screen patch once (writes only the App region `0x08000..0x7EFFF`, leaving bootloader `0x00000..0x07FFF` and config page `0x7F000..0x7FFFF` untouched; realtime pages run in RAM only).
 
-**Prerequisites (Windows)**: cloned source repository, **Python 3.10+** on `PATH`, internet access on first run (to install `firmware/.venv` and the official ~250 MB Arm GNU Toolchain), keyboard connected over **USB**, and Aula Hub closed. Run from the repo root in PowerShell:
+**Prerequisites (Windows)**: **no Git or repo clone required** (fetches and caches the flasher under `%LOCALAPPDATA%\Neos75Screen\patcher`), **Python 3.10+** (install via `winget install Python.Python.3.12` if needed), internet access on first run (to install `firmware/.venv` and the official ~250 MB Arm GNU Toolchain), keyboard connected over **USB**, and Aula Hub closed. Open PowerShell and run this single line:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1
+irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/bootstrap_patch.ps1 | iex
 ```
 
-The script automatically initializes `firmware/.venv` and the SHA-256-verified official Arm GNU Toolchain, pauses `neos75d` and confirms USB release, enters DFU on the verified `FF60:61` interface (with guided Zadig WinUSB steps if needed), atomically saves and verifies a permanent backup of `bootloader`/`app`/`config` under `~/Tools/aula_neos75_backup` (isolating into a new sibling folder if an existing backup belongs to a different device/build), **auto-detects your stock build** (factory `Sep  6 2026 23:18:16` or Aula Hub cloud `Sep  6 2026 20:47:09`), builds and checks the approved release SHA-256, flashes App-only with byte-for-byte readback (attempting automatic rollback if an error occurs after erase while DFU remains reachable; if disconnected or post-reboot HELLO fails, run `--restore` manually with your saved backup), enforces a 20 s quiet boot window, and verifies `HELLO flags=127`.
+> If you already cloned this repository, you can also run `powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1` directly from the repo root.
 
-Restore stock screen firmware anytime from your saved backup (if the flasher isolated this device's backup into a sibling folder, pass the exact `--backup "<path>"` printed by the script):
+The script automatically fetches the latest patcher from GitHub (preserving your cached `firmware/.venv` and SHA-256-verified official Arm GNU Toolchain), pauses `neos75d` and confirms USB release, enters DFU on the verified `FF60:61` interface (with guided Zadig WinUSB steps if needed), atomically saves and verifies a permanent backup of `bootloader`/`app`/`config` under `~/Tools/aula_neos75_backup` (isolating into a new sibling folder if an existing backup belongs to a different device/build), **auto-detects your stock build** (factory `Sep  6 2026 23:18:16` or Aula Hub cloud `Sep  6 2026 20:47:09`), builds and checks the approved release SHA-256, flashes App-only with byte-for-byte readback (attempting automatic rollback if an error occurs after erase while DFU remains reachable; if disconnected or post-reboot HELLO fails, run `--restore` manually with your saved backup), enforces a 20 s quiet boot window, and verifies `HELLO flags=127`.
+
+Restore stock screen firmware anytime from your saved backup (no clone needed; if the flasher isolated this device's backup into a sibling folder, pass the exact `--backup "<path>"` printed by the script):
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1 --restore
-# Or with an isolated backup folder printed by the flasher:
-powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1 --restore --backup "<backup-dir>"
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/bootstrap_patch.ps1))) --restore
+# Or offline / with an isolated backup folder:
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Neos75Screen\patcher\tools\patch_screen.ps1" --restore --backup "<backup-dir>"
 ```
 
 ### 4. Customize Screen Pages & Use AI Agents

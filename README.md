@@ -47,28 +47,30 @@
 > 若只想替代 Aula Hub 改键/调灯，可跳过此步；如需在键盘屏幕上显示 14 套实时页面或自定义 HTML 网页，需要给屏幕芯片刷入本项目的实时补丁固件（写入范围严格限定在 App 区 `0x08000..0x7EFFF`，不触碰 Bootloader `0x00000..0x07FFF` 与 Config 配置页 `0x7F000..0x7FFFF`；运行时实时协议仅在 RAM 中工作，不修改原厂 Page 1–6）。
 
 **前置条件**（Windows）：
-- 已克隆或下载本仓库源码（桌面安装包不包含固件编译脚本）；
-- 系统 `PATH` 上已安装 **Python 3.10+**（首次运行需联网自动创建 `firmware/.venv` 并下载官方 Arm GNU Toolchain，约 250 MB）；
+- **无需安装 Git、无需克隆仓库**（脚本会自动从 GitHub 拉取刷写工具并缓存到 `%LOCALAPPDATA%\Neos75Screen\patcher`）；
+- 已安装 **Python 3.10+**（若尚未安装，可先在 PowerShell 运行 `winget install Python.Python.3.12` 并重开终端；首次运行需联网自动准备环境与约 250 MB 官方 Arm GNU Toolchain）；
 - 键盘通过 **USB 数据线直连电脑**，且已完全退出 Aula Hub。
 
-在仓库根目录打开 PowerShell，**复制执行下面这一条命令即可**：
+直接打开任意 PowerShell 窗口，**复制执行下面这一行命令即可**：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1
+irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/bootstrap_patch.ps1 | iex
 ```
 
+> 若你已经克隆了本仓库源码，也可以直接在仓库根目录运行：`powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1`。
+
 脚本会保姆式自动完成全部流程，自动兼容**出厂预装版**与 **Aula Hub 云端最新版**屏幕固件：
-1. 自动加锁初始化编译环境 `firmware/.venv`，自动下载并校验官方 Arm GNU Toolchain（SHA-256 严格核对，仅首次需要）；
+1. 自动从 GitHub 拉取并缓存最新刷写脚本与固件源码（复用已缓存的 `firmware/.venv` 与官方 Arm GNU Toolchain，SHA-256 严格核对，仅首次需要下载）；
 2. 自动暂停本地 `neos75d` 并确认 USB 已释放，通过已核验的 `FF60:61` 接口引导屏幕进入 DFU 模式（首次刷机若尚未为 DFU 设备 `5542:1000` 绑定 WinUSB，脚本会给出 4 步 Zadig 引导并支持原位回车重试）；
 3. **强制先做全量只读备份**（`bootloader` / `app` / `config` 与校验清单原子保存至 `~/Tools/aula_neos75_backup`；若目录已有其他设备/构建备份，自动隔离到独立子目录，绝不覆盖已有原厂备份）；
 4. **自动识别键盘内固件版本**（出厂版 `23:18:16` 或 Aula Hub 云端版 `20:47:09`，升级旧补丁需核对 Bootloader 与已登记补丁摘要；未知版本安全拒绝写入），本地编译并核对已验收 Release 摘要；
 5. 经二次确认后仅擦写 App 区并全量逐字节回读校验（若已开始擦除且写入/回读异常、设备仍在 DFU 可达，会核验设备身份后尝试自动回刷原厂备份；若中途断连或重启后验收失败，请保持连接运行下方 `--restore` 命令手动恢复），最后强制静默等待 20 秒并验收实时协议（`flags=127`）。
 
-随时使用本机备份无损恢复原厂屏幕固件（若刷写时脚本将本次备份隔离到了同级目录，请务必按脚本打印的路径附加 `--backup` 参数）：
+随时使用本机备份无损恢复原厂屏幕固件（无需克隆仓库；若刷写时脚本将本次备份隔离到了同级目录，请按脚本打印的路径附加 `--backup` 参数）：
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1 --restore
-# 若备份保存在隔离目录，例如：
-powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1 --restore --backup "~/Tools/aula_neos75_backup_<目标>_<指纹>_<时间>"
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/bootstrap_patch.ps1))) --restore
+# 若备份保存在隔离目录，或已断网需直接调用本地缓存：
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Neos75Screen\patcher\tools\patch_screen.ps1" --restore --backup "~/Tools/aula_neos75_backup_<目标>_<指纹>_<时间>"
 ```
 
 ### 第 4 步：玩转自定义屏幕页面与 AI Agent

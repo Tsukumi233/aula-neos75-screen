@@ -13,8 +13,17 @@
 #>
 $ErrorActionPreference = "Stop"
 
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {
+    # Best effort for Windows PowerShell 5.1 TLS 1.2
+}
+
+$prevTemp = $env:TEMP
+$prevTmp  = $env:TMP
 $Root = Split-Path -Parent $PSScriptRoot
-Set-Location $Root
+Push-Location $Root
+try {
 
 $FwVenv = Join-Path $Root "firmware\.venv"
 $FwPy   = Join-Path $FwVenv "Scripts\python.exe"
@@ -51,6 +60,29 @@ function Test-ToolchainReady {
     return (Test-Path $GccExe) -and (Test-Path $NmExe) -and (Test-Path $ObjExe)
 }
 
+function Find-RealPython {
+    # Test python / python3 / py -3 and reject broken Windows Store stub aliases or Python < 3.10.
+    $candidates = @(
+        @{ Exe = "python";  Prefix = @() },
+        @{ Exe = "python3"; Prefix = @() },
+        @{ Exe = "py";      Prefix = @("-3") }
+    )
+    foreach ($c in $candidates) {
+        $cmd = Get-Command $c.Exe -ErrorAction SilentlyContinue
+        if (-not $cmd) { continue }
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $probeArgs = @($c.Prefix) + @("-c", "import sys, venv; sys.exit(0 if sys.version_info >= (3, 10) else 1)")
+        & $cmd.Source @probeArgs 2>$null | Out-Null
+        $rc = $LASTEXITCODE
+        $ErrorActionPreference = $prevPref
+        if ($rc -eq 0) {
+            return @{ Source = $cmd.Source; Prefix = $c.Prefix }
+        }
+    }
+    return $null
+}
+
 New-Item -ItemType Directory -Force $FwTmp | Out-Null
 $env:TEMP = (Resolve-Path $FwTmp).Path
 $env:TMP  = $env:TEMP
@@ -69,12 +101,12 @@ try {
     }
 
     if (-not (Test-Path $FwPy)) {
-        $sysPy = Get-Command python -ErrorAction SilentlyContinue
+        $sysPy = Find-RealPython
         if (-not $sysPy) {
-            throw "未找到 Python 3.10+，请先安装 Python（https://www.python.org/downloads/）并勾选 Add to PATH。"
+            throw "未找到可用的 Python 3.10+（已自动跳过失效的 Microsoft Store 占位符）。可先在终端运行 'winget install Python.Python.3.12' 或前往 https://www.python.org/downloads/ 安装并勾选 Add to PATH，然后重新打开终端重试。"
         }
         Write-Host "== [准备 1/2] 创建固件编译与刷写环境 firmware/.venv …" -ForegroundColor Cyan
-        Invoke-Checked $sysPy.Source @("-m", "venv", $FwVenv)
+        Invoke-Checked $sysPy.Source (@($sysPy.Prefix) + @("-m", "venv", $FwVenv))
         if ($IsRestore) {
             Invoke-Checked $FwPy @("-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple", "--no-cache-dir", "-q",
                 "-r", (Join-Path $Root "tools\requirements-flash.txt"),
@@ -171,4 +203,10 @@ try {
 }
 
 & $FwPy -B (Join-Path $Root "tools\patch_screen.py") @args
-exit $LASTEXITCODE
+$exitCode = $LASTEXITCODE
+} finally {
+    Pop-Location
+    $env:TEMP = $prevTemp
+    $env:TMP  = $prevTmp
+}
+exit $exitCode
