@@ -66,13 +66,7 @@ if (-not $SkipApp) {
             throw "Electron 程序没有下载成功（$electron 不存在）：检查网络后重跑本脚本"
         }
         Ok '依赖已安装（含 Electron）'
-        $fonts = Join-Path $root 'app\node_modules\misans\lib\Normal'
-        $dest = Join-Path $root 'design\vendor\misans\Normal'
-        if ((Test-Path $fonts) -and -not (Test-Path (Join-Path $dest 'MiSans-Light.min.css'))) {
-            New-Item -ItemType Directory -Force $dest | Out-Null
-            Copy-Item (Join-Path $fonts '*') $dest -Recurse -Force
-            Ok 'MiSans 字体已复制到 design\vendor（页面离线也能正确显示）'
-        } elseif (Test-Path $dest) { Ok 'MiSans 本地字体已存在' }
+        Run $py @((Join-Path $root 'tools\sync_fonts.py'))
     } catch { Warn $_; $failed += '桌面应用' }
 }
 

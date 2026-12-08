@@ -4,19 +4,21 @@
      design/widgets/third_party) moved into the official glass capsule. The digits glow cool silver-blue, the
      moonlight of "Selene", instead of the tube's orange; the baked blurred "NEO" stays as a faint reflection. -->
 <html><head><meta charset="utf-8"><link rel="stylesheet" href="neos.css">
+<link rel="stylesheet" href="../vendor/fonts/vt323/400.css">
+<link rel="stylesheet" href="../vendor/fonts/dotgothic16/400.css">
 <style>
 @font-face { font-family: Digitalism; src: url(../widgets/third_party/nixie-tube-clock/digitalism.woff) format("woff"); }
 /* dim the capsule's baked letters so the digits read first; same stadium shape as the glass */
 .veil { position: absolute; left: 180px; top: 92px; width: 266px; height: 176px; border-radius: 88px;
   background: radial-gradient(ellipse at 50% 50%, rgba(0,0,0,.72), rgba(0,0,0,.45) 70%, rgba(0,0,0,.2)); }
-.digits { position: absolute; left: 180px; width: 266px; top: 128px; text-align: center; font-family: Digitalism;
+.digits { position: absolute; left: 180px; width: 266px; top: 128px; text-align: center; font-family: Digitalism, VT323, "DotGothic16", MiSans, monospace;
   font-size: 84px; line-height: 1; letter-spacing: 2px; color: #eef3ff; white-space: nowrap;
   text-shadow: 0 0 4px rgba(255,255,255,.9), 0 0 14px rgba(170,195,255,.65), 0 0 34px rgba(120,150,255,.35); }
-.ghost { position: absolute; left: 180px; width: 266px; top: 128px; text-align: center; font-family: Digitalism;
+.ghost { position: absolute; left: 180px; width: 266px; top: 128px; text-align: center; font-family: Digitalism, VT323, "DotGothic16", MiSans, monospace;
   font-size: 84px; line-height: 1; letter-spacing: 2px; color: rgba(200,215,255,.06); white-space: nowrap; }
-.sec { position: absolute; left: 180px; width: 266px; top: 224px; text-align: center; font-family: Digitalism;
+.sec { position: absolute; left: 180px; width: 266px; top: 224px; text-align: center; font-family: Digitalism, VT323, "DotGothic16", MiSans, monospace;
   font-size: 22px; letter-spacing: 6px; color: #c9d6ff; text-shadow: 0 0 10px rgba(150,180,255,.6); }
-.side { position: absolute; left: 20px; width: 140px; }
+.side { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; position: absolute; left: 20px; width: 140px; }
 </style></head><body>
 <img class="bg" src="../official/jpg/page2_bg.jpg">
 <div class="veil"></div>
@@ -31,11 +33,11 @@
 <script>
 window.render = () => {
   const [h, m, s] = DATA.hms;
-  hm.textContent = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-  sec.textContent = String(s).padStart(2, "0");
-  wd.textContent = DATA.weekday;
-  dt.textContent = `${DATA.day} ${DATA.month.slice(0, 3)} ${DATA.year}`;
-  wk.textContent = DATA.next;
+  widgetDOM.text(hm, `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`);
+  widgetDOM.text(sec, String(s).padStart(2, "0"));
+  widgetDOM.text(wd, DATA.weekday);
+  widgetDOM.text(dt, `${DATA.day} ${DATA.month.slice(0, 3)} ${DATA.year}`);
+  widgetDOM.text(wk, DATA.next);
 };
 render();
 </script>

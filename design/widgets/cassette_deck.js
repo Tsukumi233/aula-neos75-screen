@@ -12,7 +12,8 @@ const tapeDeck = (() => {
     last = now;
     const playing = data.has_media && data.playing;
     let target;
-    if (data.dur) target = Math.min(1, Math.max(0, data.pos / data.dur));
+    if (!data.has_media) { target = 0; shown = 0; virt = 0; }
+    else if (data.dur) target = Math.min(1, Math.max(0, data.pos / data.dur));
     else {
       if (playing && !rewinding) virt += dt / LOOP_MS;
       if (virt >= 1) virt = 0;  // side over: back to the start, rewound below

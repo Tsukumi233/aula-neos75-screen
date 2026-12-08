@@ -21,6 +21,38 @@ const DATA = {
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+// Setting textContent replaces the text node even if the string is identical.
+const widgetMarkup = new WeakMap();
+const widgetStyles = new WeakMap();
+const widgetDOM = {
+  text(el, value) {
+    const text = String(value ?? "");
+    if (el.textContent !== text) el.textContent = text;
+  },
+  style(el, property, value) {
+    const text = String(value);
+    // CSSOM rounds fractional angles and percentages when they are read back.
+    let styles = widgetStyles.get(el);
+    if (!styles) {
+      styles = new Map();
+      widgetStyles.set(el, styles);
+    }
+    if (styles.get(property) !== text) {
+      el.style.setProperty(property, text);
+      styles.set(property, text);
+    }
+  },
+  attr(el, name, value) {
+    if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  },
+  markup(el, html) {
+    // HTML serialization can normalize SVG tags and inline styles.
+    if (widgetMarkup.get(el) !== html) {
+      el.innerHTML = html;
+      widgetMarkup.set(el, html);
+    }
+  },
+};
 function deriveTime() {
   if (DATA.now) {  // live: local wall clock from the runner's timestamp
     const d = new Date(DATA.now);
@@ -35,4 +67,9 @@ function deriveTime() {
   DATA.hms = DATA.time.split(":").map(Number);
 }
 deriveTime();
-window.neos75Update = d => { Object.assign(DATA, d); deriveTime(); if (window.render) window.render(); };
+window.neos75Update = d => {
+  Object.assign(DATA, d);
+  if (!DATA.has_media) Object.assign(DATA, {playing: false, artist: "", title: "", album: "", app: "", pos: 0, dur: 0});
+  deriveTime();
+  if (window.render) window.render();
+};

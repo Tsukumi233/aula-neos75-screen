@@ -128,24 +128,25 @@ class SafeApi:
 
     def __init__(self, api) -> None:  # noqa: ANN001
         self._api = api
-        self._methods: dict[str, object] = {}
         self.allow: frozenset[int] | set[int] = frozenset()
         self.macro_size = 0          # set once read: macro buffer writes must stay inside it
         self.tap_dances = 0          # set once read: tap dance entries that exist
 
+    def close(self) -> None:
+        # PyO3's KeyboardApi must be released on its opening thread.
+        self._api = None
+
     def __getattr__(self, name: str):  # noqa: ANN204
-        cached = self._methods.get(name)
-        if cached is not None:
-            return cached
         if name not in ALLOWED:
             raise ForbiddenCommand(f"{name} is not allowed")
-        fn = getattr(self._api, name)
 
         def call(*args):  # noqa: ANN002, ANN202
+            if self._api is None:
+                raise ViaError("keyboard is closed")
             self._check(name, args)
             for attempt in range(RETRIES + 1):
                 try:
-                    return fn(*args)
+                    return getattr(self._api, name)(*args)
                 except ViaError:
                     raise
                 except Exception as exc:  # qmk_via_api raises its own exception types
@@ -156,7 +157,6 @@ class SafeApi:
                         continue
                     raise ViaError(f"{name}: {exc}") from exc
             raise AssertionError("unreachable")
-        self._methods[name] = call
         return call
 
     def _check(self, name: str, args: tuple) -> None:
@@ -267,7 +267,8 @@ class Keyboard:
         raise AssertionError("unreachable")
 
     def close(self) -> None:
-        self.api = None  # type: ignore[assignment]   # the library closes the device when the object goes
+        with self._lock:
+            self.api.close()
 
     def _menu_get(self, *data: int) -> bytes:
         return bytes(self.api.hid_command(_command("CustomMenuGetValue"), list(data)))

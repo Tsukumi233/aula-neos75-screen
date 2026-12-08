@@ -58,10 +58,10 @@ for (let n = 1; n <= 12; n++) {
 }
 window.render = () => {
   const [hh, mm, ss] = DATA.hms;
-  h.setAttribute("transform", `rotate(${(hh % 12) * 30 + mm / 2})`);
-  m.setAttribute("transform", `rotate(${mm * 6 + ss / 10})`);
-  s.setAttribute("transform", `rotate(${ss * 6})`);
-  day.textContent = DATA.day;
+  widgetDOM.attr(h, "transform", `rotate(${(hh % 12) * 30 + mm / 2})`);
+  widgetDOM.attr(m, "transform", `rotate(${mm * 6 + ss / 10})`);
+  widgetDOM.attr(s, "transform", `rotate(${ss * 6})`);
+  widgetDOM.text(day, DATA.day);
 };
 render();
 </script>

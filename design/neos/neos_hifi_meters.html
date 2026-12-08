@@ -8,7 +8,7 @@
 .vu { position: absolute; top: 102px; width: 212px; height: 140px; }
 .fader { position: absolute; top: 252px; width: 96px; }
 .fader .lbl { display: block; margin-bottom: 4px; }
-.fader > b { display: block; font-size: 17px; font-weight: 300; margin-bottom: 9px; }
+.fader > b { display: block; white-space: nowrap; font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 300; margin-bottom: 9px; }
 .fader .track { position: relative; width: 96px; }
 </style></head><body>
 <img class="bg" src="../official/jpg/page6_bg.jpg">
@@ -62,15 +62,15 @@ for (const [i, label] of [[0, "CPU"], [1, "GPU"]]) {
   needles.push([needle, val]);
 }
 const fader = (k, pct, text) => {
-  document.getElementById(k + "v").textContent = text;
+  widgetDOM.text(document.getElementById(k + "v"), text);
   const v = Math.max(0, Math.min(100, pct));
-  document.getElementById(k + "b").style.width = v + "%";
-  document.getElementById(k + "d").style.left = v + "%";
+  widgetDOM.style(document.getElementById(k + "b"), "width", v + "%");
+  widgetDOM.style(document.getElementById(k + "d"), "left", v + "%");
 };
 window.render = () => {
   [DATA.cpu, DATA.gpu].forEach((v, i) => {
-    needles[i][0].setAttribute("transform", `rotate(${ang(v)} ${CX} ${CY})`);
-    needles[i][1].textContent = `${Math.round(v)}%`;
+    widgetDOM.attr(needles[i][0], "transform", `rotate(${ang(v)} ${CX} ${CY})`);
+    widgetDOM.text(needles[i][1], `${Math.round(v)}%`);
   });
   fader("mem", DATA.mem, `${DATA.mem} %`);
   fader("tmp", DATA.temp == null ? 0 : DATA.temp, DATA.temp == null ? "—" : `${DATA.temp} °C`);

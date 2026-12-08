@@ -4,12 +4,16 @@
      (../widgets/third_party/cassette.css, compiled from ../widgets/src/cassette.scss). Changed: the shell fills
      480x360 (taller sticker and head opening, moulded-plastic shading, no drop shadow or side tabs), the hub
      colour (teal, as in the original pen, instead of the amber of our retro theme), the sticker text (title and
-     artist handwritten, Chinese in Long Cang, Japanese in Yomogi; the original logo kept), transport and time
+     artist handwritten, local CJK handwriting; the original logo kept), transport and time
      pad-printed on the shell, the tape packs following playback progress (rewinding between songs, looping when
      there is no duration) and the hubs turning while music plays. -->
 <html><head><meta charset="utf-8">
 <link rel="stylesheet" href="neos.css">
-<link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;900&family=Shadows+Into+Light&family=Long+Cang&family=Yomogi&display=block" rel="stylesheet">
+<link rel="stylesheet" href="../vendor/fonts/lato/400.css">
+<link rel="stylesheet" href="../vendor/fonts/lato/900.css">
+<link rel="stylesheet" href="../vendor/fonts/shadows-into-light/400.css">
+<link rel="stylesheet" href="../vendor/fonts/long-cang/400.css">
+<link rel="stylesheet" href="../vendor/fonts/yomogi/400.css">
 <link rel="stylesheet" href="../widgets/third_party/cassette.css">
 <style>
 /* the cassette is the screen: 20em x 15em at 24px (the pen's 20x12em shell, made taller) */
@@ -23,13 +27,13 @@ body { background: #000; }
 .cassetteOuter:before, .cassetteOuter:after { display: none; }
 .stickerOuter { height: 9.5em; }
 .sticker .a-side { top: .9em; }
-/* handwritten title and artist; Chinese in Long Cang, Japanese (any kana) all in Yomogi */
-.sticker .cursive { font-family: "Shadows Into Light", "Long Cang", MiSans, sans-serif !important;
-  font-size: 1.15em; padding: .45em 1em 0 2.9em; }
-.sticker .cursive.artist { font-size: .98em; padding: 0 1em 0 4.4em; color: #5a62b8; }
-.sticker .cursive.ja { font-family: "Shadows Into Light", Yomogi, MiSans, sans-serif !important; }
+/* Fixed label slots leave clearance for the hub surround and bottom markings. */
+.sticker .cursive { left: 76px; right: 18px; top: 3px; height: 39px;
+  font: 27px/39px "Shadows Into Light", "Long Cang", MiSans, sans-serif; }
+.sticker .cursive.artist { left: 92px; top: 42px; height: 33px; font-size: 23px; line-height: 33px; color: #5a62b8; }
+.sticker .cursive:lang(ja) { font-family: "Shadows Into Light", Yomogi, MiSans, sans-serif; }
 .sticker .stripe { top: 3.6em; }
-.middle { margin-top: .55em; }
+.middle { top: 3.8em; }
 .sticker .c90, .sticker .logo { bottom: .15em; }
 /* the hub colour: teal as in the original pen */
 .circle { background: #39b7c2;
@@ -70,17 +74,16 @@ window.render = () => {
   // the tape runs with the song (full at the start, empty at the end), rewinds visibly when it has to go back,
   // and loops a virtual side when the player gives no duration (see cassette_deck.js)
   const deck = tapeDeck(DATA);
-  tape.style.setProperty("--p", deck.p);
-  tape.style.setProperty("--spin", `${deck.spin}deg`);
-  title.textContent = DATA.has_media ? DATA.title : "No tape";
-  artist.textContent = DATA.has_media ? DATA.artist || "" : "";
-  for (const e of [title, artist]) {
-    const ja = /[\u3040-\u30ff]/.test(e.textContent);
-    e.classList.toggle("ja", ja); e.lang = ja ? "ja" : "zh-CN";
-  }
-  mode.textContent = !DATA.has_media ? "■ STOP" : deck.rewinding ? "◀◀ REW" : DATA.playing ? "▶ PLAY" : "❚❚ PAUSE";
-  pos.textContent = DATA.has_media ? mmss(DATA.pos) : "0:00";
-  rem.textContent = DATA.has_media && DATA.dur ? `-${mmss(Math.max(0, DATA.dur - DATA.pos))}` : "--:--";
+  widgetDOM.style(tape, "--p", deck.p);
+  widgetDOM.style(tape, "--spin", `${deck.spin}deg`);
+  widgetDOM.text(title, DATA.has_media ? DATA.title : "No tape");
+  widgetDOM.text(artist, DATA.has_media ? DATA.artist || "" : "");
+  // Kana in either field identifies a Japanese track, including a kanji-only artist or title.
+  const lang = /[\u3040-\u30ff]/.test(title.textContent + artist.textContent) ? "ja" : "zh-CN";
+  for (const e of [title, artist]) widgetDOM.attr(e, "lang", lang);
+  widgetDOM.text(mode, !DATA.has_media ? "■ STOP" : deck.rewinding ? "◀◀ REW" : DATA.playing ? "▶ PLAY" : "❚❚ PAUSE");
+  widgetDOM.text(pos, DATA.has_media ? mmss(DATA.pos) : "0:00");
+  widgetDOM.text(rem, DATA.has_media && DATA.dur ? `-${mmss(Math.max(0, DATA.dur - DATA.pos))}` : "--:--");
 };
 render();
 </script>

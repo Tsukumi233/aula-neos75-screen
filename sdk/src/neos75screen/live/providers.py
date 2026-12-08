@@ -183,10 +183,12 @@ class MediaProvider:
 
     PLAYING = 4
 
+    EMPTY = {"title": "", "artist": "", "album": "", "playing": False, "pos": 0.0, "dur": 0.0,
+             "app": "", "has_media": False}
+
     def __init__(self, interval: float = 1.0) -> None:
         self._interval = interval
-        self._data: dict = {"title": "", "artist": "", "album": "", "playing": False, "pos": 0.0, "dur": 0.0,
-                            "app": "", "has_media": False}
+        self._data = self.EMPTY.copy()
         self._key = None
         self._local_pos = 0.0
         self._last = time.monotonic()
@@ -221,7 +223,10 @@ class MediaProvider:
         session = manager.get_current_session()
         now = time.monotonic()
         if session is None:
-            self._data.update(has_media=False, playing=False)
+            self._data = self.EMPTY.copy()
+            self._key = None
+            self._local_pos = 0.0
+            self._last = now
             return
         props = await session.try_get_media_properties_async()
         timeline = session.get_timeline_properties()

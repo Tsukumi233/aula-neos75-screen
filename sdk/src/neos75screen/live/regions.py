@@ -6,11 +6,13 @@ regions together are a large share of the screen a full frame is cheaper, and th
 """
 from __future__ import annotations
 
+import heapq
+
 from PIL import Image, ImageChops
 
 TILE = 16
 FULL_SHARE = 0.45          # changed area above this share of the screen: send a full frame
-MAX_REGIONS = 4            # more clusters than this: send a full frame
+MAX_REGIONS = 4            # maximum rectangles sent per update
 MAX_PIXELS = 40960         # firmware limit per region (81920 bytes beside the canvas; the page cache follows)
 _ZERO_TILE_ROW = bytes(TILE * 3)
 
@@ -71,31 +73,46 @@ def _rect(group: set[tuple[int, int]], size: tuple[int, int]) -> Rect:
     x0 = min(c for c, _ in group) * TILE
     y0 = min(r for _, r in group) * TILE
     x1 = min(w, (max(c for c, _ in group) + 1) * TILE)
-    y1 = (max(r for _, r in group) + 1) * TILE
-    if y1 > h:                       # 360 is not a multiple of 16: keep whole tiles, move the box up
-        y0, y1 = y0 - (y1 - h), h
-    return x0, y0, x1 - x0, y1 - y0
+    y1 = min(h, (max(r for _, r in group) + 1) * TILE)
+    return _bounds(x0, y0, x1, y1, h)
 
 
-def _merge(rects: list[Rect]) -> list[Rect]:
-    """Merge overlapping boxes (clusters can overlap after rounding) until none overlap."""
-    rects = list(rects)
-    merged = True
-    while merged:
-        merged = False
-        for i in range(len(rects)):
-            for j in range(i + 1, len(rects)):
-                a, b = rects[i], rects[j]
-                if a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]:
-                    x0, y0 = min(a[0], b[0]), min(a[1], b[1])
-                    x1, y1 = max(a[0] + a[2], b[0] + b[2]), max(a[1] + a[3], b[1] + b[3])
-                    rects[i] = (x0, y0, x1 - x0, y1 - y0)
-                    del rects[j]
-                    merged = True
-                    break
-            if merged:
-                break
-    return rects
+def _bounds(x0: int, y0: int, x1: int, y1: int, height: int) -> Rect:
+    # Round the height, including when joining a regular tile with a bottom-edge tile.
+    h = ((y1 - y0 + TILE - 1) // TILE) * TILE
+    return x0, min(y0, height - h), x1 - x0, h
+
+
+def _coalesce(rects: list[Rect], height: int) -> list[Rect]:
+    """Prefer the pair costing the fewest extra pixels. Keep IDs stable to discard stale heap entries."""
+    boxes = dict(enumerate(sorted(rects)))
+    candidates = []
+
+    def offer(i: int, j: int) -> None:
+        x, y, w, h = boxes[i]
+        u, v, a, b = boxes[j]
+        joined = _bounds(min(x, u), min(y, v), max(x + w, u + a), max(y + h, v + b), height)
+        area = joined[2] * joined[3]
+        if area <= MAX_PIXELS and joined[1] >= 0:
+            heapq.heappush(candidates, (area - w * h - a * b, i, j, joined))
+
+    for j in boxes:
+        for i in range(j):
+            offer(i, j)
+    next_id = len(boxes)
+    while candidates:
+        cost, i, j, joined = heapq.heappop(candidates)
+        if i not in boxes or j not in boxes:
+            continue
+        if len(boxes) <= MAX_REGIONS and cost >= 0:
+            break
+        del boxes[i], boxes[j]
+        boxes[next_id] = joined
+        for k in boxes:
+            if k != next_id:
+                offer(k, next_id)
+        next_id += 1
+    return list(boxes.values())
 
 
 def dirty_regions(previous: Image.Image | None, current: Image.Image) -> list[Rect] | None:
@@ -105,9 +122,12 @@ def dirty_regions(previous: Image.Image | None, current: Image.Image) -> list[Re
     tiles = changed_tiles(previous, current)
     if not tiles:
         return []
-    rects = _merge([_rect(g, current.size) for g in _clusters(tiles)])
+    rects = [_rect(group, current.size) for group in _clusters(tiles)]
+    if any(y < 0 or w % TILE or w * h > MAX_PIXELS for _, y, w, h in rects):
+        return None
+    if len(rects) > 1:
+        rects = _coalesce(rects, current.height)
     area = sum(w * h for _, _, w, h in rects)
-    if len(rects) > MAX_REGIONS or area > FULL_SHARE * current.size[0] * current.size[1] \
-            or any(w * h > MAX_PIXELS for _, _, w, h in rects):
+    if len(rects) > MAX_REGIONS or area > FULL_SHARE * current.size[0] * current.size[1]:
         return None
     return sorted(rects, key=lambda r: (r[1], r[0]))

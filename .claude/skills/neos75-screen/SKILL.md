@@ -67,13 +67,14 @@ neos75ctl new my_viz  --title "频谱"   --description "实时频谱" --layout b
 
 Full data fields, exact pixel coordinates, all 3 skeletons, CSS classes, option schemas, and troubleshooting are in [reference.md](reference.md). Key rules:
 
-1. **Exact viewport**: 480x360, `overflow: hidden`, black `#000` background. Nothing may scroll or clip unexpectedly.
-2. **Live data contract**: include `../widgets/data.js`, define `window.render = () => { ... }` reading `DATA.*`, and call `render()` once. Every frame the runner calls `window.neos75Update(data)` which updates `DATA`, derives local clock fields, and invokes `window.render()`.
-3. **Status bar & page pill**: include `../neos/status.js` **after** your inline `<script>`. Use `<body data-status="off">` when the background has no stock status bar, and `data-pill="off"` (or `data-pill="x,y"`) to hide/move the `Page N` pill.
-4. **Performance & bandwidth**: `<body data-fps="N">` (max `30`). The firmware transmits only changed 16x16 tiles (region frames), so localized animations (VU meters, reels, hands) run smoothly at 10–20 fps, while full-screen motion should stay low (1–5 fps). `<body data-quality="30..95">` tunes JPEG quality (default 88). Unchanged pages automatically throttle to <=4 fps until their pixels change.
-5. **App-configurable options**: declare `<meta name="neos75:title">`, `<meta name="neos75:description">`, and `<meta name="neos75:options" content='[...]'>` (`text`, `number`, `file`, `select`, `bool`), then read them via `new URLSearchParams(location.search)`. The desktop app builds the option drawer UI automatically from this tag.
-6. **Visual style**: default to the official Néos aesthetic unless the user asks for another style — build on `../official/jpg/` artwork and `../neos/neos.css` (`MiSans`, weights 200–400, classes `pill`, `track`, `big`, `lbl`, `dim`, `strip`, `chrome-text`), thin white typography, `#131419` hairline pills (`#3a3a3d`), and polished-metal hairlines. Read `neos_dir/*.html` for real examples before inventing styles; avoid generic neon/AI-slop gradients.
-7. **Live Hot-Reload**: editing any `.html` file that is already in the active knob cycle **automatically reloads on the live screen within ~1 s** — no `restart` needed!
+1. **Exact viewport & stable layout**: 480x360, `overflow: hidden`, black `#000` background. Any visual approach works (DOM, SVG, Canvas 2D, Grid/Flex, skeuomorphic or minimal) — just keep structural elements anchored so variable-length text, empty fields (`""`), CJK/Latin line-height differences, or changing digit widths (`0%` -> `100%`; `tabular-nums` helps) don't unintentionally shift surrounding chrome.
+2. **Live data contract & clean states**: include `../widgets/data.js`, define `window.render = () => { ... }` reading `DATA.*`, and call `render()` once. Design intentional idle/missing states (`!DATA.has_media`, empty `artist`, `dur === 0`, `temp == null`, `kb_battery == null`), and skip redundant DOM writes when values haven't changed (`widgetDOM.*` helpers in `data.js`) so static scenes settle cleanly.
+3. **Offline-friendly fonts & assets**: prefer bundled local fonts (`MiSans` via `../neos/neos.css`, local `.woff2` under `../vendor/` or beside the page) and local assets so typography renders reliably offline, unless the user's page specifically pulls live web content.
+4. **Status bar & page pill**: include `../neos/status.js` **after** your inline `<script>`. Use `<body data-status="off">` when the background has no stock status bar, and `data-pill="off"` (or `data-pill="x,y"`) to hide/move the `Page N` pill.
+5. **Performance & bandwidth**: `<body data-fps="N">` (max `30`). The firmware transmits only changed 16x16 tiles (region frames), so localized animations (VU meters, reels, hands) run smoothly at 10–20 fps, while full-screen motion should stay low (1–5 fps). `<body data-quality="30..95">` tunes JPEG quality (default 88). Unchanged pages automatically throttle to <=4 fps until their pixels change.
+6. **App-configurable options**: declare `<meta name="neos75:title">`, `<meta name="neos75:description">`, and `<meta name="neos75:options" content='[...]'>` (`text`, `number`, `file`, `select`, `bool`), then read them via `new URLSearchParams(location.search)`. The desktop app builds the option drawer UI automatically from this tag.
+7. **Visual style**: default to the official Néos aesthetic unless the user asks for another style — build on `../official/jpg/` artwork and `../neos/neos.css` (`MiSans`, weights 200–400, classes `pill`, `track`, `big`, `lbl`, `dim`, `strip`, `chrome-text`), thin white typography, `#131419` hairline pills (`#3a3a3d`), and polished-metal hairlines. Read `neos_dir/*.html` for real examples before inventing styles; avoid generic neon/AI-slop gradients.
+8. **Live Hot-Reload**: editing any `.html` file that is already in the active knob cycle **automatically reloads on the live screen within ~1 s** — no `restart` needed!
 
 ### 2.4 Check, edge-test & iterate offline (Works in Release too!)
 
@@ -81,10 +82,11 @@ Full data fields, exact pixel coordinates, all 3 skeletons, CSS classes, option 
 
 ```bash
 neos75ctl check my_page -o my_page.png --json
-neos75ctl check "my_page?label=GPU" -o my_page_opt.png --data '{"cpu":99,"title":"超长中文歌名测试测试测试"}' --json
+neos75ctl check my_page -o my_page_idle.png --data '{"has_media":false,"playing":false,"title":"","artist":"","temp":null}' --json
+neos75ctl check "my_page?label=GPU" -o my_page_edge.png --data '{"cpu":100,"net":128.6,"title":"超长中文歌名测试测试测试"}' --json
 ```
 
-Check validates: uncaught JS exceptions, failed resource/network loads, broken `<img>` tags, invalid `neos75:options` JSON, missing `neos75Update`, content overflow beyond 480x360, font loading, and `update_ms`. **Always Read the generated PNG** and iterate until `ok` is `true`, there are no clipping/layout defects, and the typography looks clean.
+Check validates: uncaught JS exceptions, failed resource/network loads, broken `<img>` tags, invalid `neos75:options` JSON, missing `neos75Update`, content overflow beyond 480x360, font loading, and `update_ms`. **Read the generated PNGs** across both populated and idle/extreme `--data` inputs to make sure the layout stays balanced and clean.
 
 ### 2.5 Deploy, preview on screen & delete
 

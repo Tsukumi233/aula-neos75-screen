@@ -187,21 +187,12 @@ class Previewer:
     def _shot(browser: cdp.Browser, widget: library.Widget, label: str | None, data: dict | None) -> bytes:
         page = browser.new_page()
         try:
-            try:
-                page.goto(widget.url, timeout=20 if widget.stem == "hifi_player" else 5)
-            except cdp.CDPError:
-                if widget.stem == "hifi_player":
-                    raise
-                with contextlib.suppress(cdp.CDPError):
-                    page.send("Page.stopLoading", timeout=2)
-            try:
-                page.wait_for_function("document.fonts && document.fonts.status === 'loaded'", timeout=3)
-            except Exception:  # noqa: BLE001 - a slow font is not worth failing the preview
-                pass
+            webamp = widget.stem == "hifi_player"
+            page.goto(widget.url, timeout=20 if webamp else 5, allow_pending=not webamp)
             update = {"now": time.time() * 1000, **(data or {})}
             if label:
                 update["page_label"] = label
-            page.evaluate("d => window.neos75Update && window.neos75Update(d)", update)
+            cdp.update_widget(page, update)
             with contextlib.suppress(Exception):
                 page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
             time.sleep(SETTLE_S.get(widget.stem, 0.12))

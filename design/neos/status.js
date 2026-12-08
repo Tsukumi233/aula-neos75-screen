@@ -21,27 +21,16 @@
   const pill = pillAt === "off" ? null : mk("page-pill", px, py);
   const draw = () => {
     if (pill) {
-      pill.textContent = DATA.page_label || "";
-      pill.style.display = DATA.page_label ? "" : "none";
+      widgetDOM.text(pill, DATA.page_label || "");
+      widgetDOM.style(pill, "display", DATA.page_label ? "" : "none");
     }
     if (!bar) return;
     const known = DATA.kb_battery != null;
-    pct.textContent = known ? `${DATA.kb_battery}%` : "";
+    widgetDOM.text(pct, known ? `${DATA.kb_battery}%` : "");
     charge.classList.toggle("on", known && !!DATA.kb_charging);
     for (const [dot, active] of links) dot.classList.toggle("on", known && active(DATA.kb_link));
   };
   const page = window.render;
   window.render = () => { if (page) page(); draw(); };
   draw();
-  if (document.fonts && document.fonts.ready) {
-    document.fonts.ready.then(() => {
-      if ([...document.fonts].some(f => f.family.replace(/["']/g, "") === "MiSans")) return;
-      for (const w of ["ExtraLight", "Light", "Regular", "Medium"]) {
-        const l = document.createElement("link");
-        l.rel = "stylesheet";
-        l.href = `https://cdn.jsdelivr.net/npm/misans@5.0.0/lib/Normal/MiSans-${w}.min.css`;
-        document.head.appendChild(l);
-      }
-    });
-  }
 })();

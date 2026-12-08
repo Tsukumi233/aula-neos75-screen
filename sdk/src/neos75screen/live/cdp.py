@@ -66,6 +66,20 @@ class CDPError(RuntimeError):
     """A DevTools command failed, the page crashed, or the browser is gone."""
 
 
+def update_widget(page: Page, data: dict) -> None:
+    """Lay out the new text before checking fonts: a title can introduce a new Unicode subset."""
+    page.evaluate("""async d => {
+        if (window.neos75Update) await window.neos75Update(d);
+        void document.body.offsetWidth;
+        if (document.fonts.status === 'loading') {
+            let timer;
+            try {
+                await Promise.race([document.fonts.ready, new Promise(r => { timer = setTimeout(r, 3000); })]);
+            } finally { clearTimeout(timer); }
+        }
+    }""", data)
+
+
 def find_browser() -> Path:
     """The system Chrome, else Edge (always on Windows 10/11), else a Chromium Playwright downloaded."""
     if sys.platform == "darwin":
@@ -347,13 +361,17 @@ class Page:
             raise self._crash
         return self.browser.send(method, params, self.session, timeout)
 
-    def goto(self, url: str, timeout: float = 20) -> None:
+    def goto(self, url: str, timeout: float = 20, *, allow_pending: bool = False) -> None:
         """Load `url` and wait for its load event."""
         self._loaded.clear()
         result = self.send("Page.navigate", {"url": url}, timeout)
         if result.get("errorText"):
             raise CDPError(f"{url}: {result['errorText']}")
         if not self._loaded.wait(timeout):
+            # A custom page may have parsed while a remote image is still downloading.
+            # Let the resource finish in this tab; navigation errors still reach the caller.
+            if allow_pending and self.evaluate("() => document.readyState !== 'loading' && !!document.body"):
+                return
             raise CDPError(f"{url}: not loaded in {timeout} s")
         if self._crash is not None:
             raise self._crash

@@ -160,9 +160,12 @@
 }
 .sticker .cursive {
   font-family: "Shadows Into Light", cursive;
-  display: block;
-  padding: 0.5em 0.5em 0.5em 3.2em;
-  transform: rotate(-3deg);
+  position: absolute;
+  left: 3.2em;
+  right: 0.7em;
+  top: 0.2em;
+  height: 1.75em;
+  line-height: 1.75em;
   color: #424ba8;
   white-space: nowrap;
   overflow: hidden;
@@ -192,9 +195,10 @@
 }
 
 .middle {
-  position: relative;
+  position: absolute;
+  left: 20%;
+  top: 2.75em;
   width: 60%;
-  margin: 0.5em auto 0;
   background: #bbbbbb;
   padding: 0.2em;
   border-radius: 0.4em;
@@ -262,7 +266,16 @@
   background: rgb(216.3502304147, 139.400921659, 25.6497695853);
   border-top: rgb(161.5, 161.5, 161.5) solid 0.1em;
   border-bottom: rgb(225.25, 225.25, 225.25) solid 0.1em;
-  box-shadow: inset rgb(148.75, 148.75, 148.75) 0 0.2em 0 0, #bbbbbb 0 0 0 0.25em, rgb(148.75, 148.75, 148.75) 0 -0.1em 0 0.2em, rgb(225.25, 225.25, 225.25) 0 0.1em 0 0.2em;
+  box-shadow: #bbbbbb 0 0 0 0.25em, rgb(148.75, 148.75, 148.75) 0 -0.1em 0 0.2em, rgb(225.25, 225.25, 225.25) 0 0.1em 0 0.2em;
+}
+.window::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 3;
+  box-shadow: inset rgb(148.75, 148.75, 148.75) 0 0.2em 0 0;
 }
 .window .reelOne {
   --d: calc(2em * sqrt(4.84 + 16.32 * (1 - var(--p, 0))));

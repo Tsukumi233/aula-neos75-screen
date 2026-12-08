@@ -6,7 +6,7 @@ Node.js:
   resources/python/        Python (the official embeddable build, same version as sdk/.venv) with the SDK and
                            the widget dependencies (psutil, media info, audio capture, numpy)
   resources/design/        the pages: design/neos, design/widgets, design/custom, the official artwork
-                           (design/official/jpg) and the MiSans fonts (design/vendor/misans/Normal)
+                           (design/official/jpg) and offline theme fonts (design/vendor)
   resources/sdk/tests/     fake_device.py (the demo mode's simulated screen)
   resources/skill/         the agent skill (.claude/skills/neos75-screen + API.md), for the app's "复制提示词"
   resources/build-info.json  version and build time
@@ -47,7 +47,8 @@ DESIGN = [  # (source under design/, ignored names)
     ("widgets", ["_prof", "out", "src", "render.py"]),
     ("custom", []),
     ("official/jpg", []),
-    ("vendor/misans/Normal", []),
+    ("vendor/misans", []),
+    ("vendor/fonts", []),
 ]
 IMPORTS = ("neos75screen.service.server, neos75screen.live.runner, neos75screen.live.cdp, hid, PIL, psutil, numpy, "
            "soundcard, winrt.windows.media.control, usb, libusb_package, keystone")
@@ -153,6 +154,7 @@ def flasher_bundle() -> None:
 
 def design() -> None:
     step("Pages and artwork")
+    run([sys.executable, ROOT / "tools/sync_fonts.py"])
     for sub, ignore in DESIGN:
         src = ROOT / "design" / sub
         if not src.is_dir():
@@ -197,7 +199,8 @@ def icon() -> None:
 
 
 def smoke(resources: Path = RES) -> None:
-    step("Check the bundled Python")
+    step("Check bundled fonts and Python")
+    run([sys.executable, ROOT / "tools/sync_fonts.py", "--verify", resources / "design/vendor"])
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "NEOS75_CUSTOM")}
     env["NEOS75_ROOT"] = str(resources)
     if MAC:
@@ -230,6 +233,7 @@ def installer(version: str) -> Path:
                 sys.exit(f"missing installer artifact: {artifact}")
         return dmg
     run([npm, "run", "dist"], cwd=APP)
+    smoke(APP / "dist/win-unpacked/resources")
     out = APP / "dist" / f"Neos75Screen-Setup-{version}.exe"
     if not out.is_file():
         sys.exit(f"no installer at {out}")

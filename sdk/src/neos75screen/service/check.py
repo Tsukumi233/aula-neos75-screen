@@ -9,6 +9,7 @@ import re
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ..live import cdp, library
 from . import catalog
@@ -166,6 +167,8 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
     console: list[str] = []
     failed: list[str] = []
     requests: dict[str, str] = {}
+    remote_sheets: dict[str, str] = {}
+    remote_fonts: set[str] = set()
     lock = threading.Lock()
 
     try:
@@ -201,6 +204,15 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
                 req_url = (params.get("request") or {}).get("url")
                 if req_id and req_url:
                     requests[req_id] = req_url
+                    if req_url.startswith(("http://", "https://")):
+                        parts = urlsplit(req_url)
+                        if params.get("type") == "Font" or (params.get("type") == "Stylesheet" and
+                                re.search(r"font|typekit|misans", (parts.netloc + parts.path).lower())):
+                            remote_fonts.add(req_url)
+            elif method == "CSS.styleSheetAdded":
+                sheet = params["header"]
+                if sheet["sourceURL"].startswith(("http://", "https://")):
+                    remote_sheets[sheet["styleSheetId"]] = sheet["sourceURL"]
             elif method == "Network.loadingFailed":
                 if params.get("canceled"):
                     return
@@ -218,7 +230,9 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
             page.send("Runtime.enable")
             page.send("Log.enable")
             page.send("Network.enable")
-            page.goto(widget.url, timeout=20)
+            page.send("DOM.enable")
+            page.send("CSS.enable")
+            page.goto(widget.url, timeout=20, allow_pending=True)
             try:
                 page.wait_for_function("document.fonts && document.fonts.status === 'loaded'", timeout=5)
             except Exception:  # noqa: BLE001
@@ -228,7 +242,7 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
                 warnings.append("no window.neos75Update: the page gets no live data (include ../widgets/data.js)")
             t0 = time.monotonic()
             try:
-                page.evaluate("d => window.neos75Update && window.neos75Update(d)", sample)
+                cdp.update_widget(page, sample)
             except Exception as exc:  # noqa: BLE001
                 problems.append(f"neos75Update threw: {exc}")
             update_ms = round((time.monotonic() - t0) * 1000, 1)
@@ -249,10 +263,30 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
                 "pill: document.body.dataset.pill || '21,20'})"
             ) or {}
             png = page.screenshot()
+            if has_update and sample_overrides is None:
+                idle = {**sample, "has_media": False, "playing": False, "title": "", "artist": "",
+                        "album": "", "app": "", "pos": 0, "dur": 0}
+                try:
+                    cdp.update_widget(page, idle)
+                    w, h = page.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight]")
+                    if w > 480 or h > 360:
+                        warnings.append(f"idle content is {w}x{h}: anything outside 480x360 is cut off")
+                except Exception as exc:  # noqa: BLE001
+                    problems.append(f"idle neos75Update threw: {exc}")
+            with lock:
+                sheets = remote_sheets.copy()
+            for sheet_id, url in sheets.items():
+                with contextlib.suppress(cdp.CDPError):
+                    css = page.send("CSS.getStyleSheetText", {"styleSheetId": sheet_id})["text"]
+                    if "@font-face" in css.lower():
+                        with lock:
+                            remote_fonts.add(url)
         finally:
             page.close()
 
     with lock:
+        for url in sorted(remote_fonts):
+            warnings.append(f"远程字体资源 {url}：请将字体样式表和字形文件随页面离线分发")
         failed_copy = list(failed)
         console_copy = list(console)
         problems_copy = list(problems)

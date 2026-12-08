@@ -65,3 +65,19 @@ Rainmeter、KWGT、Facer、Wallpaper Engine 上的皮肤（许可多为禁止商
 | Refurbished Hitachi Stereo 皮肤 | [Winamp Skin Museum](https://skins.webamp.org) `53d192b7…` | 原皮肤作者 | 仅运行时按需从外部 URL 加载，仓库不分发 `.wsz` 文件 | 同上 | 未改动 |
 | 辉光管座钟 | [GitHub](https://github.com/rajtilak-2020/nixie-tube-clock) | K Rajtilak | MIT | `design/widgets/retro_clock.html`，`third_party/nixie-tube-clock/` | 去电源按钮、尺寸、时间来自数据、加琥珀色角注 |
 | CSS 磁带 | [CodePen](https://codepen.io/tomhazledine/pen/RwxeVw) | Tom Hazledine | MIT（CodePen 默认） | `design/widgets/retro_player.html`，`src/cassette.scss` | 去内页、琥珀配色、磁带卷按进度变化、加琥珀读数 |
+
+### 屏幕页面内置字体
+
+以下 Fontsource npm 包在 `app/package-lock.json` 锁定版本。开发安装与发布构建均复制指定正体字重的全部 WOFF2 分片和原始 Unicode 范围。每个字体的版权声明与 SIL Open Font License 1.1 全文随包放在 `design/vendor/fonts/<包名>/LICENSE`。
+
+| 字体与 npm 来源 | 字重 | 使用位置 |
+|---|---|---|
+| [Lato](https://www.npmjs.com/package/@fontsource/lato) | 400、900 | 磁带外壳印字 |
+| [Shadows Into Light](https://www.npmjs.com/package/@fontsource/shadows-into-light) | 400 | 两种磁带的英文手写字 |
+| [Long Cang](https://www.npmjs.com/package/@fontsource/long-cang) | 400 | 两种磁带的中文手写字 |
+| [Yomogi](https://www.npmjs.com/package/@fontsource/yomogi) | 400 | Néos 磁带的日文手写字 |
+| [Zen Kurenaido](https://www.npmjs.com/package/@fontsource/zen-kurenaido) | 400 | 经典磁带的日文手写字 |
+| [VT323](https://www.npmjs.com/package/@fontsource/vt323)、[DotGothic16](https://www.npmjs.com/package/@fontsource/dotgothic16) | 400 | 经典磁带与辉光钟的像素读数 |
+| [Inter](https://www.npmjs.com/package/@fontsource-variable/inter) | 可变 100–900 | 经典 Hi-Fi 时钟 |
+
+[MiSans](https://www.npmjs.com/package/misans) 采用小米 MiSans 字体许可，页面使用本地 Normal 系列。npm 包的作者说明与脚本许可随安装包保存在 `design/vendor/misans/`。Digitalism 沿用上述辉光管时钟资源中的 `digitalism.woff`。

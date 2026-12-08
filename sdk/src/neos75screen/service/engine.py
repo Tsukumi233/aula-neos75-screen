@@ -26,7 +26,7 @@ from . import API_VERSION, catalog
 from .paths import Settings, data_dir, pages_file
 
 RETRY_S = 3.0
-APPEAR_WAIT_S = 5.0
+APPEAR_WAIT_S = 20.0  # a re-enumerated MCU may still be in its stock boot animation
 TICK_S = 1.0
 LOG_LINES = 300
 
@@ -376,21 +376,34 @@ class Engine:
     def _run_loop(self) -> None:
         from ..errors import DeviceLost, DeviceNotFound
         from ..transport import screen_present
-        absent = False   # the last attempt found no screen
+        recovering = False
+        waited_for_boot = False
         while self._want_run:
             screen = None
             try:
                 self._set_device("connecting")
-                if absent and not self.fake and screen_present():
-                    self.log(f"screen found, connecting in {APPEAR_WAIT_S:.0f} s")
-                    if self._interrupt.wait(APPEAR_WAIT_S):
-                        break
-                screen = self._open_screen()
-                absent = False
+                if recovering and not self.fake:
+                    if not screen_present():
+                        waited_for_boot = False
+                        raise DeviceNotFound("screen not enumerated")
+                    if not waited_for_boot:
+                        self.log(f"screen found, connecting in {APPEAR_WAIT_S:.0f} s")
+                        if self._interrupt.wait(APPEAR_WAIT_S):
+                            break
+                        waited_for_boot = True
+                try:
+                    screen = self._open_screen()
+                except OSError as exc:
+                    raise DeviceNotFound(str(exc)) from exc
                 self._screen = screen
                 self.device_info = self._describe_device(screen)
                 if not screen.realtime:
+                    if not self.device_info.get("build"):
+                        # HELLO silence alone also occurs while booting. A responsive stock
+                        # screen can answer the independent model/version request.
+                        raise DeviceNotFound("screen handshake not ready")
                     raise RuntimeError("stock firmware: realtime display unavailable")
+                recovering = waited_for_boot = False
                 self._set_device("connected")
                 self.log(f"screen connected ({'fake' if self.fake else self.device_info.get('model', 'device')})")
                 screen.on_page(self._on_page)
@@ -420,12 +433,14 @@ class Engine:
             except _Stop:
                 break
             except DeviceLost as exc:
-                absent = True
+                recovering, waited_for_boot = True, False
+                self.device_info = {}
                 self.log(f"screen disconnected: {exc.cause}")
                 self._set_device("absent", str(exc))
                 self._set_runner("waiting", "键盘屏幕已断开")
             except DeviceNotFound as exc:
-                absent = True
+                recovering = True
+                self.device_info = {}
                 self._set_device("absent", str(exc))
                 self._set_runner("waiting", "键盘屏幕未连接")
             except Exception as exc:  # noqa: BLE001 - reported, then retried
@@ -436,6 +451,7 @@ class Engine:
             finally:
                 with self._lock:
                     self._runner = None
+                self.visible, self.host_page = None, None
                 self._screen = None
                 self.run_started = None
                 if screen is not None:

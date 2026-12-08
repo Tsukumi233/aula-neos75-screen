@@ -5,9 +5,10 @@
      loopback FFT, 60 Hz - 16 kHz, `DATA.spec` 0..1 per band). -->
 <html><head><meta charset="utf-8"><link rel="stylesheet" href="neos.css">
 <style>
-.title { position: absolute; left: 124px; width: 336px; top: 66px; font-size: 26px; font-weight: 500; line-height: 1.2;
+#state { width: 110px; text-align: center; }
+.title { height: 32px; position: absolute; left: 124px; width: 336px; top: 66px; font-size: 26px; font-weight: 500; line-height: 1.2;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.artist { position: absolute; left: 124px; width: 336px; top: 102px; font-size: 15px; font-weight: 300; color: #a6a6a6;
+.artist { height: 24px; line-height: 24px; position: absolute; left: 124px; width: 336px; top: 102px; font-size: 15px; font-weight: 300; color: #a6a6a6;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* solid bars compress to ~2.8 KB per update (segmented ones ~7 KB): ~17 instead of ~7 frames/s */
 .spec { position: absolute; left: 124px; width: 336px; top: 130px; height: 84px; display: flex; gap: 4px;
@@ -50,20 +51,20 @@ for (const [f, label] of [[100, "100"], [300, "300"], [1000, "1k"], [3000, "3k"]
 const PLAY = '<svg width="14" height="16" viewBox="0 0 14 16"><path d="M3 1l11 7-11 7z" fill="#fff"/></svg>';
 const PAUSE = '<svg width="14" height="16" viewBox="0 0 14 16"><path d="M3 1h3v14H3zM9 1h3v14H9z" fill="#fff"/></svg>';
 window.render = () => {
-  state.textContent = !DATA.has_media ? "Idle" : DATA.playing ? "Now Playing" : "Paused";
-  title.textContent = DATA.has_media ? DATA.title : "Nothing playing";
-  artist.textContent = DATA.has_media ? [DATA.artist, DATA.album].filter(Boolean).join("  ·  ") : "";
+  widgetDOM.text(state, !DATA.has_media ? "Idle" : DATA.playing ? "Now Playing" : "Paused");
+  widgetDOM.text(title, DATA.has_media ? DATA.title : "Nothing playing");
+  widgetDOM.text(artist, DATA.has_media ? [DATA.artist, DATA.album].filter(Boolean).join("  ·  ") : "");
   const values = DATA.spec || [];
   bands.forEach(([bar, peak], b) => {
     const h = Math.round(Math.max(0, Math.min(1, values[b] || 0)) * (H - 4));
     peaks[b] = Math.max(h, peaks[b] - 1.5);             // falling peak line, 1.5 px per frame
-    bar.style.height = `${h}px`;
-    peak.style.bottom = `${Math.round(peaks[b]) + 2}px`; peak.style.display = peaks[b] > 2 ? "" : "none";
+    widgetDOM.style(bar, "height", `${h}px`);
+    widgetDOM.style(peak, "bottom", `${Math.round(peaks[b]) + 2}px`); widgetDOM.style(peak, "display", peaks[b] > 2 ? "" : "none");
   });
   const p = DATA.dur ? Math.min(1, DATA.pos / DATA.dur) : 0;
-  bar.style.width = `${p * 100}%`; dot.style.left = `${p * 100}%`; dot.style.display = DATA.dur ? "" : "none";
-  pos.textContent = mmss(DATA.pos); dur.textContent = DATA.dur ? mmss(DATA.dur) : "--:--";
-  play.innerHTML = DATA.playing ? PAUSE : PLAY;
+  widgetDOM.style(bar, "width", `${p * 100}%`); widgetDOM.style(dot, "left", `${p * 100}%`); widgetDOM.style(dot, "display", DATA.dur ? "" : "none");
+  widgetDOM.text(pos, mmss(DATA.pos)); widgetDOM.text(dur, DATA.dur ? mmss(DATA.dur) : "--:--");
+  widgetDOM.markup(play, DATA.playing ? PAUSE : PLAY);
 };
 render();
 </script>

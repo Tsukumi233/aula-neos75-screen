@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import binascii
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -46,6 +48,30 @@ def test_stray_replies_are_retried(fake: FakeApi) -> None:
     fake.stray = via.RETRIES + 1
     with pytest.raises(via.ViaError):
         via.Keyboard(fake).layer_count()
+
+
+def test_close_releases_raw_api_on_request_thread() -> None:
+    destroyed = []
+
+    class Raw:
+        def get_protocol_version(self):
+            return 12
+
+        def __del__(self):
+            destroyed.append(threading.get_ident())
+
+    def request():
+        kb = via.Keyboard(Raw())
+        protocol = kb.api.get_protocol_version  # even a retained wrapper must release its handle
+        assert protocol() == 12 and not destroyed
+        kb.close()
+        assert destroyed == [threading.get_ident()]
+        kb.close()
+        with pytest.raises(via.ViaError, match="closed"):
+            protocol()
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        worker.submit(request).result()
 
 
 def test_reads(fake: FakeApi) -> None:

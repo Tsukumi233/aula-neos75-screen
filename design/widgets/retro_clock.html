@@ -6,12 +6,15 @@
      instead of a 60 ms timer, amber side captions added. -->
 <html><head><meta charset="utf-8">
 <link rel="stylesheet" href="third_party/nixie-tube-clock/style.css">
-<link href="https://fonts.googleapis.com/css2?family=VT323&display=block" rel="stylesheet">
+<link rel="stylesheet" href="../vendor/fonts/vt323/400.css">
+<link rel="stylesheet" href="../vendor/fonts/dotgothic16/400.css">
+<link rel="stylesheet" href="../vendor/misans/Normal/MiSans-Regular.min.css">
 <style>
 html, body { width:480px; height:360px; overflow:hidden; } body { position:relative; }
-body { background: linear-gradient(#040909 62%, #312c2a 86%) !important; }
+body { font-family: Digitalism, VT323, "DotGothic16", MiSans, sans-serif; background: linear-gradient(#040909 62%, #312c2a 86%) !important; }
 .clock { --_factor: 340px !important; --_size: 340px !important; }
-.cap { position:absolute; font-family:VT323, monospace; color:#ffb23e; text-shadow:0 0 6px rgba(255,170,50,.55); letter-spacing:.06em; z-index:50; }
+.cap { position:absolute; font-family:VT323, "DotGothic16", MiSans, monospace; color:#ffb23e; text-shadow:0 0 6px rgba(255,170,50,.55); letter-spacing:.06em; z-index:50; }
+#wd, #nx { width: 205px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cap.dim { color:#8a5a1a; text-shadow:none; }
 </style></head><body>
 <div class="cap" style="left:22px;top:18px;font-size:22px">CHRONOMETER</div>
@@ -106,9 +109,9 @@ const months = ["january","february","march","april","may","june","july","august
 let mo = String(months.indexOf(DATA.month.toLowerCase()) + 1).padStart(2, " ");
 let d = String(+DATA.day).padStart(2, " ");
 const str = String(h).padStart(2, " ") + String(m).padStart(2, "0") + ampm + mo + d + DATA.year.slice(-2);
-for (let i = 0; i < 12; i++) { document.getElementById("char" + i + "1").textContent = str[i]; document.getElementById("char" + i + "2").textContent = str[i]; }
-wd.textContent = DATA.weekday.slice(0, 3).toUpperCase() + " " + DATA.day;
-nx.textContent = DATA.nextLive ? "NEXT " + DATA.nextAt.split(" ")[0] : DATA.next.toUpperCase();
+for (let i = 0; i < 12; i++) { widgetDOM.text(document.getElementById("char" + i + "1"), str[i]); widgetDOM.text(document.getElementById("char" + i + "2"), str[i]); }
+widgetDOM.text(wd, DATA.weekday.slice(0, 3).toUpperCase() + " " + DATA.day);
+widgetDOM.text(nx, DATA.nextLive ? "NEXT " + DATA.nextAt.split(" ")[0] : DATA.next.toUpperCase());
 };
 render();
 </script></body></html>

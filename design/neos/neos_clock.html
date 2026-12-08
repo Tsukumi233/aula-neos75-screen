@@ -14,11 +14,11 @@
 <script>
 window.render = () => {
   const [h, m, s] = DATA.hms;
-  hm.textContent = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-  sec.textContent = `:${String(s).padStart(2, "0")}`;
-  wd.textContent = DATA.weekday;
+  widgetDOM.text(hm, `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`);
+  widgetDOM.text(sec, `:${String(s).padStart(2, "0")}`);
+  widgetDOM.text(wd, DATA.weekday);
   const mi = MONTHS.indexOf(DATA.month) + 1;
-  dt.textContent = `${DATA.year}-${String(mi).padStart(2, "0")}-${DATA.day}  ·  ${DATA.next}`;
+  widgetDOM.text(dt, `${DATA.year}-${String(mi).padStart(2, "0")}-${DATA.day}  ·  ${DATA.next}`);
 };
 render();
 </script>

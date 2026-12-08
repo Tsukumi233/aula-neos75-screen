@@ -64,7 +64,7 @@ identically to built-in Néos pages.
 <script src="../widgets/data.js"></script>
 <script>
 const OPT = new URLSearchParams(location.search);
-window.render = () => { v.textContent = `${Math.round(DATA.cpu)}%`; };
+window.render = () => { widgetDOM.text(v, `${Math.round(DATA.cpu)}%`); };
 render();
 </script>
 <script src="../neos/status.js"></script></body></html>
@@ -88,7 +88,7 @@ render();
 
 ## 4. `../neos/neos.css` Utility Classes & Official Artwork
 
-- **Typography**: `MiSans` (local copy loaded automatically, CDN fallback in `status.js`), thin weights `200–400`.
+- **Typography**: `MiSans` (bundled locally in `../vendor/misans/Normal/`, thin weights `200–400`). Prefer local fonts so pages render consistently offline.
 - **Classes**:
   - `.bg` (`480x360` absolute background), `.strip` (`82x321` left strip at `19,18`), `.abs` (`position: absolute`)
   - `.big` (weight 200, `tabular-nums`, tight line-height — ideal for big numbers & clocks)
@@ -132,26 +132,22 @@ preview drawer:
 
 ---
 
-## 6. Performance, Rendering & Hot-Reload Notes
+## 6. Layout, Data & Performance Tips
 
-- **Region frames (16x16 tiles)**: Only changed tiles are sent over USB HID. Keep backgrounds static and confine
-  high-FPS motion (10–20 fps) to small bounding boxes (meters, second hand, spectrum bars) for crisp responsiveness
-  and low USB bandwidth.
-- **No local HTTP server**: Pages load via `file://` URLs. Avoid `fetch()` to local files (CORS blocks it); use
-  `<img>`, `<script>`, Canvas 2D, SVG, inline data, or `localStorage`. Avoid external network requests that could
-  hang offline rendering.
-- **Live hot-reload**: Saving edits to a `.html` file currently in the knob cycle automatically reloads its tab in
-  `neos75d` within ~1 s and pushes the new frame to the screen — no `restart` required.
+- **Keep layout steady across live data**: Dynamic text can be empty (`""`), very long, or switch between Latin and CJK metrics, and live numbers change digit count (`0%` -> `100%`, `0.0` -> `123.4`). Give text slots explicit bounds/line-height (or independent positioning) so an empty line doesn't collapse and pull adjacent visuals out of place, and use fixed column widths + `font-variant-numeric: tabular-nums` where numbers shouldn't nudge neighboring columns. (Tip: if a recessed frame has moving children touching its edges, put inner bezel shadows on a `::after` overlay so children don't paint over the parent's `inset` shadow.)
+- **Design for idle and partial data**: Default previews populate full sample data, whereas live sessions often have `!DATA.has_media` (remember to reset progress/time/artist together rather than checking `DATA.dur` alone), `artist: ""`, `dur: 0`, or `null` sensors (`DATA.temp == null` — note `Math.round(null)` is `0`; `DATA.kb_battery == null`).
+- **Quiet idle frames & region updates**: Only changed 16x16 tiles are sent over USB HID. Keep backgrounds steady, confine high-FPS motion (10–20 fps) to localized areas, and avoid rewriting unchanged DOM/CSS on every tick (`widgetDOM.text / style / attr / markup` in `../widgets/data.js` handles this cleanly and prevents subpixel re-rasterization jitter on rotated elements).
+- **Local `file://` & offline friendliness**: Pages load via `file://` URLs (avoid `fetch()` to local files due to CORS; use `<img>`, `<script>`, Canvas 2D, SVG, inline data, or `localStorage`). Prefer bundled or local `.woff2` fonts over remote CDNs so typography doesn't depend on network conditions, unless the user explicitly asks for online content.
+- **Live hot-reload**: Saving edits to a `.html` file currently in the knob cycle automatically reloads its tab in `neos75d` within ~1 s — no `restart` required.
 
 ---
 
 ## 7. Verification Checklist (`neos75ctl check`)
 
-1. Run `neos75ctl check NAME -o shot.png --json` (and test edge cases with `--data '{"cpu":100,"temp":null,"title":"非常长的中文标题测试"}'`).
-2. Confirm `"ok": true`, empty `"problems"`, and check `"warnings"` & `"console"`.
-3. **Inspect `shot.png` visually**:
-   - All text fits inside 480x360 (`text-overflow: ellipsis; overflow: hidden; white-space: nowrap` for dynamic strings like song titles).
-   - No overlapping with the `Page N` pill (`21,20 80x25`) or status bar (`y < 88` on `full` layout).
-   - `data-audio` is present if reading `spec` / `lvl_l` / `lvl_r`.
-   - `status.js` is loaded **after** the page's `<script>` so it chains onto `window.render`.
+1. Run `neos75ctl check NAME -o shot.png --json`, and also check contrasting `--data` states relevant to your page (e.g. idle/empty `{"has_media":false,"playing":false,"title":"","artist":"","temp":null}` and extreme/CJK values `{"cpu":100,"net":128.6,"title":"非常长的中文标题测试"}`).
+2. Confirm `"ok": true`, empty `"problems"`, and review any `"warnings"` & `"console"` output.
+3. **Inspect the rendered PNGs visually**:
+   - Everything fits cleanly inside 480x360, and structural elements stay well-aligned between populated, idle, and edge-case data.
+   - No unintended overlap with the `Page N` pill (`21,20 80x25`) or status bar (`y < 88` on `full` layout).
+   - `data-audio` is present if reading `spec` / `lvl_l` / `lvl_r`; `status.js` is loaded **after** the page's `<script>`.
    - `data-fps` is only as high as needed; `data-quality` is set only if default 88 isn't ideal.

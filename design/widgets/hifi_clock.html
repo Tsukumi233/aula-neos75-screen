@@ -5,7 +5,8 @@
      Changed: fixed 336 px size for the 480x360 screen, brand logos removed, time from data instead of the
      CSS animation, date panel added on the gunmetal background. -->
 <html><head><meta charset="utf-8">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;500;600&display=block" rel="stylesheet">
+<link rel="stylesheet" href="../vendor/fonts/inter/wght.css">
+<link rel="stylesheet" href="../vendor/misans/Normal/MiSans-Regular.min.css">
 <style>
 * { box-sizing: border-box; }
 :root {
@@ -27,7 +28,7 @@
   --dim-inner-rim-size: 76%;
 }
 html, body { margin: 0; width: 480px; height: 360px; overflow: hidden; }
-body { position: relative; background: radial-gradient(ellipse at 30% 40%, #33373b 0%, #2B2E31 55%, #222427 100%); font-family: Inter, sans-serif; color: #ECEAE5; }
+body { position: relative; background: radial-gradient(ellipse at 30% 40%, #33373b 0%, #2B2E31 55%, #222427 100%); font-family: "Inter Variable", MiSans, sans-serif; color: #ECEAE5; }
 .clock { position: absolute; left: 12px; top: 12px; width: var(--dim-clock-size); aspect-ratio: 1; border-radius: 50%;
   background-image: linear-gradient(to bottom right, var(--color-bg-top-left), var(--color-bg-bottom-right) 60%);
   border: 2px solid var(--color-bg-bottom-right); box-shadow: inset 1px 1px 1px 0px rgba(255,255,255,.25), 0 10px 30px rgba(0,0,0,.45); overflow: hidden; }
@@ -36,7 +37,7 @@ body { position: relative; background: radial-gradient(ellipse at 30% 40%, #3337
 .outer-rim--faint { z-index: 4; opacity: .66; }
 .inner-rim { position: absolute; inset: 0; width: var(--dim-inner-rim-size); aspect-ratio: 1; margin: auto; border-radius: 50%;
   box-shadow: inset 3px 3px 12px var(--color-shadow), inset -2px -2px 3px 0px rgba(255,255,255,.08), -1px -1px 2px 0 var(--color-shadow); }
-.numbers { position: absolute; inset: 0; width: 0; height: 0; margin: auto; overflow: visible; font-family: Helvetica, Arial, sans-serif; }
+.numbers { position: absolute; inset: 0; width: 0; height: 0; margin: auto; overflow: visible; font-family: "Inter Variable", MiSans, sans-serif; }
 .numbers__number { color: var(--color-numerals); position: absolute; display: flex; align-items: center; justify-content: center; width: 0; height: 0;
   overflow: visible; font-size: var(--font-size-numerals); text-shadow: 0 0 1px var(--color-numerals); }
 .numbers__dash { position: absolute; display: flex; align-items: center; justify-content: center; width: 0; height: 0; overflow: visible; }
@@ -62,8 +63,8 @@ body { position: relative; background: radial-gradient(ellipse at 30% 40%, #3337
 .lbl { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: #8F9499; font-weight: 500; }
 .big { font-size: 64px; font-weight: 300; line-height: 1; margin: 8px 0 6px; color: #CFD8DF; }
 .rule { height: 1px; background: #43474B; margin: 22px 0; }
-.next { font-size: 14px; font-weight: 600; margin-top: 6px; line-height: 1.25; }
-.acc { color: #EF852B; margin-top: 6px; text-transform: none; letter-spacing: .02em; font-size: 12px; }
+.next { height: 35px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: 14px; font-weight: 600; margin-top: 6px; line-height: 1.25; }
+.acc { overflow: hidden; overflow-wrap: anywhere; max-height: 48px; color: #EF852B; margin-top: 6px; text-transform: none; letter-spacing: .02em; font-size: 12px; }
 </style></head><body>
 <div class="clock">
   <div class="outer-rim"></div><div class="outer-rim outer-rim--faint"></div><div class="inner-rim"></div>
@@ -95,12 +96,12 @@ for (let i = 0; i < 60; i++) {
 }
 window.render = () => {
 const [h, m, s] = DATA.hms;
-document.querySelector(".dial__second").style.transform = `rotate(${s * 6}deg)`;
-document.querySelector(".dial__second-back").style.transform = `rotate(${s * 6 + 180}deg)`;
-document.querySelector(".dial__hand--minute").style.transform = `rotate(${m * 6 + s * 0.1 - 1}deg)`;
-document.querySelector(".dial__container--hours .dial__hand").style.transform = `rotate(${(h % 12) * 30 + m * 0.5}deg)`;
-wd.textContent = DATA.weekday; dd.textContent = DATA.day; my.textContent = `${DATA.month.slice(0, 3)} ${DATA.year}`;
-nx.textContent = DATA.next; na.textContent = DATA.nextAt;
+widgetDOM.style(document.querySelector(".dial__second"), "transform", `rotate(${s * 6}deg)`);
+widgetDOM.style(document.querySelector(".dial__second-back"), "transform", `rotate(${s * 6 + 180}deg)`);
+widgetDOM.style(document.querySelector(".dial__hand--minute"), "transform", `rotate(${m * 6 + s * 0.1 - 1}deg)`);
+widgetDOM.style(document.querySelector(".dial__container--hours .dial__hand"), "transform", `rotate(${(h % 12) * 30 + m * 0.5}deg)`);
+widgetDOM.text(wd, DATA.weekday); widgetDOM.text(dd, DATA.day); widgetDOM.text(my, `${DATA.month.slice(0, 3)} ${DATA.year}`);
+widgetDOM.text(nx, DATA.next); widgetDOM.text(na, DATA.nextAt);
 };
 render();
 </script></body></html>

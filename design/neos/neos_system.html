@@ -8,7 +8,8 @@
 .row .v { position: absolute; right: 0; top: -8px; font-size: 34px; }
 .row .v small { font-size: 15px; color: #8c8c8c; margin-left: 2px; }
 .row .track { left: 0; right: 0; top: 40px; }
-.foot { position: absolute; left: 180px; width: 276px; top: 258px; display: flex; justify-content: space-between; }
+.foot { position: absolute; left: 180px; width: 276px; top: 258px; display: grid;
+  grid-template-columns: 80px 77px 119px; font-variant-numeric: tabular-nums; }
 .foot div { font-size: 15px; font-weight: 300; }
 .foot span { display: block; font-size: 11px; color: #8c8c8c; margin-bottom: 2px; }
 </style></head><body>
@@ -22,13 +23,13 @@
 window.render = () => {
   for (const k of ["cpu", "gpu", "mem"]) {
     const v = Math.max(0, Math.min(100, DATA[k]));
-    document.getElementById(k).innerHTML = `${v}<small>%</small>`;
-    document.getElementById(k + "b").style.width = v + "%";
-    document.getElementById(k + "d").style.left = v + "%";
+    widgetDOM.markup(document.getElementById(k), `${v}<small>%</small>`);
+    widgetDOM.style(document.getElementById(k + "b"), "width", v + "%");
+    widgetDOM.style(document.getElementById(k + "d"), "left", v + "%");
   }
-  tmp.textContent = DATA.temp == null ? "—" : `${DATA.temp} °C`;
-  dsk.textContent = `${DATA.disk} %`;
-  net.textContent = `${DATA.net} MB/s`;
+  widgetDOM.text(tmp, DATA.temp == null ? "—" : `${DATA.temp} °C`);
+  widgetDOM.text(dsk, `${DATA.disk} %`);
+  widgetDOM.text(net, `${DATA.net} MB/s`);
 };
 render();
 </script>

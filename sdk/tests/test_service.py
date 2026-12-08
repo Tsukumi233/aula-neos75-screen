@@ -287,25 +287,232 @@ def test_a_screen_that_appears_again_is_opened_after_its_boot(home: Path, monkey
     from neos75screen.service import engine as engine_module
     monkeypatch.setattr(engine_module, "RETRY_S", 0.05)
     monkeypatch.setattr(engine_module, "APPEAR_WAIT_S", 0.5)
-    present = iter([False, True])
+    from types import SimpleNamespace
+
+    present = iter([False, True, True, True])
     monkeypatch.setattr(transport, "screen_present", lambda: next(present))
     engine = Engine(Settings(run_on_start=False), fake=False, config=home / "pages.json", log_stdout=False)
     opened: list[float] = []
+    closed = []
+    booting = SimpleNamespace(realtime=False, close=lambda: closed.append("booting"))
+    ready = SimpleNamespace(realtime=True, close=lambda: closed.append("ready"),
+                            on_page=lambda cb: None, on_visibility=lambda cb: None, on_knob=lambda cb: None,
+                            capabilities=SimpleNamespace(knob=False))
 
-    def open_screen():  # noqa: ANN202
+    def open_screen():
         opened.append(time.monotonic())
-        if len(opened) < 3:
-            raise DeviceNotFound("no AULA Neos75 screen interface found")
+        if len(opened) == 1:
+            raise DeviceNotFound("unplugged")
+        if len(opened) == 2:
+            raise TimeoutError("not ready")
+        return booting if len(opened) == 3 else ready
+
+    def finish_run(runner, seconds):
+        assert engine.device_state == "connected"
         raise engine_module._Stop
 
+    monkeypatch.setattr(engine, "_describe_device", lambda screen: {})
+    monkeypatch.setattr(engine_module.ServiceRunner, "run", finish_run)
+    monkeypatch.setattr(engine.knobs, "screen_session", lambda: None)
     engine._open_screen = open_screen
     try:
         engine.start()
-        wait_for(lambda: len(opened) == 3, timeout=5)
-        assert opened[1] - opened[0] < 0.5           # still missing: looked for again soon
-        assert opened[2] - opened[1] >= 0.5          # enumerated again: opened after the boot wait
+        wait_for(lambda: closed == ["booting", "ready"], timeout=5)
+        assert len(opened) == 4 and opened[1] - opened[0] >= 0.5
+        assert opened[2] - opened[1] >= 0.05 and opened[3] - opened[2] >= 0.05
+        messages = [entry["message"] for entry in engine.log_lines]
+        assert sum("screen found" in m for m in messages) == 1
+        assert not any("runner error" in m for m in messages)
+        assert engine._screen is None
     finally:
         engine.close()
+
+
+@browser
+@pytest.mark.parametrize("entry", ["neos_cassette", "retro_player"])
+def test_idle_cassette_is_pixel_stable_offline(entry: str) -> None:
+    import hashlib
+    import io
+    from PIL import Image
+    from contextlib import closing
+
+    widget = library.resolve([entry])[0]
+    with closing(cdp.launch(["--allow-file-access-from-files"])) as browser:
+        tab = browser.new_page()
+        tab.send("Network.enable")
+        tab.send("Network.setBlockedURLs", {"urls": ["http://*", "https://*"]})
+        tab.goto(widget.url)
+        # Park the teeth at the fractional angle that produced six dirty clusters in Chrome.
+        media = {"has_media": True, "playing": True, "pos": 134, "dur": 338}
+        for now in (1, 1001, 2001, 2330.60846):
+            cdp.update_widget(tab, {**media, "now": now})
+        idle = {**media, "has_media": False, "playing": False}
+        cdp.update_widget(tab, {**idle, "now": 3000})
+        assert tab.evaluate("() => document.getElementById('title').textContent") == "No tape"
+        assert tab.evaluate("""() => Array.from(document.fonts).some(
+            f => f.family.includes('Shadows Into Light') && f.status === 'loaded')""")
+        tab.evaluate("""() => {
+            window.mutations = 0;
+            new MutationObserver(list => window.mutations += list.length)
+                .observe(document.body, {subtree:true, childList:true, attributes:true, characterData:true});
+        }""")
+        snapshots = set()
+        for i in range(12):
+            cdp.update_widget(tab, {**idle, "now": 4000 + i * 100})
+            snapshots.add(hashlib.sha256(tab.screenshot()).digest())
+        # The recessed lip must paint across both reels, including where they cover the window.
+        x, y, width = tab.evaluate("""() => {
+            const r = document.querySelector(".window").getBoundingClientRect(); return [r.x, r.y, r.width];
+        }""")
+        with Image.open(io.BytesIO(tab.screenshot())) as img:
+            lip = {img.getpixel((px, round(y) + 3)) for px in range(round(x + width * .15), round(x + width * .85))}
+            assert len(lip) == 1
+            red, green, blue = lip.pop()[:3]
+            assert red == green == blue and 80 < red < 200
+        assert len(snapshots) == 1
+        assert tab.evaluate("() => window.mutations") == 0
+        cdp.update_widget(tab, {**media, "title": "Playing again", "now": 6000})
+        assert tab.evaluate("() => document.getElementById('title').textContent") == "Playing again"
+        assert hashlib.sha256(tab.screenshot()).digest() not in snapshots
+
+
+def offline_tab(browser_instance, entry, events=None):
+    tab = browser_instance.new_page()
+    if events is not None:
+        tab.on(lambda method, params: events.append((method, params)))
+        tab.send("Runtime.enable")
+    tab.send("Network.enable")
+    tab.send("Network.setBlockedURLs", {"urls": ["http://*", "https://*"]})
+    tab.goto(library.resolve([entry])[0].url)
+    return tab
+
+
+@browser
+def test_builtin_geometry_and_media_states_offline() -> None:
+    from contextlib import closing
+    from neos75screen.service.check import SAMPLE
+
+    tape = ".sticker,.stripe,.middle,.window,.circle,.a-side,.c90,.logo,#title,#artist"
+    structure = {
+        "neos_cassette": tape, "retro_player": tape + ",.bar",
+        "hifi_system": ".vu-meter,#eq,.fader,.fader .track",
+        "neos_system": ".row,.track,.foot > div,.foot span",
+        "neos_clock": ".bg,.pill,.big",
+        "neos_hifi_clock": "svg,#ticks,#nums",
+        "neos_hifi_meters": ".vu,.fader,.fader .track",
+        "neos_hifi_player": "#title,#artist,#state,.spec,.track,.scale,.tr",
+        "neos_nixie": ".veil,.ghost,.digits,.sec",
+        "neos_photo": ".strip,.empty",
+        "neos_player": "#title,#artist,#state,.track",
+        "hifi_clock": ".clock,.side,.rule,.next,.dial__center",
+        "hifi_player": ".panel,.title,.row,.track",
+        "retro_clock": ".clock,.base,.display,.row,.col,.glass-tube",
+    }
+    assert structure.keys() == {p.stem for d in library.LIBRARY_DIRS[:2] for p in d.glob("*.html")}
+    cases = {
+        "sample_en": {},
+        "idle_no_media": {"has_media": False, "playing": False},  # includes stale sample metadata
+        "no_artist": {"artist": "", "cpu": 0, "mem": 0, "disk": 0, "net": 0, "temp": 0},
+        "empty_title_with_media": {"title": ""},
+        "cjk_ja_titles": {"title": "月明かりの帰り道" * 6, "artist": "星の旅人" * 6},
+        "extreme_numbers": {"cpu": 100, "gpu": 100, "mem": 100, "disk": 100, "temp": None, "net": 123.4},
+    }
+    with closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        for entry, selectors in structure.items():
+            events = []
+            with closing(offline_tab(chrome, entry, events)) as tab:
+                baseline = None
+                for case, overrides in cases.items():
+                    cdp.update_widget(tab, {**SAMPLE, **overrides, "page_label": "Page 7", "now": 1234567890})
+                    boxes = tab.evaluate("""sels => sels.split(',').map(s =>
+                        Array.from(document.querySelectorAll(s), e => {
+                            const {x,y,width,height} = e.getBoundingClientRect(); return [x,y,width,height];
+                        }))""", selectors)
+                    assert all(boxes), (entry, selectors)
+                    if baseline is None:
+                        baseline = boxes
+                    assert boxes == baseline, (entry, case, selectors)
+                    if entry in ("neos_cassette", "retro_player"):
+                        assert tab.evaluate("""() => {
+                            const r = s => document.querySelector(s).getBoundingClientRect();
+                            const text = document.querySelector(".sticker .artist") ? "#artist" : "#title";
+                            const shadow = parseFloat(getComputedStyle(document.querySelector(".middle")).fontSize) / 2;
+                            return r("#title").top >= r(".sticker").top && r("#title").left > r(".a-side").right &&
+                                r(text).bottom < r(".middle").top - shadow &&
+                                r(".middle").bottom + shadow < r(".c90").top;
+                        }"""), (entry, case)
+                    if case == "idle_no_media" and entry in ("neos_cassette", "neos_player", "neos_hifi_player",
+                                                             "retro_player", "hifi_player"):
+                        assert tab.evaluate("""() => {
+                            const el = id => document.getElementById(id);
+                            const bar = el("bar") || el("prog");
+                            return el("pos").textContent === "0:00" && (el("dur") || el("rem")).textContent === "--:--" &&
+                                ["", "Nothing playing"].includes(el("artist").textContent) &&
+                                (!bar || bar.style.width === "0%") && (!el("tape") || el("tape").style.getPropertyValue("--p") === "0");
+                        }"""), entry
+                requests = [p for m, p in events if m == "Network.requestWillBeSent"]
+                assert not [p["request"]["url"] for p in requests if p["type"] in ("Stylesheet", "Font")
+                            and p["request"]["url"].startswith(("http://", "https://"))], entry
+                assert not [p for m, p in events if m == "Runtime.exceptionThrown"], entry
+
+
+@browser
+def test_cassette_platform_fonts_offline() -> None:
+    from contextlib import closing
+
+    with closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        for entry, japanese in (("neos_cassette", "Yomogi"), ("retro_player", "Zen Kurenaido")):
+            with closing(offline_tab(chrome, entry)) as tab:
+                tab.send("DOM.enable")
+                tab.send("CSS.enable")
+                root = tab.send("DOM.getDocument")["root"]["nodeId"]
+                for title, handwriting in (("Moonlight", "Shadows Into Light"), ("春风", "Long Cang"),
+                                           ("春の月", japanese)):
+                    cdp.update_widget(tab, {"has_media": True, "title": title, "artist": "春月" if title == "春の月" else title})
+                    expected = {"#title": handwriting, ".c90": "Lato"}
+                    if entry == "retro_player":
+                        expected["#pos"] = "VT323"
+                        if title == "春の月":
+                            expected["#artist"] = "DotGothic16"
+                    else:
+                        expected["#artist"] = handwriting
+                    for selector, family in expected.items():
+                        node = tab.send("DOM.querySelector", {"nodeId": root, "selector": selector})["nodeId"]
+                        fonts = tab.send("CSS.getPlatformFontsForNode", {"nodeId": node})["fonts"]
+                        assert fonts and all(f["isCustomFont"] and family in f["familyName"]
+                                             for f in fonts if f["glyphCount"]), (entry, title, selector, fonts)
+
+
+def test_media_session_closure_resets_snapshot_and_local_clock() -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from neos75screen.live.providers import MediaProvider
+
+    provider = MediaProvider()
+    provider._data.update(title="Old", artist="Artist", album="LP", app="player", playing=True,
+                          has_media=True, pos=134, dur=338)
+    provider._key, provider._local_pos = ("Old", "Artist"), 134
+    asyncio.run(provider._sample(SimpleNamespace(get_current_session=lambda: None)))
+    assert provider.snapshot() == {"title": "", "artist": "", "album": "", "app": "", "pos": 0, "dur": 0,
+                                   "playing": False, "has_media": False}
+    assert provider._key is None and provider._local_pos == 0
+
+
+@browser
+def test_check_reports_offline_font_and_idle_only_problems(tmp_path: Path) -> None:
+    from neos75screen.service.check import check
+
+    path = tmp_path / "idle_check.html"
+    path.write_text("""<link rel="stylesheet" href="http://127.0.0.1:1/fonts.css">
+        <body><script>window.neos75Update = d => {
+            if (!d.has_media) document.body.style.width = "600px";
+        };</script></body>""", encoding="utf-8")
+    report = check(str(path))
+    assert any("离线" in w and "/fonts.css" in w for w in report["warnings"])
+    assert any("idle content is" in w for w in report["warnings"])
+    assert not any("idle content" in w for w in check(str(path), sample_overrides={})["warnings"])
+    path.write_text("<body><script>window.neos75Update=d=>{if(!d.has_media)throw Error('idle failed')}</script>")
+    assert any("idle failed" in p for p in check(str(path))["problems"])
 
 
 @browser

@@ -340,7 +340,7 @@ class WidgetRunner:
                         self._refresh_cache(tabs, data, 1.0)
                         self._wake.wait(max(0.0, 1.0 - (time.monotonic() - started)))
                         continue
-                    page.evaluate("d => window.neos75Update && window.neos75Update(d)", data)
+                    cdp.update_widget(page, data)
                     raw_png = page.screenshot()
                     force = self._force.is_set()
                     self._force.clear()
@@ -418,8 +418,7 @@ class WidgetRunner:
                 raw_png, img = self._last_png, self._last_frame
             else:
                 tab = tabs[self.pages[i]]
-                tab.evaluate("d => window.neos75Update && window.neos75Update(d)",
-                             {**data, "page_label": library.page_label(i)})
+                cdp.update_widget(tab, {**data, "page_label": library.page_label(i)})
                 raw_png = tab.screenshot()
                 img = None
             try:
@@ -503,22 +502,11 @@ class WidgetRunner:
                 self._file_stamps[path] = self._file_stamp(path.path)
 
     def _open(self, page, widget: library.Widget) -> None:  # noqa: ANN001
-        """Load a widget (once). Some pages keep the network busy (skins, font CSS), so wait for the load
-        event and then give web fonts and Webamp a moment instead of waiting for network idle."""
-        try:
-            page.goto(widget.url, timeout=20 if widget.stem == "hifi_player" else 5)
-        except cdp.CDPError:
-            if widget.stem == "hifi_player":
-                raise
-            # A local file:// page whose external web-font stylesheet stalled: stop waiting and use fallback fonts.
-            with contextlib.suppress(cdp.CDPError):
-                page.send("Page.stopLoading", timeout=2)
-        try:
-            page.wait_for_function("document.fonts && document.fonts.status === 'loaded'", timeout=3)
-            page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
-        except Exception:  # noqa: BLE001 - a slow font is not worth blocking the screen
-            pass
-        time.sleep(2.5 if widget.stem == "hifi_player" else 0.05)  # Webamp needs longer
+        """Open each tab once. Fonts are awaited after injecting the actual page data."""
+        webamp = widget.stem == "hifi_player"
+        page.goto(widget.url, timeout=20 if webamp else 5, allow_pending=not webamp)
+        if webamp:
+            time.sleep(2.5)  # Webamp also loads its skin asynchronously
 
     def _show(self, frame: Image.Image, shown: Image.Image | None) -> bool:
         """Bring the screen from `shown` to `frame`: nothing if equal, region frames for the changed parts
