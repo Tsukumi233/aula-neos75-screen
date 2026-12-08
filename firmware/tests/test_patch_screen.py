@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
+import subprocess
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -29,6 +33,15 @@ def _factory_boot_and_app() -> tuple[bytes, bytes, bytes]:
         (bak / 'app_8000_7F000.bin').read_bytes(),
         (bak / 'config_7F000_80000.bin').read_bytes(),
     )
+
+
+@pytest.fixture(autouse=True)
+def offline_only(monkeypatch):
+    def reject(*args, **kwargs):
+        pytest.fail('offline test attempted live USB access')
+
+    for name in ('find_dfu_device', 'open_dfu_with_driver_help', 'probe_hid_screen', 'enter_dfu_via_hid'):
+        monkeypatch.setattr(patch_screen, name, reject)
 
 
 def test_trial_flag_row_is_tolerated_while_other_bootloader_changes_fail(tmp_path: Path):
@@ -484,7 +497,9 @@ def test_patch_screen_cli_guards_and_dry_run():
     assert rc_restore == 0
 
 
-def test_probe_json_discovers_primary_and_isolated_backups(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+def test_probe_json_discovers_primary_and_isolated_backups(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch):
+    monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, None))
+    monkeypatch.setattr(patch_screen, '_aula_hub_running', lambda: False)
     bl, factory_bytes, cfg = _factory_boot_and_app()
     target = patch.TARGETS[0]
     primary = tmp_path / 'aula_neos75_backup'
@@ -499,11 +514,368 @@ def test_probe_json_discovers_primary_and_isolated_backups(tmp_path: Path, capsy
     rc = patch_screen.main(['--probe-json', '--backup', str(primary)])
     assert rc == 0
     data = __import__('json').loads(capsys.readouterr().out)
+    assert data['supports_backup_free_restore'] is True
     assert data['default_backup_dir'] == str(primary.resolve())
     by_name = {b['name']: b for b in data['backups']}
     assert by_name['aula_neos75_backup']['valid'] is True
     assert by_name[sib_ok.name]['valid'] is True
     assert by_name[sib_bad.name]['valid'] is False
+
+
+@pytest.fixture
+def cloud_stock(monkeypatch):
+    """Use the official file when installed, otherwise exercise the cloud layout with a test-only digest."""
+    target = patch.TARGETS[1]
+    path = REPO / 'firmware' / '.tmp' / 'cloud420.bin'
+    if path.is_file():
+        return patch.check_input(path.read_bytes())
+    data = bytearray(b'\xff' * patch.APP_SIZE)
+    struct.pack_into('<II', data, 0, 0x2000c548, 0x81bd)
+    for _, addr, original, *_ in (*target.hooks, *target.calls):
+        data[addr - patch.BASE:addr - patch.BASE + 4] = bytes.fromhex(original)
+    addr, original = target.init_table
+    data[addr - patch.BASE:addr - patch.BASE + 4] = bytes.fromhex(original)
+    target = replace(target, sha256=hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(patch, 'TARGETS', (patch.TARGETS[0], target))
+    return target, bytes(data)
+
+
+def device_snapshot(target, stock, state):
+    data = bytearray(stock)
+    if state in ('patched', 'stock_with_tail'):
+        data[0x4b000 - patch.BASE:0x4d000 - patch.BASE] = b'\x39' * 0x2000
+    if state == 'patched':
+        for _, address, *_ in (*target.hooks, *target.calls):
+            data[address - patch.BASE:address - patch.BASE + 4] = bytes(4)
+        data[target.init_table[0] - patch.BASE:target.init_table[0] - patch.BASE + 4] = bytes(4)
+    return bytes(data)
+
+
+@pytest.mark.parametrize('build', ['factory', 'cloud'])
+def test_unpatch_only_reverses_exact_slots_and_runtime(build, cloud_stock):
+    target, stock = cloud_stock if build == 'cloud' else (patch.TARGETS[0], _factory_boot_and_app()[1])
+    for state in ('stock', 'stock_with_tail', 'patched'):
+        device = device_snapshot(target, stock, state)
+        assert patch.unpatch_to_stock(device) == (target, stock, state)
+        if state != 'stock':
+            with pytest.raises(ValueError):
+                patch.check_input(device)
+        for off in (0, target.hooks[0][1] - patch.BASE + 4, target.content_end - patch.BASE,
+                    patch.CODE - patch.BASE - 1):
+            broken = bytearray(device)
+            broken[off] ^= 1
+            with pytest.raises(ValueError):
+                patch.unpatch_to_stock(bytes(broken))
+    # A single changed slot is sufficient, even with an erased runtime.
+    one = bytearray(stock)
+    one[target.init_table[0] - patch.BASE + 3] ^= 1
+    assert patch.unpatch_to_stock(bytes(one)) == (target, stock, 'patched')
+    for wrong_size in (stock[:-1], stock + b'\xff', stock[:target.content_end - patch.BASE]):
+        with pytest.raises(ValueError):
+            patch.unpatch_to_stock(wrong_size)
+
+
+@pytest.mark.parametrize(('last_addr', 'end'), [
+    (None, 0x4b000), (0x4b000, 0x4c000), (0x4cfff, 0x4d000), (0x4d000, 0x4e000), (0x7efff, 0x7f000),
+])
+def test_restore_slice_covers_exact_dirty_sectors(last_addr, end):
+    target = patch.TARGETS[0]
+    _, stock, _ = _factory_boot_and_app()
+    device = bytearray(stock)
+    if last_addr:
+        device[last_addr - patch.BASE] = 0
+    image = patch_screen._build_restore_image(stock, bytes(device), target)
+    assert image == stock[:end - patch.BASE]
+    assert image[target.content_end - patch.BASE:] == b'\xff' * (end - target.content_end)
+    device[:len(image)] = image
+    assert hashlib.sha256(device).hexdigest() == target.sha256
+    for bad_stock, bad_device in ((stock[:-1], stock), (stock, stock[:-1]), (stock[:-1] + b'x', stock)):
+        with pytest.raises(ValueError):
+            patch_screen._build_restore_image(bad_stock, bad_device, target)
+
+
+def test_restore_selects_build_and_serial_and_respects_explicit_backup(tmp_path, cloud_stock):
+    boot, stock, cfg = _factory_boot_and_app()
+    target = patch.TARGETS[0]
+    cloud, cloud_bytes = cloud_stock
+    primary = tmp_path / 'backup'
+    patch_screen.ensure_verified_backup(primary, boot, cloud_bytes, cfg, cloud, device_serial='SN')
+    sibling, _ = patch_screen.ensure_verified_backup(primary, boot, stock, cfg, target, device_serial='SN')
+    foreign = tmp_path / 'backup_zzz'
+    patch_screen.ensure_verified_backup(foreign, boot, stock, cfg, target, device_serial='OTHER')
+    device = device_snapshot(target, stock, 'stock_with_tail')
+
+    def resolve(directory, mode, data=device, bl=boot):
+        return patch_screen.resolve_restore_source(data, bl, directory, config=cfg, source_mode=mode,
+                                                   default_backup_dir=primary, dev_serial='SN',
+                                                   allow_unknown_bootloader=False)
+
+    result = resolve(primary, 'auto')
+    assert (result.backup_dir, result.source_kind, result.device_state) == (sibling, 'local_backup', 'stock_with_tail')
+    assert result.ref_boot == boot and result.stock_app == stock and not result.backup_saved_new
+    with pytest.raises(ValueError, match='跨构建'):
+        resolve(primary, 'backup')
+    with pytest.raises(ValueError, match='跨构建'):
+        resolve(sibling, 'auto', cloud_bytes)
+    with pytest.raises(ValueError, match='序列号'):
+        resolve(foreign, 'auto')
+    missing = tmp_path / 'missing'
+    for mode in ('auto', 'backup'):
+        with pytest.raises(ValueError, match='缺少必要文件'):
+            resolve(missing, mode)
+    for directory, created in ((missing, True), (sibling, False)):
+        result = resolve(directory, 'unpatch')
+        assert result.source_kind == 'flash_unpatch' and result.backup_saved_new == created
+        assert result.backup_dir == directory and result.stock_app == stock
+    # Unknown device content can be repaired with the selected validated backup only.
+    corrupt = bytes([stock[0] ^ 1]) + stock[1:]
+    assert resolve(sibling, 'backup', corrupt).device_state == 'unknown'
+    with pytest.raises(ValueError, match='指定这台设备'):
+        resolve(sibling, 'unpatch', corrupt)
+    bad_boot = bytearray(boot)
+    bad_boot[0x100] ^= 1
+    with pytest.raises(ValueError, match='Bootloader'):
+        resolve(missing, 'unpatch', bl=bytes(bad_boot))
+
+
+def test_offline_restore_from_patch_dump_and_trimmed_release(tmp_path, capsys):
+    _, stock, _ = _factory_boot_and_app()
+    target = patch.TARGETS[0]
+    image, _ = patch.build(stock, 'release', tmp_path / 'build')
+    path = tmp_path / 'patched.bin'
+    for data in (image, image.ljust(patch.APP_SIZE, b'\xff')):
+        path.write_bytes(data)
+        assert patch_screen.main(['--dry-run', '--restore', '--restore-source', 'unpatch', '--input', str(path)]) == 0
+        payload = json.loads(capsys.readouterr().out.split('\n', 1)[1])
+        assert payload['device_state'] == 'patched'
+        assert payload['sha256'] == target.sha256 and payload['sectors'] == 69
+    for mode in ('unpatch', 'backup', 'invalid'):
+        with pytest.raises(SystemExit) as exc:
+            patch_screen.main(['--dry-run', '--restore-source', mode])
+        assert exc.value.code == 2
+
+
+@pytest.fixture
+def run_firmware_job(tmp_path, monkeypatch):
+    """Run main's real JSONL, archive, confirmation, recovery and silence paths against memory."""
+    boot, stock, config = _factory_boot_and_app()
+    target = patch.TARGETS[0]
+    backup = tmp_path / 'backup'
+    lock = tmp_path / 'home' / 'flashing.lock'
+    monkeypatch.setenv('NEOS75_HOME', str(lock.parent))
+    monkeypatch.setattr(patch_screen, 'DEFAULT_BACKUP_DIR', backup)
+    monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, True))
+    monkeypatch.setattr(patch_screen, 'ensure_toolchain_ready', lambda: None)
+    dev = SimpleNamespace(iSerialNumber=1, serial_number='SN')
+    monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, dev))
+
+    def run(state='patched', *, args=('--restore',), existing=False, tamper=False, reply='confirm',
+            fail_once=False):
+        if existing:
+            patch_screen.ensure_verified_backup(backup, boot, stock, config, target, device_serial='SN')
+        device = device_snapshot(target, stock, state)
+        if state == 'unknown':
+            device = b'x' + device[1:]
+        memory = bytearray(boot + device + config)
+        writes = []
+        now = 0
+        probes = []
+        resumes = []
+
+        def sleep(seconds):
+            nonlocal now
+            assert lock.exists()
+            now += seconds
+
+        def probe():
+            assert lock.exists() and now >= 20
+            probes.append(now)
+            return dict(model='Neos75', build=target.build_string, realtime='--restore' not in args,
+                        flags=127, proto_version=2, patch_version=3)
+
+        def resume(client, was_running):
+            assert was_running and not lock.exists()
+            resumes.append(now)
+
+        class MemorySession:
+            def __init__(self, backend, device, plan=None):
+                assert device is dev
+                self.gate = dfu_flash.Gate(plan)
+
+            def read(self, address, length):
+                return bytes(memory[address:address + length])
+
+            def validate(self):
+                self.gate.descriptors_ok = True
+
+            def idle(self):
+                pass
+
+            def close(self):
+                pass
+
+            def write(self, on_progress=None):
+                assert lock.exists() and self.gate.descriptors_ok
+                plan = self.gate.plan
+                writes.append(plan.image)
+                self.gate.erase_attempted = True
+                if fail_once and len(writes) == 1:
+                    memory[patch.BASE:patch.BASE + dfu_flash.SECTOR] = b'\xff' * dfu_flash.SECTOR
+                    raise OSError('模拟擦除后掉线')
+                memory[patch.BASE:plan.end] = plan.padded
+                self.gate.verify(self.read(patch.BASE, len(plan.padded)))
+                self.gate.manifest_attempted = True
+
+        class Output(io.StringIO):
+            def write(self, line):
+                event = json.loads(line)
+                if event['type'] == 'prompt' and event['kind'] == 'confirm_write':
+                    directory = Path(event['details']['backup_dir'])
+                    # The permanent backup must already exist, including for first-time reconstruction.
+                    assert (directory / 'app_8000_7F000.bin').read_bytes() == stock
+                    if tamper:
+                        (directory / 'app_8000_7F000.bin').write_bytes(device)
+                return super().write(line)
+
+        output = Output()
+        monkeypatch.setattr(sys, 'stdout', output)
+        monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps({'id': 'p1', 'action': reply}) + '\n'))
+        monkeypatch.setattr(patch_screen, 'time', SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+        monkeypatch.setattr(patch_screen, 'probe_hid_screen', probe)
+        monkeypatch.setattr(patch_screen, 'resume_service', resume)
+        monkeypatch.setattr(patch_screen, 'open_dfu_with_driver_help', lambda: (None, dev, MemorySession(None, dev)))
+        monkeypatch.setattr(dfu_flash, 'Session', MemorySession)
+        rc = patch_screen.main(['--gui-json', *args])
+        events = [json.loads(line) for line in output.getvalue().splitlines()]
+        assert resumes == [20 if writes else 0]
+        assert memory[:patch.BASE] == boot and memory[dfu_flash.LIMIT:] == config
+        return SimpleNamespace(rc=rc, terminal=events[-1], prompts=[e for e in events if e['type'] == 'prompt'],
+                               writes=writes, app=bytes(memory[patch.BASE:dfu_flash.LIMIT]), probes=probes,
+                               stock=stock, backup=backup)
+    return run
+
+
+@pytest.mark.parametrize(('state', 'existing', 'source', 'sectors'), [
+    ('patched', False, 'flash_unpatch', 69), ('patched', True, 'local_backup', 69),
+    ('stock_with_tail', False, 'flash_unpatch', 69), ('stock', True, 'local_backup', 67),
+])
+def test_gui_restore_confirm_write_and_silence(run_firmware_job, state, existing, source, sectors):
+    args = ('--restore', '--force') if state == 'stock' else ('--restore',)
+    r = run_firmware_job(state, existing=existing, args=args)
+    assert r.rc == 0 and r.terminal['mode'] == 'restore' and r.probes == [20]
+    assert r.app == r.stock and len(r.writes) == 1
+    assert len(r.writes[0]) == sectors * dfu_flash.SECTOR
+    prompt, = r.prompts
+    if state == 'stock_with_tail':
+        assert '尾部' in prompt['message']
+    for payload in (prompt['details'], r.terminal):
+        assert payload['restore_source'] == source and payload['restore_source_label']
+        assert payload['device_state'] == state and payload['sectors'] == sectors
+        assert payload['sha256'] == payload['stock_sha256'] == patch.TARGETS[0].sha256
+        assert payload['write_sha256'] == hashlib.sha256(r.writes[0]).hexdigest()
+        assert payload['range'] == f'0x08000..0x{patch.BASE + len(r.writes[0]) - 1:05X}'
+        assert payload['backup_dir'] == str(r.backup)
+    assert patch_screen.verify_backup_dir(r.backup, expected_serial='SN', require_manifest=True)[2] == r.stock
+
+
+@pytest.mark.parametrize('existing', [False, True])
+def test_gui_refuses_backup_changed_during_confirmation(run_firmware_job, existing):
+    r = run_firmware_job(existing=existing, tamper=True)
+    assert r.rc == 1 and r.terminal['type'] == 'error'
+    assert len(r.prompts) == 1 and not r.writes and not r.probes
+
+
+@pytest.mark.parametrize(('state', 'reply', 'terminal'), [
+    ('stock', 'confirm', 'already_stock'), ('patched', 'cancel', 'cancelled'), ('patched', 'continue', 'cancelled'),
+])
+def test_gui_restore_skips_erase(run_firmware_job, state, reply, terminal):
+    r = run_firmware_job(state, reply=reply)
+    assert r.rc == 0 and r.terminal['mode'] == terminal and not r.writes and not r.probes
+    assert len(r.prompts) == (0 if state == 'stock' else 1)
+    if state == 'stock':
+        assert r.terminal['sectors'] == 0 and r.terminal['write_sha256'] is None
+
+
+def test_gui_unknown_device_without_backup_stops_before_confirmation(run_firmware_job):
+    r = run_firmware_job('unknown')
+    assert r.rc == 1 and '原厂备份' in r.terminal['message']
+    assert not r.writes and not r.prompts and not r.backup.exists()
+
+
+def test_gui_archive_failure_stops_before_confirmation(run_firmware_job, monkeypatch):
+    def fail_publish(staged, destination):
+        assert (staged / 'backup_meta.json').is_file()
+        raise OSError('模拟备份发布失败')
+
+    monkeypatch.setattr(patch_screen.os, 'replace', fail_publish)
+    r = run_firmware_job()
+    assert r.rc == 1 and '备份发布失败' in r.terminal['message']
+    assert not r.writes and not r.prompts and not r.backup.exists()
+    assert not list(r.backup.parent.glob('.backup.staging_*'))
+
+
+def test_gui_restore_rollback_uses_identical_minimal_image(run_firmware_job):
+    r = run_firmware_job(fail_once=True)
+    image = r.stock[:0x4d000 - patch.BASE]
+    assert r.rc == 1 and '已自动恢复原厂固件' in r.terminal['message']
+    assert r.writes == [image, image] and r.app == r.stock and not r.probes
+
+
+def test_gui_repatch_after_official_overwrite(run_firmware_job):
+    r = run_firmware_job('stock_with_tail', args=())
+    assert r.rc == 0 and r.terminal['mode'] == 'patch' and r.probes == [20]
+    assert patch_screen.verify_backup_dir(r.backup, expected_serial='SN', require_manifest=True)[2] == r.stock
+    image, = r.writes
+    assert hashlib.sha256(image).hexdigest() == patch.TARGETS[0].approved_release_sha256
+    assert patch.unpatch_to_stock(r.app) == (patch.TARGETS[0], r.stock, 'patched')
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='requires Node for Electron IPC contract')
+def test_electron_restore_ipc_validates_and_forwards_options():
+    # Register the actual IPC handlers. Stub Electron lifecycle, filesystem and spawn so no job can start.
+    script = r"""
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const path = require('node:path');
+const vm = require('node:vm');
+const handlers = new Map();
+const frame = {};
+const winStub = { isDestroyed: () => false, webContents: { mainFrame: frame, send() {} } };
+let argv;
+let proc;
+function spawn(py, args) {
+  argv = Array.from(args);
+  proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+  return proc;
+}
+const app = { requestSingleInstanceLock: () => false, quit() {} };
+const fs = { existsSync: () => true, mkdirSync() {}, statSync(p) {
+  if (p === path.resolve('missing')) throw Error('missing');
+  return { isDirectory: () => p === path.resolve('backup') };
+} };
+const modules = { electron: { app, ipcMain: { handle: (k, f) => handlers.set(k, f) } },
+                  fs, child_process: { spawn } };
+const ctx = vm.createContext({ require: k => modules[k] || require(k), __dirname: path.resolve('app'),
+                               winStub, process: { platform: 'win32', argv: [], env: { NEOS75_HOME: 'home' } } });
+vm.runInContext(require('node:fs').readFileSync('app/main.js', 'utf8') + '\nwin = winStub;', ctx);
+const start = (opts, senderFrame = frame) => handlers.get('firmware-start')({ senderFrame }, { mode: 'restore', ...opts });
+assert.equal(start({}, {}).ok, false);
+for (const opts of [{ restoreSource: 'invalid' }, { restoreSource: null }, { backupDir: 1 },
+                    { backupDir: 'missing' }, { backupDir: 'file' }, { mode: 'patch', restoreSource: 'backup' }]) {
+  assert.equal(start(opts).ok, false);
+}
+assert.equal(argv, undefined);
+for (const opts of [{}, { restoreSource: 'auto', backupDir: '  ' }, { restoreSource: 'backup' },
+                    { restoreSource: 'unpatch' }, { restoreSource: 'backup', backupDir: 'backup' }]) {
+  assert.equal(start(opts).ok, true);
+  const expected = ['--gui-json', '--restore', '--restore-source', opts.restoreSource || 'auto'];
+  if (opts.backupDir?.trim()) expected.push('--backup', path.resolve(opts.backupDir));
+  assert.deepEqual(argv.slice(2), expected);
+  proc.emit('exit', 0);
+}
+"""
+    subprocess.run(['node', '-e', script], cwd=REPO, check=True)
 
 
 def test_gui_bridge_jsonl_framing_and_prompt_roundtrip():

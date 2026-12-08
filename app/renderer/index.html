@@ -187,10 +187,10 @@
       <div class="view-head">
         <div>
           <h2>屏幕固件</h2>
-          <p class="dim">一键刷入实时屏幕固件以解锁 14 套实时页面与自定义网页；先自动备份原厂，仅擦写 App 区，随时可无损恢复。</p>
+          <p class="dim">一键刷入实时屏幕固件以解锁 14 套实时页面与自定义网页；随时支持一键无损还原原厂固件（无本机备份亦可从闪存校验还原）。</p>
         </div>
         <div class="view-tools">
-          <button class="pill" id="fw-btn-refresh">刷新状态</button>
+          <button type="button" class="pill" id="fw-btn-refresh">刷新状态</button>
         </div>
       </div>
 
@@ -205,21 +205,23 @@
               <p class="fw-desc dim" id="fw-state-desc">正在检查键盘屏幕与本地备份状态…</p>
             </div>
             <div class="fw-hero-actions">
-              <button class="pill primary" id="fw-btn-patch">一键刷入实时屏幕固件</button>
-              <button class="pill" id="fw-btn-restore" disabled>无损恢复原厂固件</button>
-              <button class="pill ghost hidden" id="fw-btn-cancel">取消</button>
+              <button type="button" class="pill primary" id="fw-btn-patch">一键刷入实时屏幕固件</button>
+              <button type="button" class="pill" id="fw-btn-restore" disabled>一键还原原厂固件</button>
+              <button type="button" class="pill ghost hidden" id="fw-btn-cancel">取消</button>
             </div>
           </div>
           <div class="fw-opts-row" id="fw-opts-row">
             <label class="check hidden" id="fw-force-wrap"><input type="checkbox" id="fw-force"> 强制重新刷写（即使已是最新）</label>
             <div class="fw-backup-pick hidden" id="fw-backup-pick">
-              <span class="dim">恢复用原厂备份：</span>
-              <select class="field narrow-select" id="fw-backup-select"></select>
+              <label for="fw-backup-select" class="dim">还原原厂来源：</label>
+              <select class="field fw-restore-select" id="fw-backup-select" aria-describedby="fw-restore-hint"></select>
+              <button type="button" class="pill ghost" id="fw-btn-pick-backup">选择备份目录…</button>
             </div>
           </div>
+          <p class="dim fw-restore-hint hidden" id="fw-restore-hint"></p>
           <div class="fw-guards">
-            <span>① 自动全量备份原厂（永不覆盖）</span>
-            <span>② 仅写入 App 区（不动 Bootloader / Config）</span>
+            <span>① 自动备份原厂（无备份亦可从闪存无损剥离并校验 SHA-256 还原）</span>
+            <span>② 仅擦写 App 必要扇区（不动 Bootloader / Config）</span>
             <span>③ 逐字节回读校验 + 异常自动回滚</span>
           </div>
         </div>
@@ -229,16 +231,16 @@
             <h3 id="fw-job-title">正在准备…</h3>
             <span class="chip" id="fw-job-step">0 / 6</span>
           </div>
-          <div class="fw-stepper" id="fw-stepper"></div>
+          <ol class="fw-stepper" id="fw-stepper" aria-label="固件操作步骤"></ol>
           <div class="fw-progress hidden" id="fw-progress">
-            <div class="fw-progress-bar"><i id="fw-progress-fill"></i></div>
+            <div class="fw-progress-bar" id="fw-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="fw-progress-fill"></i></div>
             <div class="fw-progress-meta">
               <span id="fw-progress-text"></span>
               <span class="dim" id="fw-progress-pct">0%</span>
             </div>
           </div>
-          <div class="fw-prompt hidden" id="fw-prompt"></div>
-          <div class="fw-result hidden" id="fw-result"></div>
+          <div class="fw-prompt hidden" id="fw-prompt" role="alert"></div>
+          <div class="fw-result hidden" id="fw-result" role="status" aria-live="polite"></div>
           <details class="fw-log-details" id="fw-log-details">
             <summary class="dim">查看详细日志</summary>
             <pre class="fw-log" id="fw-log"></pre>
@@ -252,10 +254,10 @@
             <div class="fw-backups" id="fw-backups"></div>
           </div>
           <div class="panel info-card">
-            <h3>支持的原厂屏幕固件</h3>
-            <p class="dim">刷写前会自动从键盘闪存读取并比对原厂构建，未适配的新版本会在只读备份后安全中止写入，绝不盲刷。</p>
+            <h3>支持的原厂屏幕固件与防变砖说明</h3>
+            <p class="dim">刷写与还原前都会先读取键盘闪存并比对官方构建 SHA-256，未适配的新版本会在只读备份后安全中止写入，绝不盲刷。</p>
             <div class="fw-targets" id="fw-targets"></div>
-            <p class="dim fw-foot-note">请通过 USB 数据线直连电脑刷写（2.4G / 蓝牙模式无法传输 DFU），刷写前请先退出 Aula Hub。</p>
+            <p class="dim fw-foot-note">请通过 USB 数据线直连电脑操作（2.4G / 蓝牙模式无法传输 DFU），操作前请先退出 Aula Hub。本补丁保留原厂 DFU 入口与板级签名，也兼容直接用官方 Aula Hub 覆盖刷回原厂（需先退出本软件）。</p>
           </div>
         </div>
       </div>

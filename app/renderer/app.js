@@ -16,7 +16,7 @@ const THEMES = [
 ];
 const S = { info: null, base: "", token: "", status: null, widgets: [], pages: [], filter: "all", drawer: null,
             frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, updateInfo: null, fwProbe: null,
-            fwJob: null, view: null, themePref: document.documentElement.dataset.themePref || "hades" };
+            fwJob: null, fwCustomBackupDir: null, view: null, themePref: document.documentElement.dataset.themePref || "hades" };
 
 const RUNNER = { stopped: ["已停止", ""], starting: ["启动中…", "warn"], running: ["运行中", "ok"], waiting: ["等待设备", "warn"],
                  stopping: ["停止中…", "warn"], error: ["出错", "err"] };
@@ -683,10 +683,39 @@ const FW_STEP_NAMES_PATCH = [
 const FW_STEP_NAMES_RESTORE = [
   "检查服务与冲突程序",
   "探测屏幕并进入 DFU",
-  "全量只读备份与校验",
+  "只读快照与原厂校验",
   "写回原厂与全量回读",
   "20 秒静默重启并验收",
 ];
+
+function pathBaseName(p) {
+  const parts = String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/);
+  return parts[parts.length - 1] || String(p || "");
+}
+
+function describeRestoreSelection(val, validBackups) {
+  if (!val || val === "auto") {
+    return validBackups.length > 0
+      ? "自动模式：优先匹配与当前键盘型号一致的本机原厂备份；若换机或无匹配备份，自动从键盘闪存无损剥离补丁并核验官方完整 SHA-256 后还原。"
+      : "自动无损模式：本机暂无原厂备份时，直接从键盘闪存无损剥离 12 处补丁并核验官方完整 SHA-256，归档备份后仅擦写必要扇区（约 69 扇区）还原。";
+  }
+  if (val === "unpatch") {
+    return "闪存剥离模式：忽略本机旧备份，直接读取当前设备闪存并无损还原 12 处挂钩与尾扇区，仅在完整 SHA-256 100% 匹配官方原厂时才允许写入。";
+  }
+  if (val.startsWith("backup:") || val.startsWith("custom:")) {
+    return `指定备份目录：${val.slice(7)}（写入前会严格核验 Bootloader、构建版本与完整 SHA-256，防跨版本误刷）。`;
+  }
+  return "";
+}
+
+function updateRestoreHint() {
+  const sel = $("#fw-backup-select"), hint = $("#fw-restore-hint");
+  if (!sel || !hint) return;
+  const validBackups = ((S.fwProbe && S.fwProbe.backups) || []).filter(b => b.valid);
+  const text = describeRestoreSelection(sel.value, validBackups);
+  hint.textContent = text;
+  hint.classList.toggle("hidden", !text || $("#fw-backup-pick").classList.contains("hidden"));
+}
 
 async function refreshFirmwareStatus() {
   if (!window.neos || !window.neos.firmwareStatus) return;
@@ -721,12 +750,13 @@ function renderFirmwareView() {
 
   const badge = $("#fw-state-badge"), buildTxt = $("#fw-build-text"), desc = $("#fw-state-desc");
   const btnPatch = $("#fw-btn-patch"), btnRestore = $("#fw-btn-restore"), btnCancel = $("#fw-btn-cancel");
-  const forceWrap = $("#fw-force-wrap"), forceChk = $("#fw-force");
-  const bkPick = $("#fw-backup-pick"), bkSelect = $("#fw-backup-select");
+  const forceWrap = $("#fw-force-wrap");
+  const bkPick = $("#fw-backup-pick"), bkSelect = $("#fw-backup-select"), btnPickBk = $("#fw-btn-pick-backup");
   if (!badge) return;
 
   const validBackups = ((probe && probe.backups) || []).filter(b => b.valid);
   const supported = !!(probe && probe.supported);
+  const canBackupFreeRestore = !!(probe && probe.supports_backup_free_restore);
   const isPatchedLatest = !sim && dev.state === "connected" && dev.realtime !== false && caps.flags === 127;
   const isStock = !sim && dev.state === "connected" && dev.realtime === false;
   const inDfu = !sim && !!(probe && probe.dfu_present);
@@ -738,7 +768,7 @@ function renderFirmwareView() {
     if (probe.platform === "darwin") {
       badgeText = "macOS 提示";
       badgeCls = "warn";
-      descText = "屏幕固件刷写仅需在 Windows 电脑上执行一次（因为 DFU 驱动与一键工具基于 Windows）。刷完后直接插回 Mac 即可流畅使用全部实时屏幕页面。";
+      descText = "屏幕固件刷写与还原仅需在 Windows 电脑上执行（因为 DFU 驱动与一键工具基于 Windows）。刷完后直接插回 Mac 即可流畅使用全部实时屏幕页面。";
     } else {
       badgeText = "暂不支持";
       badgeCls = "err";
@@ -747,19 +777,19 @@ function renderFirmwareView() {
   } else if (sim) {
     badgeText = "模拟设备模式";
     badgeCls = "warn";
-    descText = "当前运行在模拟设备模式（--fake），不会访问真实键盘或刷写闪存。正常启动应用并 USB 有线连接键盘后即可一键刷写。";
+    descText = "当前运行在模拟设备模式（--fake），不会访问真实键盘或刷写闪存。正常启动应用并 USB 有线连接键盘后即可一键刷写或还原原厂。";
   } else if (running) {
-    badgeText = job.mode === "restore" ? "正在恢复原厂…" : "正在刷写固件…";
+    badgeText = job.mode === "restore" ? "正在还原原厂…" : "正在刷写固件…";
     badgeCls = "warn";
     descText = job.title || "请保持 USB 有线连接，不要拔掉键盘。";
   } else if (inDfu) {
     badgeText = "已处于 DFU 刷机模式";
     badgeCls = "warn";
-    descText = "检测到键盘屏幕已处于 DFU 刷机模式（5542:1000），可直接点击一键刷入实时固件或无损恢复原厂备份。";
+    descText = "检测到键盘屏幕已处于 DFU 刷机模式（5542:1000），可直接点击一键刷入实时固件或一键还原原厂固件。";
   } else if (isPatchedLatest) {
     badgeText = "已解锁实时屏幕（最新版）";
     badgeCls = "ok";
-    descText = `屏幕已运行实时补丁（第 ${caps.patch_version || 3} 版，flags=127），所有自定义页面与旋钮功能均已解锁。无需重复刷写，随时可无损恢复原厂。`;
+    descText = `屏幕已运行实时补丁（第 ${caps.patch_version || 3} 版，flags=127），所有自定义页面与旋钮功能均已解锁。如需恢复出厂屏幕，随时可点击「一键还原原厂固件」（无本机备份亦可无损还原）。`;
   } else if (isStock) {
     badgeText = "原厂固件 · 可一键升级";
     badgeCls = "accent";
@@ -767,7 +797,7 @@ function renderFirmwareView() {
   } else if (dev.state === "connected") {
     badgeText = "屏幕已连接";
     badgeCls = "ok";
-    descText = "点击「一键刷入实时屏幕固件」会自动检测屏幕当前状态、保存原厂备份并刷入最新 Release 补丁。";
+    descText = "点击「一键刷入实时屏幕固件」会自动检测屏幕状态、保存原厂备份并刷入最新补丁；随时也可点击「一键还原原厂固件」恢复出厂状态。";
   } else {
     badgeText = "未检测到有线屏幕";
     badgeCls = "";
@@ -781,25 +811,39 @@ function renderFirmwareView() {
 
   btnPatch.textContent = isPatchedLatest ? "重新校验 / 升级固件" : "一键刷入实时屏幕固件";
   btnPatch.disabled = !supported || sim || running;
-  btnRestore.disabled = !supported || sim || running || validBackups.length === 0;
+  btnRestore.disabled = !supported || sim || running || (!canBackupFreeRestore && validBackups.length === 0);
   btnCancel.classList.toggle("hidden", !running);
   btnCancel.disabled = !!(job && job.writing && !job.prompt);
   btnCancel.title = btnCancel.disabled ? "正在安全写入或等待重启静默期，为保护设备不能强制中止" : "";
   forceWrap.classList.toggle("hidden", !isPatchedLatest || running);
 
-  if (validBackups.length > 0) {
+  const showRestorePicker = supported && !sim && (canBackupFreeRestore || validBackups.length > 0);
+  if (showRestorePicker) {
     const prev = bkSelect.value;
-    bkSelect.replaceChildren(...validBackups.map(b => {
-      const op = el("option", null, `${b.name}（${b.build_string || b.target}）`);
-      op.value = b.path;
-      return op;
-    }));
-    if (prev && validBackups.some(b => b.path === prev)) bkSelect.value = prev;
-    bkPick.classList.toggle("hidden", validBackups.length === 0);
+    const opts = [];
+    const addOpt = (val, text) => { const op = el("option", null, text); op.value = val; opts.push(op); };
+    addOpt("auto", validBackups.length > 0
+      ? "自动选择（优先本机原厂备份，无匹配时从闪存无损还原）"
+      : "自动无损还原（从设备闪存剥离补丁并校验官方 SHA-256）");
+    for (const b of validBackups) {
+      addOpt(`backup:${b.path}`, `本机备份：${b.name}（${b.build_string || b.target}）`);
+    }
+    if (S.fwCustomBackupDir && !validBackups.some(b => b.path === S.fwCustomBackupDir)) {
+      addOpt(`custom:${S.fwCustomBackupDir}`, `自定义备份目录：${pathBaseName(S.fwCustomBackupDir)}`);
+    }
+    if (canBackupFreeRestore) {
+      addOpt("unpatch", "强制从键盘闪存无损剥离（忽略本机旧备份）");
+    }
+    bkSelect.replaceChildren(...opts);
+    if (prev && opts.some(o => o.value === prev)) bkSelect.value = prev;
+    else bkSelect.value = "auto";
+    bkPick.classList.remove("hidden");
     bkSelect.disabled = running;
+    if (btnPickBk) btnPickBk.disabled = running;
   } else {
     bkPick.classList.add("hidden");
   }
+  updateRestoreHint();
 
   // Active / last job panel
   const jobPanel = $("#fw-job");
@@ -808,7 +852,7 @@ function renderFirmwareView() {
   } else {
     jobPanel.classList.remove("hidden");
     const names = job.mode === "restore" ? FW_STEP_NAMES_RESTORE : FW_STEP_NAMES_PATCH;
-    $("#fw-job-title").textContent = job.title || (job.mode === "restore" ? "恢复原厂固件" : "刷入实时屏幕固件");
+    $("#fw-job-title").textContent = job.title || (job.mode === "restore" ? "还原原厂固件" : "刷入实时屏幕固件");
     $("#fw-job-step").textContent = `${job.step || 0} / ${job.total || names.length}`;
 
     const isErr = !job.active && job.result && job.result.type === "error";
@@ -818,7 +862,8 @@ function renderFirmwareView() {
       let cls = "fw-step";
       if (isOk || (job.step > num)) cls += " done";
       else if (job.step === num) cls += isErr ? " err" : " active";
-      const item = el("div", cls);
+      const item = el("li", cls);
+      if (!isOk && !isErr && job.step === num) item.setAttribute("aria-current", "step");
       item.append(el("span", "fw-step-num", isOk || job.step > num ? "✓" : String(num)), el("span", null, label));
       return item;
     }));
@@ -827,9 +872,12 @@ function renderFirmwareView() {
     if (job.progress && job.active) {
       pWrap.classList.remove("hidden");
       const pct = Math.max(0, Math.min(100, Number(job.progress.percent) || 0));
+      const pctRound = Math.round(pct);
       $("#fw-progress-fill").style.width = `${pct}%`;
+      const pBar = $("#fw-progress-bar");
+      if (pBar) pBar.setAttribute("aria-valuenow", String(pctRound));
       $("#fw-progress-text").textContent = job.progress.detail || "";
-      $("#fw-progress-pct").textContent = `${Math.round(pct)}%`;
+      $("#fw-progress-pct").textContent = `${pctRound}%`;
     } else {
       pWrap.classList.add("hidden");
     }
@@ -847,32 +895,33 @@ function renderFirmwareView() {
         const dl = el("dl", "facts wide fw-confirm-facts");
         const addF = (k, v) => dl.append(el("dt", null, k), el("dd", null, v));
         if (det.build_string) addF("识别固件", `${det.target}（${det.build_string}）`);
+        if (det.restore_source_label) addF("还原来源", det.restore_source_label);
+        if (det.device_state === "stock_with_tail") addF("闪存状态", "已运行原厂代码，尾部存在残留扇区，本次将彻底清零");
         if (det.backup_dir) addF("原厂备份", det.backup_dir);
-        if (det.range) addF("写入范围", `${det.range}（仅 App 区，共 ${det.sectors} 扇区）`);
-        if (det.sha256) addF("核验摘要", det.sha256);
+        if (det.range) addF("写入范围", `${det.range}（仅 App 必要扇区，共 ${det.sectors} 扇区）`);
+        const fullSha = det.stock_sha256 || det.sha256;
+        if (fullSha) addF(det.mode === "restore" ? "原厂校验" : "核验摘要", fullSha);
+        if (det.write_sha256 && det.write_sha256 !== fullSha) addF("切片校验", det.write_sha256);
         children.push(dl);
       }
       const actRow = el("div", "fw-prompt-actions");
+      const mkBtn = (cls, text, fn) => { const b = el("button", cls, text); b.type = "button"; b.onclick = fn; return b; };
       if (pr.kind === "zadig") {
-        const openZ = el("button", "pill", "打开 Zadig 官网");
-        openZ.onclick = () => window.neos.openZadig();
-        const cont = el("button", "pill primary", "已安装 WinUSB，继续重试");
-        cont.onclick = () => replyFirmware("continue");
-        const cancel = el("button", "pill ghost", "取消");
-        cancel.onclick = () => replyFirmware("cancel");
-        actRow.append(openZ, cont, cancel);
+        actRow.append(
+          mkBtn("pill", "打开 Zadig 官网", () => window.neos.openZadig()),
+          mkBtn("pill primary", "已安装 WinUSB，继续重试", () => replyFirmware("continue")),
+          mkBtn("pill ghost", "取消", () => replyFirmware("cancel")),
+        );
       } else if (pr.kind === "aula_hub") {
-        const cont = el("button", "pill primary", "我已退出 Aula Hub，继续");
-        cont.onclick = () => replyFirmware("continue");
-        const cancel = el("button", "pill ghost", "取消");
-        cancel.onclick = () => replyFirmware("cancel");
-        actRow.append(cont, cancel);
+        actRow.append(
+          mkBtn("pill primary", "我已退出 Aula Hub，继续", () => replyFirmware("continue")),
+          mkBtn("pill ghost", "取消", () => replyFirmware("cancel")),
+        );
       } else {
-        const ok = el("button", "pill primary", det.mode === "restore" ? "确认恢复原厂固件" : "确认安全写入补丁");
-        ok.onclick = () => replyFirmware("confirm");
-        const cancel = el("button", "pill ghost", "取消（不擦写设备）");
-        cancel.onclick = () => replyFirmware("cancel");
-        actRow.append(ok, cancel);
+        actRow.append(
+          mkBtn("pill primary", det.mode === "restore" ? "确认还原原厂固件" : "确认安全写入补丁", () => replyFirmware("confirm")),
+          mkBtn("pill ghost", "取消（不擦写设备）", () => replyFirmware("cancel")),
+        );
       }
       children.push(actRow);
       promptBox.replaceChildren(...children);
@@ -886,16 +935,26 @@ function renderFirmwareView() {
       const ok = job.result.type === "done" && job.result.mode !== "cancelled";
       const cancelled = job.result.type === "done" && job.result.mode === "cancelled";
       resBox.className = `fw-result ${ok ? "ok" : cancelled ? "warn" : "err"}`;
+      resBox.setAttribute("role", ok || cancelled ? "status" : "alert");
+      resBox.setAttribute("aria-live", ok || cancelled ? "polite" : "assertive");
       const parts = [el("div", "fw-result-title", ok ? "操作成功" : cancelled ? "已安全取消" : "操作未完成")];
       parts.push(el("p", null, job.result.summary || job.result.message || ""));
+      if (ok && job.result.restore_source_label) {
+        const metaPieces = [`来源：${job.result.restore_source_label}`];
+        if (job.result.sectors) metaPieces.push(`擦写 ${job.result.sectors} 扇区（${job.result.range || ""}）`);
+        if (job.result.stock_sha256) metaPieces.push(`原厂 SHA-256：${String(job.result.stock_sha256).slice(0, 16)}…`);
+        parts.push(el("p", "dim", metaPieces.join(" · ")));
+      }
       const btns = el("div", "fw-prompt-actions");
       if (job.result.backup_dir) {
         const openBk = el("button", "pill", "打开原厂备份目录");
+        openBk.type = "button";
         openBk.onclick = () => window.neos.openPath(job.result.backup_dir);
         btns.append(openBk);
       }
       if (ok && (job.result.mode === "patch" || job.result.mode === "already_latest")) {
         const goScr = el("button", "pill primary", "前往屏幕页面 →");
+        goScr.type = "button";
         goScr.onclick = () => showView("screen");
         btns.append(goScr);
       }
@@ -917,13 +976,19 @@ function renderFirmwareView() {
       ? "已就绪（Arm GNU 14.3.Rel1）"
       : "首次刷写时自动下载并校验 SHA-256（约 250 MB，永久缓存）");
     addE("备份目录", (probe && probe.default_backup_dir) || "~/Tools/aula_neos75_backup");
-    if (probe && probe.aula_hub_running) addE("冲突检测", "检测到 Aula Hub 正在运行，刷写前请先退出");
+    if (canBackupFreeRestore) {
+      addE("免备份还原", "已支持（换电脑或删了备份也能从键盘闪存无损剥离并核验官方 SHA-256 还原）");
+    }
+    if (probe && probe.aula_hub_running) addE("冲突检测", "检测到 Aula Hub 正在运行，刷写/还原前请先退出");
   }
   const bkList = $("#fw-backups");
   if (bkList) {
     const items = (probe && probe.backups) || [];
     if (!items.length) {
-      bkList.replaceChildren(el("p", "dim", "尚无原厂备份：首次刷写时会自动全量只读备份并校验完整性。"));
+      bkList.replaceChildren(el("p", "dim",
+        canBackupFreeRestore
+          ? "本机尚无已保存备份：首次刷入会自动全量备份；即使没有本机备份，也可直接点击上方「一键还原原厂固件」从闪存无损还原。"
+          : "尚无原厂备份：首次刷写时会自动全量只读备份并校验完整性。"));
     } else {
       bkList.replaceChildren(...items.map(b => {
         const row = el("div", "fw-bk-row");
@@ -933,6 +998,7 @@ function renderFirmwareView() {
           el("div", "dim", b.valid ? `${b.build_string || b.target}${b.saved_at ? ` · ${b.saved_at}` : ""}` : (b.error || "文件不完整"))
         );
         const btn = el("button", "pill ghost", "打开目录");
+        btn.type = "button";
         btn.onclick = () => window.neos.openPath(b.path);
         row.append(left, btn);
         return row;
@@ -958,14 +1024,25 @@ function renderFirmwareView() {
 async function startFirmware(mode) {
   if (!window.neos || !window.neos.firmwareStart) return;
   const force = mode === "patch" && $("#fw-force") && $("#fw-force").checked;
-  const backupDir = mode === "restore" && $("#fw-backup-select") && $("#fw-backup-select").value || undefined;
+  const opts = { mode, force };
+  if (mode === "restore") {
+    const sel = ($("#fw-backup-select") && $("#fw-backup-select").value) || "auto";
+    if (sel === "unpatch") {
+      opts.restoreSource = "unpatch";
+    } else if (sel.startsWith("backup:") || sel.startsWith("custom:")) {
+      opts.restoreSource = "backup";
+      opts.backupDir = sel.slice(7);
+    } else {
+      opts.restoreSource = "auto";
+    }
+  }
   S.fwJob = {
     active: true, writing: false, mode, step: 0, total: mode === "restore" ? 5 : 6,
-    title: mode === "restore" ? "正在启动恢复流程…" : "正在启动刷写流程…",
+    title: mode === "restore" ? "正在启动一键还原流程…" : "正在启动刷写流程…",
     progress: null, prompt: null, logs: [], result: null,
   };
   renderFirmwareView();
-  const res = await window.neos.firmwareStart({ mode, force, backupDir });
+  const res = await window.neos.firmwareStart(opts);
   if (!res || !res.ok) {
     S.fwJob.active = false;
     S.fwJob.result = { type: "error", message: (res && res.error) || "启动失败" };
@@ -1011,7 +1088,13 @@ function handleFirmwareEvent(evt) {
     case "done":
     case "error":
       j.active = false; j.writing = false; j.prompt = null; j.progress = null; j.result = evt;
-      if (evt.type === "done" && evt.mode !== "cancelled") toast(evt.mode === "restore" ? "已恢复原厂屏幕固件" : "屏幕实时固件已生效");
+      if (evt.type === "done" && evt.mode !== "cancelled") {
+        const msg = evt.mode === "restore" ? "已无损还原原厂屏幕固件"
+          : evt.mode === "already_stock" ? "当前已是纯净原厂固件，无需擦写"
+          : evt.mode === "already_latest" ? "当前已是最新实时屏幕固件"
+          : "屏幕实时固件已生效";
+        toast(msg);
+      }
       else if (evt.type === "error") toast("屏幕固件操作未完成，请查看详情", true);
       setTimeout(() => { refreshFirmwareStatus(); reloadStatus(); }, 600);
       break;
@@ -1157,6 +1240,20 @@ function wire() {
   $("#fw-btn-refresh").onclick = () => refreshFirmwareStatus();
   $("#fw-btn-patch").onclick = () => startFirmware("patch");
   $("#fw-btn-restore").onclick = () => startFirmware("restore");
+  $("#fw-backup-select").onchange = () => updateRestoreHint();
+  $("#fw-btn-pick-backup").onclick = async () => {
+    const dir = await window.neos.pickFolder();
+    if (!dir) return;
+    S.fwCustomBackupDir = dir;
+    renderFirmwareView();
+    const sel = $("#fw-backup-select");
+    const validBackups = ((S.fwProbe && S.fwProbe.backups) || []).filter(b => b.valid);
+    const matched = validBackups.find(b => b.path === dir);
+    if (sel) {
+      sel.value = matched ? `backup:${matched.path}` : `custom:${dir}`;
+      updateRestoreHint();
+    }
+  };
   $("#fw-btn-cancel").onclick = async () => {
     const res = await window.neos.firmwareCancel();
     if (res && !res.ok && res.error) toast(res.error, true);

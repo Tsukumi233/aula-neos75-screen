@@ -236,6 +236,34 @@ def check_bytes(data, address, expected, name):
     require(got == expected, f'{name} original bytes mismatch at 0x{address:x}: {got.hex()} != {expected.hex()}')
 
 
+def unpatch_to_stock(device_app: bytes) -> tuple[Target, bytes, str]:
+    """Recover only the known patch slots and runtime area of a full DFU snapshot."""
+    require(len(device_app) == APP_SIZE, '需要完整的 0x77000 字节 App 闪存快照')
+    code_off = CODE - BASE
+    erased_tail = b'\xff' * (APP_SIZE - code_off)
+    has_tail = device_app[code_off:] != erased_tail
+    for target in TARGETS:
+        gap = device_app[target.content_end - BASE:code_off]
+        if gap != b'\xff' * len(gap):
+            continue
+        candidate = bytearray(device_app)
+        slots = [(addr, original) for _, addr, original, *_ in (*target.hooks, *target.calls)]
+        slots.append(target.init_table)
+        slots_changed = False
+        for address, original in slots:
+            off = address - BASE
+            expected = bytes.fromhex(original)
+            if candidate[off:off + 4] != expected:
+                candidate[off:off + 4] = expected
+                slots_changed = True
+        candidate[code_off:] = erased_tail
+        if digest(candidate) == target.sha256:
+            _, stock = check_input(bytes(candidate))
+            kind = 'patched' if slots_changed else ('stock_with_tail' if has_tail else 'stock')
+            return target, stock, kind
+    raise ValueError('无法从设备 App 重建与受支持原厂 SHA-256 完全一致的镜像')
+
+
 def branch(source, target, link=False):
     from keystone import Ks, KS_ARCH_ARM, KS_MODE_THUMB, KS_MODE_LITTLE_ENDIAN
     op = 'bl' if link else 'b.w'

@@ -182,8 +182,10 @@ class GuiBridge:
             if msg.get('id') == pid:
                 return str(msg.get('action') or 'cancel').strip().lower()
 
-    def done(self, mode: str, summary: str, backup_dir: Path | None = None, info: dict | None = None) -> None:
+    def done(self, mode: str, summary: str, backup_dir: Path | str | None = None,
+             info: dict | None = None, **details) -> None:
         self.emit({
+            **details,
             'type': 'done',
             'mode': mode,
             'summary': summary,
@@ -478,6 +480,7 @@ def run_probe_json(backup_dir: Path) -> int:
     payload = {
         'platform': sys.platform,
         'supported': sys.platform == 'win32',
+        'supports_backup_free_restore': True,
         'toolchain_dir': str(tc_dir),
         'toolchain_ready': _toolchain_ready(tc_dir),
         'default_backup_dir': str(backup_dir),
@@ -711,6 +714,80 @@ def ensure_verified_backup(backup_dir: Path, bootloader: bytes, app: bytes, conf
         return isolated, True
 
 
+@dataclass(frozen=True)
+class RestorePlanInfo:
+    target: make_patch.Target
+    ref_boot: bytes
+    stock_app: bytes
+    source_kind: str
+    source_label: str
+    backup_dir: Path
+    device_state: str
+    backup_saved_new: bool
+
+
+def resolve_restore_source(device_app: bytes, bootloader: bytes, backup_dir: Path, *,
+                           source_mode: str, default_backup_dir: Path, dev_serial: str | None,
+                           allow_unknown_bootloader: bool, config: bytes) -> RestorePlanInfo:
+    """Select a device-compatible backup or archive a hash-verified reconstruction before erase."""
+    dfu_flash.require(source_mode in ('auto', 'backup', 'unpatch'), '无效的恢复来源')
+    dfu_flash.require(len(device_app) == make_patch.APP_SIZE, '设备 App 快照长度异常')
+    try:
+        cur_target, reconstructed, state = make_patch.unpatch_to_stock(device_app)
+    except ValueError:
+        cur_target = _identify_device_app_target(device_app)
+        reconstructed = None
+        state = 'patched' if cur_target else 'unknown'
+
+    def local_backup(directory: Path) -> RestorePlanInfo:
+        target, ref_boot, stock, _ = verify_backup_dir(
+            directory, expected_bootloader=bootloader, expected_serial=dev_serial)
+        if cur_target is not None and cur_target != target:
+            raise ValueError(f'设备为 {cur_target.name}，备份 {directory} 为 {target.name}。'
+                             '已拒绝跨构建恢复，请选择与设备匹配的原厂备份。')
+        verify_bootloader_sanity(bootloader, target, allow_unknown=allow_unknown_bootloader)
+        return RestorePlanInfo(target, ref_boot, stock, 'local_backup', '已校验的本机原厂备份',
+                               directory, state, False)
+
+    if source_mode != 'unpatch':
+        try:
+            return local_backup(backup_dir)
+        except (OSError, ValueError) as exc:
+            if source_mode == 'backup' or backup_dir != default_backup_dir:
+                raise ValueError(f'无法使用所选原厂备份 {backup_dir}：{exc}') from exc
+        for entry in discover_backups(default_backup_dir):
+            directory = Path(entry['path'])
+            if entry['valid'] and directory != backup_dir:
+                try:
+                    return local_backup(directory)
+                except (OSError, ValueError):
+                    continue
+
+    if reconstructed is None or cur_target is None:
+        raise ValueError('无法从设备快照还原已知原厂 SHA-256。请用 --restore-source backup --backup '
+                         '指定这台设备的有效原厂备份，再尝试恢复。')
+    verify_bootloader_sanity(bootloader, cur_target, allow_unknown=allow_unknown_bootloader)
+    dfu_flash.require(digest(reconstructed) == cur_target.sha256, '重建的原厂 App 摘要不匹配')
+    directory, created = ensure_verified_backup(backup_dir, bootloader, reconstructed, config,
+                                                cur_target, device_serial=dev_serial)
+    return RestorePlanInfo(cur_target, bootloader, reconstructed, 'flash_unpatch', '从设备闪存重建并校验的原厂备份',
+                           directory, state, created)
+
+
+def _build_restore_image(stock_app: bytes, device_app: bytes, target: make_patch.Target) -> bytes:
+    """Omit only whole sectors proven erased in both the snapshot and the verified stock image."""
+    size = make_patch.APP_SIZE
+    sector = dfu_flash.SECTOR
+    dfu_flash.require(len(stock_app) == len(device_app) == size, '恢复需要两个完整的 App 区镜像')
+    dfu_flash.require(digest(stock_app) == target.sha256, '原厂 App 摘要与目标构建不匹配')
+    content = target.content_end - make_patch.BASE
+    used = max(content, len(device_app.rstrip(b'\xff')))
+    end = used + (-used % sector)
+    dfu_flash.require(0 < content <= end <= size and end % sector == 0, '恢复范围越界或未对齐')
+    dfu_flash.require(stock_app[end:] == device_app[end:] == b'\xff' * (size - end), '恢复范围外存在数据')
+    return stock_app[:end]
+
+
 def _is_verified_patch_of(device_app: bytes, stock_app: bytes, target: make_patch.Target,
                           *, allow_unregistered: bool = False) -> bool:
     """Return True only if `device_app` is genuinely a prior patch built on top of `stock_app` for `target`.
@@ -755,7 +832,7 @@ def resolve_stock_source(device_app: bytes, device_bootloader: bytes, backup_dir
     """Decide which stock firmware image to patch.
 
     Returns `(target, padded_stock_app, device_is_stock)`:
-    - If `device_app` itself matches a supported stock firmware, verifies bootloader sanity & stable
+    - If `device_app` matches supported stock (possibly with inert runtime bytes), verifies bootloader sanity & stable
       fingerprint and returns `(target, padded, True)`.
     - Otherwise, allows upgrading ONLY if `backup_dir` passes complete disk integrity verification,
       matches `device_bootloader` (tolerating 0x7F00..0x7F0F trial row), AND `device_app` matches a
@@ -763,12 +840,13 @@ def resolve_stock_source(device_app: bytes, device_bootloader: bytes, backup_dir
     - Raises `ValueError` for any unknown, mismatched, or corrupted image.
     """
     try:
-        target, padded = make_patch.check_input(device_app)
+        target, padded, state = make_patch.unpatch_to_stock(device_app)
     except ValueError:
-        target, padded = None, None
-    if target is not None and padded is not None:
-        verify_bootloader_sanity(device_bootloader, target, allow_unknown=allow_unknown_bootloader)
-        return target, padded, True
+        pass
+    else:
+        if state in ('stock', 'stock_with_tail'):
+            verify_bootloader_sanity(device_bootloader, target, allow_unknown=allow_unknown_bootloader)
+            return target, padded, True
 
     saved_app = backup_dir / 'app_8000_7F000.bin'
     if saved_app.is_file():
@@ -1325,18 +1403,32 @@ def wait_and_verify_boot(silence_deadline: float, expect_realtime: bool, backup_
 
 
 def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
-            *, allow_unapproved: bool = False) -> int:
+            *, restore_source: str = 'auto', allow_unapproved: bool = False) -> int:
     src = input_path or (backup_dir / 'app_8000_7F000.bin')
     if not src.is_file():
         raise FileNotFoundError(f'未找到固件备份文件：{src}')
     data = src.read_bytes()
-    target, padded = make_patch.check_input(data)
-    print(f'识别到受支持的原厂固件：{target.name}（{target.build_string}）')
     if restore:
-        plan = dfu_flash.Plan(padded)
-        print(json.dumps({'mode': 'restore', 'target': target.name, 'sha256': plan.sha256,
+        if restore_source == 'backup':
+            target, device = make_patch.check_input(data)
+            stock, state = device, 'stock'
+        else:
+            device = data
+            if len(device) != make_patch.APP_SIZE:
+                # Offline files may be a registered, trimmed build artifact or a known raw stock DFU.
+                fingerprint = (len(data), digest(data))
+                if any(fingerprint in t.known_patch_images for t in make_patch.TARGETS):
+                    device = data.ljust(make_patch.APP_SIZE, b'\xff')
+                else:
+                    _, device = make_patch.check_input(data)
+            target, stock, state = make_patch.unpatch_to_stock(device)
+        plan = dfu_flash.Plan(_build_restore_image(stock, device, target))
+        print(json.dumps({'mode': 'restore', 'target': target.name, 'device_state': state,
+                          'sha256': target.sha256, 'stock_sha256': target.sha256, 'write_sha256': plan.sha256,
                           'sectors': len(plan.sectors)}, ensure_ascii=False, indent=2))
         return 0
+    target, padded = make_patch.check_input(data)
+    print(f'识别到受支持的原厂固件：{target.name}（{target.build_string}）')
     make_patch.compiler()
     outdir = (REPO / 'firmware' / 'build' / 'auto_dryrun' / target.name).resolve()
     image, meta = make_patch.build(padded, 'release', outdir)
@@ -1378,7 +1470,9 @@ def confirm_before_write(prompt: str, assume_yes: bool, details: dict | None = N
 def main(argv: list[str] | None = None) -> int:
     global _GUI
     ap = argparse.ArgumentParser(description='AULA Neos75 屏幕固件全自动识别与安全刷写工具')
-    ap.add_argument('--restore', action='store_true', help='从本机原厂备份无损恢复原厂屏幕固件')
+    ap.add_argument('--restore', action='store_true', help='从已校验的备份或设备闪存无损恢复原厂屏幕固件')
+    ap.add_argument('--restore-source', choices=('auto', 'backup', 'unpatch'), default='auto',
+                    help='恢复来源：自动选择、本机原厂备份或从设备闪存重建')
     ap.add_argument('--dry-run', action='store_true', help='离线干跑：自动识别固件并试编译，不访问 USB 设备')
     ap.add_argument('--probe-json', action='store_true', help='快速只读探测本机备份、编译工具链与 DFU 状态（JSON）')
     ap.add_argument('--gui-json', action='store_true', help='桌面端结构化 JSON 事件流交互模式')
@@ -1394,6 +1488,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--allow-unknown-bootloader', action='store_true',
                     help='（仅开发者）允许未知稳定指纹的新批次 Bootloader')
     args = ap.parse_args(argv)
+    if not args.restore and args.restore_source != 'auto':
+        ap.error('--restore-source backup / unpatch 仅可配合 --restore 使用。')
     if args.input is not None and not args.dry_run:
         ap.error('--input 仅可配合 --dry-run 使用；真机刷写始终从键盘闪存直接读取并识别。')
     args.backup = args.backup.expanduser().resolve()
@@ -1415,7 +1511,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         print('=== AULA Neos75 屏幕固件一键刷写工具（支持出厂版 & Aula Hub 云端版）===', flush=True)
         if args.dry_run:
-            return run_dry(args.input, args.backup, args.restore, allow_unapproved=args.allow_unapproved_build)
+            return run_dry(args.input, args.backup, args.restore, restore_source=args.restore_source,
+                           allow_unapproved=args.allow_unapproved_build)
 
         total_steps = 5 if args.restore else 6
         step(1, total_steps, '检查桌面服务、冲突程序与编译工具链' if not args.restore else '检查桌面服务与冲突程序')
@@ -1469,56 +1566,55 @@ def main(argv: list[str] | None = None) -> int:
             print(f'  本次刷前只读快照已保存到：{run_dir / "pre"}', flush=True)
 
             if args.restore:
-                expected_serial_arg = str(dev_serial) if (dev_serial and (args.backup / 'backup_meta.json').is_file()) else None
-                target, ref_boot, stock_app, _ref_cfg = verify_backup_dir(
-                    args.backup, expected_bootloader=bootloader, expected_serial=expected_serial_arg
+                restore = resolve_restore_source(
+                    device_app, bootloader, args.backup, source_mode=args.restore_source,
+                    default_backup_dir=DEFAULT_BACKUP_DIR.expanduser().resolve(),
+                    dev_serial=dev_serial, allow_unknown_bootloader=args.allow_unknown_bootloader, config=config,
                 )
-                verify_bootloader_sanity(bootloader, target, allow_unknown=args.allow_unknown_bootloader)
-                # Guard against cross-build restore when both builds share the same bootloader fingerprint.
-                cur_target = _identify_device_app_target(device_app)
-                if cur_target is not None and cur_target.name != target.name:
-                    raise ValueError(
-                        f'检测到设备当前固件属于 {cur_target.name}（{cur_target.build_string}），'
-                        f'但所选备份目录 {args.backup} 保存的是 {target.name}（{target.build_string}）。\n'
-                        '为防止跨构建误刷，已拒绝恢复；请选择与当前设备对应的原厂备份目录。'
-                    )
-                confirmed_stock_sha = digest(stock_app)
+                target = restore.target
+                active_backup_dir = restore.backup_dir
+                confirmed_stock_sha = target.sha256
+                details = dict(target=target.name, build_string=target.build_string, backup_dir=str(active_backup_dir),
+                               restore_source=restore.source_kind, restore_source_label=restore.source_label,
+                               device_state=restore.device_state, stock_sha256=confirmed_stock_sha,
+                               sha256=confirmed_stock_sha, write_sha256=None, sectors=0, range=None)
+                print(f'  恢复来源：{restore.source_label}（{active_backup_dir}）', flush=True)
                 if digest(device_app) == confirmed_stock_sha and not args.force:
                     msg = f'设备当前 App 区与原厂备份（{target.name}）完全一致，无需擦写。重新插拔键盘 USB 线即可回到正常显示。'
                     print(f'  校验结果：{msg}')
                     if _GUI is not None:
-                        _GUI.done('already_stock', msg, backup_dir=args.backup)
+                        _GUI.done('already_stock', msg, **details)
                     return 0
-                plan = dfu_flash.Plan(stock_app)
+                plan = dfu_flash.Plan(_build_restore_image(restore.stock_app, device_app, target))
+                details.update(write_sha256=plan.sha256, sectors=len(plan.sectors),
+                               range=f'0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X}')
+                reconstructed = restore.source_kind == 'flash_unpatch'
+                require_manifest = reconstructed or (active_backup_dir / 'backup_meta.json').is_file()
+                tail_note = ('设备正在运行原厂代码，但闪存尾部仍有残留数据；本次恢复将清空这些扇区。'
+                             if restore.device_state == 'stock_with_tail' else '')
                 print(f'  将恢复原厂固件：{target.name}（{target.build_string}，共 {len(plan.sectors)} 扇区，SHA-256={confirmed_stock_sha[:16]}…）', flush=True)
                 if not confirm_before_write(
-                    '确认将已校验的原厂备份写回屏幕 App 区（不动 Bootloader 与 Config）？',
+                    tail_note + '确认将已校验的原厂备份写回屏幕 App 区（不动 Bootloader 与 Config）？',
                     args.yes,
-                    details={
-                        'mode': 'restore',
-                        'target': target.name,
-                        'build_string': target.build_string,
-                        'backup_dir': str(args.backup),
-                        'sha256': confirmed_stock_sha,
-                        'sectors': len(plan.sectors),
-                        'range': f'0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X}',
-                    },
+                    details={'mode': 'restore', **details},
                 ):
                     msg = '已取消恢复，未擦写设备（屏幕当前停留在 DFU，重新插拔键盘 USB 线即可退出）。'
                     print(f'  {msg}')
                     if _GUI is not None:
-                        _GUI.done('cancelled', msg, backup_dir=args.backup)
+                        _GUI.done('cancelled', msg, **details)
                     return 0
                 step(4, total_steps, '写入原厂固件并全量回读校验')
                 # Re-verify backup on disk AFTER confirmation, locking the exact confirmed stock App SHA-256.
                 _, ref_boot, stock_app, _ = verify_backup_dir(
-                    args.backup,
+                    active_backup_dir,
                     expected_bootloader=bootloader,
                     expected_app_sha=confirmed_stock_sha,
-                    expected_serial=expected_serial_arg,
+                    expected_serial=dev_serial, require_manifest=require_manifest,
+                    expected_config_sha=digest(config) if reconstructed else None,
                 )
+                image = _build_restore_image(stock_app, device_app, target)
                 try:
-                    outcome = write_image_with_recovery(backend, dev, stock_app, stock_app, ref_boot, args.backup)
+                    outcome = write_image_with_recovery(backend, dev, image, image, ref_boot, active_backup_dir)
                     if outcome.reboot_triggered:
                         reboot_silence_until = max(reboot_silence_until, time.monotonic() + BOOT_WAIT_S)
                 except BaseException:
@@ -1526,11 +1622,11 @@ def main(argv: list[str] | None = None) -> int:
                     reboot_silence_until = max(reboot_silence_until, time.monotonic() + BOOT_WAIT_S)
                     raise
                 step(5, total_steps, '等待重启并验收')
-                info = wait_and_verify_boot(reboot_silence_until, expect_realtime=False, backup_dir=args.backup)
+                info = wait_and_verify_boot(reboot_silence_until, expect_realtime=False, backup_dir=active_backup_dir)
                 msg = f"验收通过！已无损恢复原厂固件：{info['model']} / {info['build']}"
                 print(f'  {msg}')
                 if _GUI is not None:
-                    _GUI.done('restore', msg, backup_dir=args.backup, info=info)
+                    _GUI.done('restore', msg, info=info, **details)
                 return 0
 
             step(4, total_steps, '自动识别固件版本并编译对应补丁')

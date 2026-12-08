@@ -567,6 +567,7 @@ function probeFirmwareStatus() {
   const paths = resolveFlasherPaths();
   const makeBase = () => ({
     supported: WINDOWS && fs.existsSync(paths.script),
+    supports_backup_free_restore: WINDOWS && fs.existsSync(paths.script),
     fake: FAKE,
     platform: process.platform,
     scriptFound: fs.existsSync(paths.script),
@@ -622,17 +623,28 @@ function startFirmwareJob(opts) {
   if (flasherProc) return { ok: false, error: "已有刷写任务正在进行中。" };
   const mode = opts && opts.mode === "restore" ? "restore" : opts && opts.mode === "patch" ? "patch" : null;
   if (!mode) return { ok: false, error: "无效的刷写模式。" };
+  const restoreSource = opts.restoreSource === undefined ? "auto" : opts.restoreSource;
+  if (!["auto", "backup", "unpatch"].includes(restoreSource) || (mode !== "restore" && restoreSource !== "auto")) {
+    return { ok: false, error: "无效的原厂固件恢复来源。" };
+  }
 
   const paths = resolveFlasherPaths();
   if (!fs.existsSync(paths.script)) return { ok: false, error: `找不到刷写脚本：${paths.script}` };
 
   const cliArgs = ["-B", paths.script, "--gui-json"];
-  if (mode === "restore") cliArgs.push("--restore");
+  if (mode === "restore") cliArgs.push("--restore", "--restore-source", restoreSource);
   if (opts && opts.force === true) cliArgs.push("--force");
-  if (opts && typeof opts.backupDir === "string" && opts.backupDir.trim()) {
+  if (opts.backupDir != null && typeof opts.backupDir !== "string") {
+    return { ok: false, error: "原厂备份目录必须是路径字符串。" };
+  }
+  if (opts.backupDir && opts.backupDir.trim()) {
     const bd = path.resolve(opts.backupDir.trim());
-    if (bd.startsWith("-") || !fs.existsSync(bd) || !fs.statSync(bd).isDirectory()) {
-      return { ok: false, error: `指定的原厂备份目录不存在：${bd}` };
+    try {
+      if (bd.startsWith("-") || !fs.statSync(bd).isDirectory()) {
+        return { ok: false, error: `指定路径不是原厂备份目录：${bd}` };
+      }
+    } catch {
+      return { ok: false, error: `无法访问原厂备份目录：${bd}` };
     }
     cliArgs.push("--backup", bd);
   }
