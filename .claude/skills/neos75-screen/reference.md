@@ -1,68 +1,157 @@
-# Writing Neos75 screen pages: reference
+# Writing Neos75 Custom Screen Pages: Reference
 
-## The data a page gets (`DATA`, from `design/widgets/data.js`)
+## 1. Live Data Contract (`DATA`, from `../widgets/data.js`)
 
-The runner calls `window.neos75Update(data)` once per frame; `data.js` merges it into `DATA`, derives the
-clock fields from `now`, and calls `window.render()`. Before the first update (and in previews) the
-fields hold sample values; most can be overridden in a preview URL (`?cpu=90&title=...`).
+The runner calls `window.neos75Update(data)` on every frame; `data.js` merges it into `DATA`, derives local
+wall-clock fields from `now`, and invokes `window.render()`. Before the first update (and during previews),
+`DATA` contains realistic sample values; most can be overridden via URL query parameters or `neos75ctl check --data '{...}'`.
 
-| field | meaning |
-|---|---|
-| `now` | ms since epoch (local clock is derived from it) |
-| `time` `"10:42:18"`, `hms` `[10,42,18]`, `weekday` `"Saturday"`, `day` `"07"`, `month` `"November"`, `year` | local date/time (English names; `WEEKDAYS`, `MONTHS` arrays exist) |
-| `next`, `nextAt` | free line, live: "Week 45" / "Day 312 of 2026" |
-| `cpu`, `gpu`, `mem`, `disk` | percent (numbers) |
-| `temp` | GPU temperature °C (may be null) |
-| `net` | download MB/s |
-| `title`, `artist`, `album`, `app`, `playing`, `has_media`, `pos`, `dur` | Windows media session (seconds); `mmss(s)` helper formats |
-| `lvl_l`, `lvl_r` | output peak level 0..1 (audio meters); only with `<body data-audio>` |
-| `spec` | 24 spectrum bands 0..1; only with `<body data-audio>` |
-| `kb_battery` (null = not reported), `kb_charging`, `kb_link` (1-3 Bluetooth, 4 2.4G, 5 wired) | keyboard status |
-| `page_label` | "Page 9": this page's place in the knob cycle |
+| field | type / example | notes |
+|---|---|---|
+| `now` | `1762560000000` (ms epoch) | local time fields below are derived from this |
+| `time` / `hms` | `"10:42:18"` / `[10, 42, 18]` | 24-hour local time |
+| `weekday`, `day`, `month`, `year` | `"Saturday"`, `"07"`, `"November"`, `"2026"` | English names (`WEEKDAYS`, `MONTHS` arrays exist in `data.js`) |
+| `next`, `nextAt` | `"Week 45"`, `"Day 312 of 2026"` | live ISO week & day-of-year (overridable in previews) |
+| `cpu`, `gpu`, `mem`, `disk` | `0..100` (numbers) | system usage percentages |
+| `temp` | `58` or `null` | GPU temperature °C (`null` if unavailable — guard before formatting!) |
+| `net` | `12.4` (number) | download speed MB/s |
+| `title`, `artist`, `album`, `app` | strings | active media session (Windows; empty/false when idle) |
+| `playing`, `has_media` | booleans | media playback state |
+| `pos`, `dur` | seconds (numbers) | track position & duration (`mmss(s)` helper formats `M:SS`) |
+| `lvl_l`, `lvl_r` | `0..1` (numbers) | live output peak levels — **requires `<body data-audio>`** |
+| `spec` | `number[24]` (`0..1`) | 24-band audio FFT spectrum — **requires `<body data-audio>`** |
+| `kb_battery` | `0..100` or `null` | keyboard battery (`null` = not reported yet) |
+| `kb_charging` | boolean | keyboard charging indicator |
+| `kb_link` | `1..3` BT, `4` 2.4G, `5` wired | active keyboard connection |
+| `page_label` | `"Page 9"` | slot label assigned by the runner in the knob cycle |
 
-## Skeleton
+---
+
+## 2. `<body>` Attributes & Lifecycle Directives
+
+| attribute | values | effect |
+|---|---|---|
+| `data-fps="N"` | `0.1..30` (default `1`) | target render rate; static pages auto-throttle to <=4 fps after 2 s unchanged |
+| `data-quality="N"` | `30..95` (default `88`) | per-page JPEG quality (higher for photos/gradients, lower for crisp flat text) |
+| `data-audio` | boolean attribute | enables system loopback audio capture (`lvl_l`, `lvl_r`, `spec`) while this page is visible |
+| `data-status="off"` | `"off"` | disables drawing the stock battery/connection status bar overlay in `status.js` |
+| `data-pill="off"` or `"x,y"` | default `"21,20"` | hides or repositions the `Page N` pill drawn by `status.js` |
+
+---
+
+## 3. Three Official Layouts & Pixel Coordinates
+
+All custom pages in `custom_dir` resolve `../neos/`, `../widgets/`, `../official/jpg/`, and `../vendor/misans/`
+identically to built-in Néos pages.
+
+### A. Néos Left Strip (`--layout strip`, like stock Page 5)
+- Left strip image: `<img class="strip" src="../official/jpg/page5_bg.jpg">` -> `x: 19..101, y: 18..339` (`82x321`).
+- Page pill sits automatically at `(21, 20)` (`80x25`).
+- Safe content canvas: **`x: 130..460, y: 20..340`** (`330x320`).
+- Use `<body data-status="off">`.
 
 ```html
 <!doctype html>
 <html><head><meta charset="utf-8">
-<meta name="neos75:title" content="天气">
-<meta name="neos75:description" content="今天的天气与温度">
-<meta name="neos75:options" content='[{"key":"city","type":"text","label":"城市","default":"上海"}]'>
-<link rel="stylesheet" href="../neos/neos.css"></head>
+<meta name="neos75:title" content="系统卡片">
+<meta name="neos75:description" content="自定义 Néos 左侧装饰条页面">
+<meta name="neos75:options" content='[{"key":"label","type":"text","label":"标题","default":"CPU"}]'>
+<link rel="stylesheet" href="../neos/neos.css">
+</head>
 <body data-status="off" data-fps="1">
-<img class="strip" src="../official/jpg/page5_bg.jpg">            <!-- official left strip -->
-<div class="abs big" style="left:140px;top:120px;font-size:96px" id="v"></div>
+<img class="strip" src="../official/jpg/page5_bg.jpg">
+<div class="abs big" style="left:134px;top:116px;font-size:96px" id="v">--</div>
 <script src="../widgets/data.js"></script>
 <script>
 const OPT = new URLSearchParams(location.search);
-window.render = () => { v.textContent = DATA.time.slice(0, 5); };
+window.render = () => { v.textContent = `${Math.round(DATA.cpu)}%`; };
 render();
 </script>
 <script src="../neos/status.js"></script></body></html>
 ```
 
-Pages in `design/custom/` resolve `../neos/`, `../widgets/` and `../official/` like the stock Néos pages.
-A page may fetch nothing from the network at runtime except fonts (`neos.css` loads MiSans from a CDN);
-there is no server: pages are `file://` URLs.
+### B. Néos Full Stock Background (`--layout full`, `page1_bg.jpg`..`page6_bg.jpg`)
+- Background: `<img class="bg" src="../official/jpg/page1_bg.jpg">` (`480x360`).
+- Keeps live stock status bar (drawn automatically by `status.js`):
+  - Page pill: `(21, 20)` `80x25`
+  - Charging dot: `(195, 55)` `8x8` (grey -> green `#80ff2b`)
+  - Battery `%`: `(238, 50)` `56x19`
+  - Link dots (BT / wired / 2.4G): `(350, 55)`, `(385, 55)`, `(432, 55)` (grey -> red `#ff0000`)
+- Safe content area below status bar: **`x: 24..456, y: 92..342`** (`432x250`).
 
-## Layouts on the official artwork
+### C. Full-Bleed Blank Canvas (`--layout blank`)
+- `<body data-status="off" data-pill="off">` — full `480x360` black canvas (`#000`), ideal for full-bleed photos,
+  custom artwork, Canvas 2D / SVG gauges, cassette/retro skins, or pixel-art dashboards.
+- Remove `data-pill="off"` (or set `data-pill="21,20"` / custom coords) if you want the page number pill shown.
 
-- Full stock page: `<img class="bg" src="../official/jpg/pageN_bg.jpg">` and draw in the space the page
-  leaves (see `neos_clock`, `neos_system`, `neos_player`); keeps the stock status bar (B / Battery /
-  Bluetooth / wired / 2.4G), filled live by `status.js`.
-- Canvas (like stock page 5): the left strip `page5_bg.jpg` at (19,18), content at x 130..460,
-  `<body data-status="off">` (see the template, `neos_photo`, `neos_hifi_player`).
-- `data-pill="x,y"` on `<body>` moves the page-number pill; `pill=0`-style options can hide it.
+---
 
-## Options schema (`neos75:options`)
+## 4. `../neos/neos.css` Utility Classes & Official Artwork
 
-`[{key, type, label, default, ...}]` with `type`: `text`, `number`, `file` (`accept`: extensions; the app
-shows a file picker), `select` (`choices`: `[[value, label], ...]`), `bool` (`on` / `off`: values written
-when checked / unchecked; `""` leaves the key out). The desktop app builds its option form from this.
+- **Typography**: `MiSans` (local copy loaded automatically, CDN fallback in `status.js`), thin weights `200–400`.
+- **Classes**:
+  - `.bg` (`480x360` absolute background), `.strip` (`82x321` left strip at `19,18`), `.abs` (`position: absolute`)
+  - `.big` (weight 200, `tabular-nums`, tight line-height — ideal for big numbers & clocks)
+  - `.lbl` (`12px`, `#9a9a9a`), `.dim` (`#8c8c8c`)
+  - `.pill` (hairline rounded pill: `height: 22px`, `#161616` fill, `rgba(255,255,255,.42)` border)
+  - `.track` + `<i>` + `<b>` (2 px polished-metal hairline progress bar with chrome knob)
+  - `.chrome-text` (metallic silver gradient text fill)
+- **Official artwork** in `../official/jpg/`: `page1_bg.jpg`..`page6_bg.jpg`, `sg25.jpg` (chrome ring), etc.
+  Check existing built-in pages in `neos_dir` (`neos_clock.html`, `neos_hifi_player.html`, `neos_photo.html`,
+  `neos_nixie.html`, `neos_cassette.html`) for reference patterns.
 
-## Checklist
+---
 
-- `neos75ctl check NAME -o shot.png --json` → `ok: true`, no `problems`, look at the PNG.
-- Text fits (Chinese and long titles: `text-overflow: ellipsis`), nothing beyond 480x360.
-- Thin weights (200-400), white on black, hairline borders `#3a3a3d`, pill fill `#131419`.
-- `data-fps` only as high as the motion needs; `data-quality` (30-95) only if the default 88 is wrong for the page.
+## 5. App-Configurable Options Schema (`neos75:options`)
+
+Declare options in `<head>` as valid JSON so the desktop app automatically builds an interactive form and live
+preview drawer:
+
+```html
+<meta name="neos75:title" content="自定义看板">
+<meta name="neos75:description" content="支持标题、配色、图片和开关选项">
+<meta name="neos75:options" content='[
+  {"key":"title","type":"text","label":"标题","default":"STATUS"},
+  {"key":"warn","type":"number","label":"高温阈值 (°C)","default":75},
+  {"key":"bg","type":"file","label":"背景图","accept":["jpg","jpeg","png","webp","gif"]},
+  {"key":"mode","type":"select","label":"显示模式","default":"compact","choices":[["compact","紧凑"],["detail","详细"]]},
+  {"key":"show_sec","type":"bool","label":"显示秒数","on":"1","off":"","default":false}
+]'>
+```
+
+- Read options in JS:
+  ```js
+  const OPT = new URLSearchParams(location.search);
+  const title = OPT.get("title") || "STATUS";
+  const showSec = OPT.get("show_sec") === "1";
+  ```
+- For `file` options (like a user-selected local image `D:/pictures/a.jpg`), convert paths safely to a `file://` URL before setting `img.src`:
+  ```js
+  const fileUrl = p => !p ? "" : (/^(https?:|file:|data:)/i.test(p) ? p : "file:///" + encodeURI(p.replace(/\\/g, "/")).replace(/#/g, "%23").replace(/\?/g, "%3F"));
+  ```
+
+---
+
+## 6. Performance, Rendering & Hot-Reload Notes
+
+- **Region frames (16x16 tiles)**: Only changed tiles are sent over USB HID. Keep backgrounds static and confine
+  high-FPS motion (10–20 fps) to small bounding boxes (meters, second hand, spectrum bars) for crisp responsiveness
+  and low USB bandwidth.
+- **No local HTTP server**: Pages load via `file://` URLs. Avoid `fetch()` to local files (CORS blocks it); use
+  `<img>`, `<script>`, Canvas 2D, SVG, inline data, or `localStorage`. Avoid external network requests that could
+  hang offline rendering.
+- **Live hot-reload**: Saving edits to a `.html` file currently in the knob cycle automatically reloads its tab in
+  `neos75d` within ~1 s and pushes the new frame to the screen — no `restart` required.
+
+---
+
+## 7. Verification Checklist (`neos75ctl check`)
+
+1. Run `neos75ctl check NAME -o shot.png --json` (and test edge cases with `--data '{"cpu":100,"temp":null,"title":"非常长的中文标题测试"}'`).
+2. Confirm `"ok": true`, empty `"problems"`, and check `"warnings"` & `"console"`.
+3. **Inspect `shot.png` visually**:
+   - All text fits inside 480x360 (`text-overflow: ellipsis; overflow: hidden; white-space: nowrap` for dynamic strings like song titles).
+   - No overlapping with the `Page N` pill (`21,20 80x25`) or status bar (`y < 88` on `full` layout).
+   - `data-audio` is present if reading `spec` / `lvl_l` / `lvl_r`.
+   - `status.js` is loaded **after** the page's `<script>` so it chains onto `window.render`.
+   - `data-fps` is only as high as needed; `data-quality` is set only if default 88 isn't ideal.

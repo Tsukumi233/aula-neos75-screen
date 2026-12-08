@@ -8,9 +8,8 @@ Node.js:
   resources/design/        the pages: design/neos, design/widgets, design/custom, the official artwork
                            (design/official/jpg) and the MiSans fonts (design/vendor/misans/Normal)
   resources/sdk/tests/     fake_device.py (the demo mode's simulated screen)
-  resources/skill/         the agent skill (.claude/skills/neos75-screen), for the app's "复制提示词"
-  resources/build-info.json  version, the repository it was built from (its design/custom is used when it
-                           still exists), build time
+  resources/skill/         the agent skill (.claude/skills/neos75-screen + API.md), for the app's "复制提示词"
+  resources/build-info.json  version and build time
 
 Pages are rendered in the system Chrome or Edge, driven over DevTools (sdk live/cdp.py; no Playwright).
 The installer is per-user (no administrator rights), into %LOCALAPPDATA%\\Programs, with Start menu and
@@ -152,10 +151,11 @@ def design() -> None:
     fake.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "sdk" / "tests" / "fake_device.py", fake / "fake_device.py")
     shutil.copytree(ROOT / ".claude" / "skills" / "neos75-screen", RES / "skill", dirs_exist_ok=True)
+    shutil.copy2(ROOT / "sdk" / "src" / "neos75screen" / "service" / "API.md", RES / "skill" / "API.md")
 
 
 def build_info(version: str) -> None:
-    info = {"version": version, "repo": None if MAC else str(ROOT), "built": dt.datetime.now().isoformat(timespec="seconds")}
+    info = {"version": version, "repo": None, "built": dt.datetime.now().isoformat(timespec="seconds")}
     (RES / "build-info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

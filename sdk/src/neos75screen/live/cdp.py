@@ -336,6 +336,11 @@ class Page:
         self.browser, self.target, self.session = browser, target, session
         self._loaded = threading.Event()
         self._crash: CDPError | None = None
+        self._listeners: list = []
+
+    def on(self, callback) -> None:  # noqa: ANN001
+        """Register a DevTools event listener: `callback(method, params)` (runs on the reader thread)."""
+        self._listeners.append(callback)
 
     def send(self, method: str, params: dict | None = None, timeout: float = 30) -> dict:
         if self._crash is not None:
@@ -395,6 +400,11 @@ class Page:
             self._loaded.set()
         elif method == "Inspector.targetCrashed":
             self._fail(CDPError("Target crashed"))
+        for cb in list(self._listeners):
+            try:
+                cb(method, params)
+            except Exception:  # noqa: BLE001 - listener bugs must not kill the reader thread
+                pass
 
     def _fail(self, error: CDPError) -> None:
         self._crash = error

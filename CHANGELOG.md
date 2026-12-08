@@ -2,6 +2,16 @@
 
 本文件记录项目的关键版本变更。版本号以桌面应用 `app/package.json` 为准。
 
+## [1.1.0] - 2026-12-08
+
+### AI Agent 全能力覆盖与自定义屏幕页面增强
+- **「复制提示词」使用真实 Skill 路径**：安装版不再读取构建机 `build-info.json` 里的源码仓库路径，始终指向当前安装目录内真实的 `resources/skill/SKILL.md`、`reference.md`、`API.md`、`resources/design/custom` 与自带 Python 运行时；打包同时内嵌 `API.md`，且设置页「关于」也展示真实本机路径。
+- **自定义屏幕页面全生命周期支持**：
+  - `neos75ctl check` 脱离 Playwright，改为直接基于内置 `live/cdp.py` 驱动系统 Chrome / Edge，**Release 安装版可直接运行离线自检**，并新增破损图片检测、`neos75:options` JSON 校验以及 `--data` 边界数据注入测试。
+  - 实时渲染器（`WidgetRunner`）支持 **HTML 文件热重载**：修改已在旋钮循环中的自定义页面文件后，约 1 秒内自动重载并推送到键盘屏幕，无需重启服务。
+  - `neos75ctl new` 新增 3 套官方布局模板（`--layout strip|full|blank`）及 `--fps` / `--audio` 参数；新增 `neos75ctl custom`（`dir` / `list` / `new` / `delete` / `dirs`）与 `neos75ctl pages replace`；`status --json` 直接返回 `paths`（`root` / `custom_dir` / `data_dir`）。
+- **CLI 与 Skill 全覆盖**：补齐全部 VIA / Vial 键盘控制命令 `neos75ctl kb`（`status` / `catalog` / `battery` / `key` / `knob` / `lighting` / `system` / `macros` / `tapdance` / `label` / `restore`）、键码名称/组合键解析（如 `Esc`、`Mute`、`LCD+`、`Ctrl+C`、`M1`、`TD1`）以及 `neos75ctl shutdown`，并重写 `SKILL.md` 与 `reference.md` 提供完整的自定义屏幕页面制作与全功能操控指引。
+
 ## [1.0.0] - 2026-12-08
 
 ### 首个正式开源版本

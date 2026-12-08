@@ -177,6 +177,8 @@ class WidgetRunner:
         self._warm = True                              # upload every page's picture on the next pass
         self._config_stamp = self._stamp()
         self._config_at = time.monotonic()
+        self._file_stamps: dict[library.Widget, tuple[int, int] | None] = {}
+        self._file_check_at = time.monotonic()
 
     def _keyboard_status(self) -> dict:
         """kb_battery (None until the keyboard reports), kb_charging, kb_link; {} without support (the
@@ -310,6 +312,10 @@ class WidgetRunner:
                             self.index = changed.index(current) if current in changed else 0
                         self._target = None
                         self._force.set()
+                    elif self._reload_edited_tabs(tabs):
+                        self._last_png = None
+                        self._last_frame = None
+                        self._force.set()
                     index = self._next_index()
                     if index is not None:
                         self.index = index
@@ -434,22 +440,67 @@ class WidgetRunner:
         self._warm = False
         self._cache_at = now
 
+    @staticmethod
+    def _file_stamp(path: Path) -> tuple[int, int] | None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    def _read_page_attrs(self, page, widget: library.Widget) -> None:  # noqa: ANN001
+        fps = page.evaluate("() => parseFloat(document.body.dataset.fps || '0')")
+        if fps > 0:
+            self._fps[widget] = min(30.0, fps)
+        else:
+            self._fps.pop(widget, None)
+        if page.evaluate("() => 'audio' in document.body.dataset"):
+            self._audio.add(widget)
+        else:
+            self._audio.discard(widget)
+        quality = page.evaluate("() => parseInt(document.body.dataset.quality || '0')")
+        if 30 <= quality <= 95:
+            self._quality[widget] = quality
+        else:
+            self._quality.pop(widget, None)
+
+    def _reload_edited_tabs(self, tabs: dict) -> bool:
+        """Hot-reload any active widget tab whose HTML file changed on disk (checked once a second)."""
+        now = time.monotonic()
+        if now - self._file_check_at < CONFIG_CHECK_S:
+            return False
+        self._file_check_at = now
+        reloaded = False
+        for i, widget in enumerate(self.pages):
+            if widget not in tabs:
+                continue
+            stamp = self._file_stamp(widget.path)
+            if stamp is None or stamp == self._file_stamps.get(widget):
+                continue
+            self._file_stamps[widget] = stamp
+            try:
+                self._open(tabs[widget], widget)
+                self._read_page_attrs(tabs[widget], widget)
+            except Exception as exc:  # noqa: BLE001 - keep running if the file was half-written
+                self.log(f"reload {widget.name}: {exc}")
+                continue
+            self._cached.pop(i, None)
+            self._cache_jpeg.pop(i, None)
+            self.log(f"reloaded edited page: {widget.name}")
+            reloaded = True
+        return reloaded
+
     def _sync_tabs(self, browser: cdp.Browser, tabs: dict) -> None:
         """Open a tab for every selected widget that has none, close tabs of widgets no longer selected."""
         for path in [p for p in tabs if p not in self.pages]:
             tabs.pop(path).close()
+            self._file_stamps.pop(path, None)
         for path in self.pages:
             if path not in tabs:
                 tabs[path] = browser.new_page()
                 self._open(tabs[path], path)
-                fps = tabs[path].evaluate("() => parseFloat(document.body.dataset.fps || '0')")
-                if fps > 0:
-                    self._fps[path] = min(30.0, fps)
-                if tabs[path].evaluate("() => 'audio' in document.body.dataset"):
-                    self._audio.add(path)
-                quality = tabs[path].evaluate("() => parseInt(document.body.dataset.quality || '0')")
-                if 30 <= quality <= 95:
-                    self._quality[path] = quality
+                self._read_page_attrs(tabs[path], path)
+                self._file_stamps[path] = self._file_stamp(path.path)
 
     def _open(self, page, widget: library.Widget) -> None:  # noqa: ANN001
         """Load a widget (once). Some pages keep the network busy (skins, font CSS), so wait for the load

@@ -1,104 +1,193 @@
 ---
 name: neos75-screen
-description: Control the AULA Neos75 keyboard screen and write pages for it. Use when the user wants to see what the keyboard screen shows, list/add/remove/reorder the screen knob's pages (Page 7-14), set page options (e.g. a picture for neos_photo), preview a page, or create a new 480x360 widget page (clock, stats, weather, anything) and put it on the screen, or change what the two knobs do (turn, press, turn while held). Also for "键盘屏幕", "旋钮页面", "Neos75 屏幕", "做一个屏幕页面", "旋钮动作", "自定义旋钮".
+description: Control everything on the AULA Neos75 keyboard via neos75ctl and neos75d: inspect/manage the 480x360 screen pages (Page 7-14), design/create/edit/check/preview/hot-reload/delete custom HTML screen pages, remap both knobs on PC, and configure the keyboard itself over VIA/Vial (keys, firmware knobs, macros, tap dance advanced keys, RGB lighting, system/performance settings, backup & restore). Use for "键盘屏幕", "自定义屏幕页面", "做一个屏幕页面", "旋钮页面", "Neos75 屏幕", "旋钮动作", "改键", "键盘宏", "高级键", "键盘灯光", "键盘设置".
 ---
 
-# Neos75 keyboard screen
+# AULA Neos75 Full Control (Screen, Custom Pages, Knobs & Keyboard)
 
-The keyboard has a 480x360 screen whose knob turns through 6 stock pages (Page 1-6) and up to 8 of our own
-pages (Page 7-14). A local service, `neos75d`, owns the screen (only one process may hold the USB device):
-it renders our pages (HTML in headless Chrome) and streams frames to the screen. Everything goes through
-the service or the selection file; **never open the HID device yourself, never flash firmware**.
+A single local service, `neos75d`, owns the keyboard's 480x360 screen and exposes both the screen engine and
+the keyboard's VIA/Vial controller over a localhost HTTP API. Use `neos75ctl` (always pass `--json` and parse
+the output; exit codes: `0` ok, `1` error, `2` bad usage/unknown item, `3` service not running).
 
-Run commands from the repository root. The CLI is `sdk/.venv/Scripts/neos75ctl` (Windows). Always pass
-`--json` and parse the output; exit codes: 0 ok, 1 error, 2 bad usage/unknown page, 3 service not running.
+**Safety rules (strict):**
+- Everything goes through `neos75ctl` or the local HTTP API (`neos75d`). **Never open the HID device yourself, never flash firmware.**
+- Never write reboot/erase keycodes (`QK_BOOT`, `EE_CLR`, `LCD_RST`); the service's `SafeApi` refuses them.
+- Before changing keyboard settings, the first `kb status` (or any write) automatically creates a backup (`keyboard_backup.json`); `kb restore` writes it back anytime.
 
-## Look first
+---
 
-```bash
-sdk/.venv/Scripts/neos75ctl status --json        # service, device, keyboard battery, runner, fps, pages
-sdk/.venv/Scripts/neos75ctl widgets --json       # the page library: name, title, description, options
-sdk/.venv/Scripts/neos75ctl screenshot -o screen.jpg --json   # what the screen shows right now
-```
-
-Then Read the JPEG to see the screen. If the status says the service is not running (exit 3), page
-selection commands still work (they edit `%APPDATA%\neos75screen\pages.json`, which the service follows
-within a second once it runs); for the live screen ask the user to open the desktop app (`app/`, see
-`app/README.md`) or start `sdk/.venv/Scripts/neos75d` themselves. Do not start `neos75d` against the real
-keyboard on your own if another program might be using the device; `neos75d --fake` is always safe
-(protocol-level fake screen, no keyboard).
-
-## Change the knob pages
-
-Pages are addressed by their number on the screen (`7`..`14`, or `"Page 9"`) or by entry name.
+## 1. Inspect First
 
 ```bash
-neos75ctl pages --json                                   # current Page 7.. list
-neos75ctl pages set neos_clock neos_system neos_player --json   # replace the whole list (max 8)
-neos75ctl pages add neos_nixie --at 8 --json            # insert as Page 8 (default: at the end)
-neos75ctl pages remove 9 --json                         # or: remove neos_nixie
-neos75ctl pages move 10 7 --json                        # Page 10 becomes Page 7
-neos75ctl pages options 9 src=D:/pictures/a.jpg full=1 --json   # set options; key= (empty) removes one
+neos75ctl status --json                        # service, device, battery, runner, fps, pages, paths (root/custom_dir/data_dir)
+neos75ctl widgets --json                       # full page library: name, title, description, group, options, fps, path
+neos75ctl widgets --group custom --json        # only user custom pages (supports --search QUERY)
+neos75ctl screenshot -o screen.jpg --json      # what the screen shows right now (Read the JPEG to see it)
 ```
 
-An entry is a widget name plus optional options as a query string: `neos_photo?src=D:/a.jpg&full=1`. The
-same widget may appear several times with different options. Options a widget takes are listed by
-`widgets --json` (`options`: key, type, label, default, choices). Changes reach the screen within ~1 s;
-no restart, no flashing. Confirm by `status --json` (and a `screenshot` if the user wants to see it).
+If the service is not running (exit `3`), offline commands (`pages`, `widgets`, `settings`, `knobs`, `new`,
+`check`, `preview --offline`, `custom`) still work by editing `%APPDATA%\neos75screen\` (or `~/Library/Application Support/neos75screen/` on macOS), which the service picks up on start. For live screen or VIA keyboard commands, ask the user to open the desktop app (`Neos75 屏幕`) or start `neos75d`; `neos75d --fake` is always safe for offline testing without hardware.
 
-## Preview without touching the screen
+---
+
+## 2. Custom Screen Pages (Core Feature)
+
+The keyboard screen is a 480x360 Chromium viewport (rendered in headless Chrome/Edge over DevTools CDP). Any
+local `.html` page placed in `custom_dir` (or any folder added to `extra_dirs`) becomes a real page in the
+screen knob cycle (Page 7–14), with live system/media/audio/clock/keyboard telemetry and configurable options
+that automatically render a native settings form in the desktop app.
+
+### 2.1 Locate directories & list custom pages
 
 ```bash
-neos75ctl preview "neos_photo?src=D:/a.jpg&full=1" -o preview.png --json   # via the service (cached)
-neos75ctl preview neos_hifi_meters -o p.png --offline --json             # no service needed
+neos75ctl custom dir --json                    # exact paths: custom_dir, neos_dir, widgets_dir, official_dir, extra_dirs, data_dir
+neos75ctl custom list --json                   # list all custom + extra pages with paths and metadata
+neos75ctl custom dirs show --json              # inspect extra page folders
+neos75ctl custom dirs add /path/to/dir --json  # add an external folder of .html pages
+neos75ctl custom dirs remove /path/to/dir --json
 ```
 
-Read the PNG to judge it. Previews use sample data (see reference.md) and the current time.
+### 2.2 Create a new custom page from a layout template
 
-## Write a new page
+Choose the layout that best fits the user's request (`strip`, `full`, or `blank`):
 
-1. `neos75ctl new my_page --title "我的页面" --description "一句话说明" --json` creates
-   `design/custom/my_page.html` from the template (Néos layout: official left strip + content area). Pages in
-   `design/custom` appear in the library automatically.
-2. Edit the HTML. Rules (details and the data fields in [reference.md](reference.md)):
-   - The page is exactly 480x360; nothing scrolls. Black background.
-   - Live data: include `../widgets/data.js`, define `window.render = () => {...}` reading `DATA.*`, call
-     `render()` once. The runner calls `window.neos75Update(data)` every frame, which re-runs `render`.
-   - Page number pill and keyboard status: include `../neos/status.js` **after** your script. On layouts
-     without the stock status bar use `<body data-status="off">`.
-   - Frame rate: `<body data-fps="N">` (default 1, max 30). Only changed 16x16 tiles are sent, so small
-     moving parts can run at 10-20 fps; full-screen motion should stay low. `<body data-quality="N">`
-     (30-95) sets the page's JPEG quality (photos higher, flat text pages can go lower). A page that reads
-     `spec` / `lvl_l` / `lvl_r` must say `<body data-audio>`: the audio capture only runs while such a page
-     is shown. A page whose picture does not change is rendered only 4 times a second (any change brings
-     its own rate back).
-   - Describe it for the app: `<meta name="neos75:title">`, `neos75:description`, and `neos75:options`
-     (JSON list) for anything configurable; read options with `new URLSearchParams(location.search)`.
-   - Style: follow the official Néos look (the user rejects self-invented "AI-flavoured" styling): build on
-     the official artwork in `../official/jpg/` (page backgrounds `page1_bg.jpg`..`page6_bg.jpg`, the left
-     strip `page5_bg.jpg`, chrome ring), MiSans via `../neos/neos.css` (classes `pill`, `track`, `big`,
-     `lbl`, `dim`, `strip`, `chrome-text`), thin white type, hairline pills, polished-metal hairlines. Look
-     at `design/neos/*.html` before inventing anything.
-3. Check it: `neos75ctl check my_page -o my_page.png --json` loads it like the runner (script errors,
-   failed loads, missing `neos75Update`, overflow beyond 480x360) and screenshots it. Read the PNG. Fix
-   until `ok` is true and it looks right.
-4. Put it on the screen: `neos75ctl pages add my_page --json`, then `knob next|prev` until
-   `status --json` → `runner.page` is it, and `screenshot`. Tell the user which Page number it is.
+```bash
+neos75ctl new my_page --title "我的页面" --description "一句话说明" --layout strip --json
+neos75ctl new my_dash --title "仪表盘" --description "带状态栏" --layout full --fps 2 --json
+neos75ctl new my_viz  --title "频谱"   --description "实时频谱" --layout blank --fps 15 --audio --json
+```
 
-## Change what the knobs do
+- `--layout strip` (default): Néos left strip (`page5_bg.jpg` at `19,18`, content area `x: 130..460`, `data-status="off"`, keeps `page-pill`).
+- `--layout full`: Néos full stock background (`page1_bg.jpg`..`page6_bg.jpg`), keeps the live stock status bar (battery + charging + BT/wired/2.4G dots) and `page-pill`.
+- `--layout blank`: Full-bleed 480x360 pure black canvas (`data-status="off" data-pill="off"`), ideal for full-screen visuals, photos, retro clocks, or custom dashboards.
+- `--fps N`: frame rate `0.1..30` (default `1`). `--audio`: adds `<body data-audio>` so live `lvl_l`, `lvl_r`, and 24-band `spec` capture runs while this page is shown.
+- `--folder DIR` / `--force`: write to a custom folder or overwrite an existing file. (`custom new` is an alias.)
 
-Two knobs (`screen`, `volume`), five gestures each (`cw`, `ccw`, `press`, `hold_cw`, `hold_ccw` = turn while held
-down). `neos75ctl knobs --json` shows the mapping; `knobs set screen.cw scroll_down`, `knobs set volume.press keys
-ctrl+shift+t`, `knobs set screen.hold_cw run C:/Program Files/App/app.exe` (or a URL), `knobs reset [screen.cw]`,
-`knobs off|on`. Actions: `default` (stock: pages / Calculator / volume / mute), `none`, `page_next`, `page_prev`,
-`volume_up`, `volume_down`, `mute`, `play_pause`, `media_next`, `media_prev`, `scroll_up|down|left|right`,
-`zoom_in|out`, `keys` (a shortcut), `run` (program, file or URL). Screen-knob turns are only remapped while the
-service shows the screen (firmware takeover); presses and the volume knob work whenever the service runs.
+### 2.3 Edit the HTML (Rules & Craft)
 
-## Other commands
+Full data fields, exact pixel coordinates, all 3 skeletons, CSS classes, option schemas, and troubleshooting are in [reference.md](reference.md). Key rules:
 
-`start` / `stop` / `restart` (stop releases the USB device), `settings --json` (`interval`, `quality`,
-`run_on_start`, `extra_dirs`; set with `key=value`), `events --json --count N --type page,knob` (JSON
-lines: page, knob, visibility, keyboard, tick, selection, runner, device, log), `log --json`,
-`knob next|prev` (turns the real knob one step, so the screen shows the next/previous page: use it to show
-the user a page or to screenshot one; `press` only on the fake device). HTTP API for scripts: `sdk/src/neos75screen/service/API.md`.
+1. **Exact viewport**: 480x360, `overflow: hidden`, black `#000` background. Nothing may scroll or clip unexpectedly.
+2. **Live data contract**: include `../widgets/data.js`, define `window.render = () => { ... }` reading `DATA.*`, and call `render()` once. Every frame the runner calls `window.neos75Update(data)` which updates `DATA`, derives local clock fields, and invokes `window.render()`.
+3. **Status bar & page pill**: include `../neos/status.js` **after** your inline `<script>`. Use `<body data-status="off">` when the background has no stock status bar, and `data-pill="off"` (or `data-pill="x,y"`) to hide/move the `Page N` pill.
+4. **Performance & bandwidth**: `<body data-fps="N">` (max `30`). The firmware transmits only changed 16x16 tiles (region frames), so localized animations (VU meters, reels, hands) run smoothly at 10–20 fps, while full-screen motion should stay low (1–5 fps). `<body data-quality="30..95">` tunes JPEG quality (default 88). Unchanged pages automatically throttle to <=4 fps until their pixels change.
+5. **App-configurable options**: declare `<meta name="neos75:title">`, `<meta name="neos75:description">`, and `<meta name="neos75:options" content='[...]'>` (`text`, `number`, `file`, `select`, `bool`), then read them via `new URLSearchParams(location.search)`. The desktop app builds the option drawer UI automatically from this tag.
+6. **Visual style**: default to the official Néos aesthetic unless the user asks for another style — build on `../official/jpg/` artwork and `../neos/neos.css` (`MiSans`, weights 200–400, classes `pill`, `track`, `big`, `lbl`, `dim`, `strip`, `chrome-text`), thin white typography, `#131419` hairline pills (`#3a3a3d`), and polished-metal hairlines. Read `neos_dir/*.html` for real examples before inventing styles; avoid generic neon/AI-slop gradients.
+7. **Live Hot-Reload**: editing any `.html` file that is already in the active knob cycle **automatically reloads on the live screen within ~1 s** — no `restart` needed!
+
+### 2.4 Check, edge-test & iterate offline (Works in Release too!)
+
+`neos75ctl check` runs directly on system Chrome/Edge over DevTools CDP (no Playwright required, works identically in the installed Release app):
+
+```bash
+neos75ctl check my_page -o my_page.png --json
+neos75ctl check "my_page?label=GPU" -o my_page_opt.png --data '{"cpu":99,"title":"超长中文歌名测试测试测试"}' --json
+```
+
+Check validates: uncaught JS exceptions, failed resource/network loads, broken `<img>` tags, invalid `neos75:options` JSON, missing `neos75Update`, content overflow beyond 480x360, font loading, and `update_ms`. **Always Read the generated PNG** and iterate until `ok` is `true`, there are no clipping/layout defects, and the typography looks clean.
+
+### 2.5 Deploy, preview on screen & delete
+
+```bash
+neos75ctl pages add my_page --json                  # append to knob cycle (or --at 8, or pages replace 8 my_page)
+neos75ctl knob next --json                          # turn screen knob until status -> runner.page is my_page
+neos75ctl screenshot -o live.jpg --json             # verify the live rendered frame on the screen
+neos75ctl custom delete my_page --json              # delete custom_dir/my_page.html (add --force if still in cycle)
+```
+
+---
+
+## 3. Manage the Screen Knob Pages (Page 7–14)
+
+Pages are addressed by screen page number (`7`..`14` or `"Page 9"`) or entry/widget name. Stock pages are 1–6;
+up to 8 host pages can be active at once.
+
+```bash
+neos75ctl pages --json                                           # current Page 7.. list
+neos75ctl pages set neos_clock neos_system neos_player --json    # replace whole list (1..8)
+neos75ctl pages add neos_nixie --at 8 --json                     # insert at Page 8 (default: end)
+neos75ctl pages replace 8 neos_hifi_clock --json                 # swap Page 8 in place
+neos75ctl pages remove 9 --json                                  # remove by page number or name
+neos75ctl pages move 10 7 --json                                 # move Page 10 to Page 7
+neos75ctl pages options 9 src=D:/pic.jpg full=1 --json           # update query options; key= removes one
+neos75ctl preview "neos_photo?src=D:/pic.jpg&full=1" -o p.png --json      # cached service preview
+neos75ctl preview neos_hifi_meters -o p.png --offline --width 480 --json  # offline preview
+```
+
+---
+
+## 4. PC-Side Knob Actions (`knobs`)
+
+Two knobs (`screen`, `volume`), five gestures each (`cw`, `ccw`, `press`, `hold_cw`, `hold_ccw`).
+
+```bash
+neos75ctl knobs --json
+neos75ctl knobs set screen.cw scroll_down --json
+neos75ctl knobs set volume.press keys ctrl+shift+t --json
+neos75ctl knobs set screen.hold_cw run "C:/Program Files/App/app.exe" --json
+neos75ctl knobs reset screen.cw --json             # omit target to reset all
+neos75ctl knobs off --json                         # or: on
+```
+
+Actions: `default`, `none`, `page_next`, `page_prev`, `volume_up`, `volume_down`, `mute`, `play_pause`,
+`media_next`, `media_prev`, `scroll_up|down|left|right`, `zoom_in|out`, `keys`, `run`.
+(PC-side knob mapping is supported on Windows; screen-knob turns remap while the runner shows the screen.)
+
+---
+
+## 5. Keyboard Hardware Configuration (VIA / Vial — `kb`)
+
+Requires wired USB or 2.4G receiver (Bluetooth does not expose VIA) and a running `neos75d`.
+
+```bash
+# Inspect keyboard state, layout, keycodes, lighting effects, system items & battery
+neos75ctl kb status --json                                       # layers, rows×cols, keymap, encoders, lighting, system, macros, tap_dances, layout, backup
+neos75ctl kb catalog --section keycodes --search mute --json     # sections: keycodes | effects | system | knobs
+neos75ctl kb battery --json
+
+# Remap keys & firmware knobs (KEYCODE accepts hex 0x0004, decimal, names like Esc/Mute/LCD+/M1/TD1/MO(1), or combos like Ctrl+C)
+neos75ctl kb key 0 3 1 A --json                                  # layer 0, row 3, col 1 -> A
+neos75ctl kb knob 0 volume cw Vol+ --json                        # layer 0, volume|screen, cw|ccw|press
+neos75ctl kb knob 1 screen press Calc --json
+
+# RGB lighting (no args = show current)
+neos75ctl kb lighting --json
+neos75ctl kb lighting brightness=180 effect=6 speed=128 hue=140 saturation=255 --json
+
+# Keyboard system / performance settings (no args = show all with labels & values)
+# Aliases: os (5), interval (1), debounce (2), sleep (7, 1-60 min), wake (9), sync (4)
+neos75ctl kb system --json
+neos75ctl kb system sleep 15 --json
+
+# Macros (16 slots, index 0..15; keycode M1..M16 = 0x7700+index)
+neos75ctl kb macros show --json
+neos75ctl kb macros set 0 '[{"type":"text","text":"hello"},{"type":"delay","ms":50},{"type":"tap","code":40}]' --json
+neos75ctl kb macros clear 0 --json                               # or: set-all @macros.json
+
+# Advanced keys / Tap Dance (4 slots, index 0..3; keycode TD1..TD4 = 0x5700+index)
+neos75ctl kb tapdance show --json
+neos75ctl kb tapdance set 0 tap=Esc hold=LCtrl double_tap=Caps term=200 --json
+neos75ctl kb tapdance clear 0 --json
+
+# Local display labels & backup restore
+neos75ctl kb label macros 0 "问候语" --json                       # omit name to clear label
+neos75ctl kb label tap_dances 0 "Esc/Ctrl" --json
+neos75ctl kb restore --json                                      # restore everything from automatic backup
+```
+
+---
+
+## 6. Service Control, Events & Direct HTTP API
+
+```bash
+neos75ctl start --json          # start screen rendering & open screen HID
+neos75ctl stop --json           # stop rendering & release screen HID for other tools
+neos75ctl restart --json
+neos75ctl shutdown --json       # stop service cleanly
+neos75ctl settings --json       # interval, quality, run_on_start, extra_dirs; set with key=value
+neos75ctl events --count 5 --type page,knob,knob_action   # JSON lines stream
+neos75ctl log --lines 40 --json
+neos75ctl knob next --json      # next | prev (press: fake device only)
+```
+
+For scripts or custom integrations talking directly to `127.0.0.1:47575` (`X-Neos75-Token` from `service.json`), see [API.md](../../../sdk/src/neos75screen/service/API.md).

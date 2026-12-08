@@ -28,11 +28,7 @@ try:
     HAS_BROWSER = True
 except cdp.CDPError:
     HAS_BROWSER = False
-try:
-    import playwright  # noqa: F401
-except ImportError:
-    HAS_BROWSER = False
-browser = pytest.mark.skipif(not HAS_BROWSER, reason="needs Playwright and Chrome")
+browser = pytest.mark.skipif(not HAS_BROWSER, reason="needs Chrome or Edge")
 
 
 @pytest.fixture
@@ -593,3 +589,171 @@ def test_catalog_describe_cache_invalidates_on_edit(tmp_path: Path) -> None:
     page.write_text('<!doctype html><html><head><meta name="neos75:title" content="Updated Title"></head><body></body></html>',
                     encoding="utf-8")
     assert catalog.describe("cached_widget", page, [tmp_path])["title"] == "Updated Title"
+
+
+def test_keycodes_parse_supports_hex_names_combos_and_specials() -> None:
+    from neos75screen import keycodes
+    assert keycodes.parse("0x0004") == 0x0004
+    assert keycodes.parse("4") == 4
+    assert keycodes.parse("A") == 0x0004
+    assert keycodes.parse("esc") == 0x0029
+    assert keycodes.parse("Mute") == 0x00A8
+    assert keycodes.parse("LCD+") == keycodes.QK_KB + 15
+    assert keycodes.parse("NO") == 0x0000
+    assert keycodes.parse("TRNS") == 0x0001
+    assert keycodes.parse("M1") == keycodes.QK_MACRO
+    assert keycodes.parse("MACRO1") == keycodes.QK_MACRO
+    assert keycodes.parse("M16") == keycodes.QK_MACRO + 15
+    assert keycodes.parse("Mouse1") == 0x00D1
+    assert keycodes.parse("TD1") == keycodes.QK_TAP_DANCE
+    assert keycodes.parse("MO(1)") == keycodes.QK_MOMENTARY + 1
+    assert keycodes.parse("Ctrl+C") == (0x0100 | 0x06)
+    assert keycodes.parse("Ctrl+Shift+T") == (0x0300 | 0x17)
+    with pytest.raises(ValueError):
+        keycodes.parse("no_such_key_xyz")
+
+
+def test_cli_custom_pages_lifecycle_and_layouts(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                capsys: pytest.CaptureFixture) -> None:
+    custom_dir = tmp_path / "custom_dir"
+    extra_dir = tmp_path / "extra_dir"
+    extra_dir.mkdir()
+    monkeypatch.setattr(library, "CUSTOM_DIR", custom_dir)
+    monkeypatch.setattr(library, "LIBRARY_DIRS", [library.ROOT / "design" / "neos",
+                                                  library.ROOT / "design" / "widgets", custom_dir])
+
+    code, info = run_cli(capsys, "custom", "dir")
+    assert code == 0 and info["custom_dir"] == str(custom_dir)
+
+    code, made_full = run_cli(capsys, "new", "my_full", "--title", "全底图", "--layout", "full", "--fps", "5", "--audio")
+    assert code == 0 and made_full["layout"] == "full" and Path(made_full["path"]).is_file()
+    html_full = Path(made_full["path"]).read_text(encoding="utf-8")
+    assert 'data-fps="5"' in html_full and "data-audio" in html_full and "page1_bg.jpg" in html_full
+
+    code, made_blank = run_cli(capsys, "custom", "new", "my_blank", "--title", "画布", "--layout", "blank")
+    assert code == 0 and 'data-pill="off"' in Path(made_blank["path"]).read_text(encoding="utf-8")
+
+    code, listed = run_cli(capsys, "custom", "list")
+    assert code == 0 and {p["name"] for p in listed["pages"]} == {"my_full", "my_blank"}
+
+    code, _ = run_cli(capsys, "pages", "set", "neos_clock", "my_full")
+    assert code == 0
+    code, replaced = run_cli(capsys, "pages", "replace", "7", "neos_system")
+    assert code == 0 and [p["entry"] for p in replaced] == ["neos_system", "my_full"]
+
+    # Deleting a page still in the cycle refuses without --force, succeeds with --force
+    code, err = run_cli(capsys, "custom", "delete", "my_full")
+    assert code == ctl.EXIT_USAGE and "--force" in err["error"]
+    code, deleted = run_cli(capsys, "custom", "delete", "my_full", "--force")
+    assert code == 0 and deleted["removed_from_cycle"] == 1 and not Path(made_full["path"]).exists()
+    assert library.load(home / "pages.json") == ["neos_system"]
+
+    # Extra dirs management
+    code, added = run_cli(capsys, "custom", "dirs", "add", str(extra_dir))
+    assert code == 0 and str(extra_dir.resolve()) in added["extra_dirs"]
+    code, removed = run_cli(capsys, "custom", "dirs", "remove", str(extra_dir))
+    assert code == 0 and removed["extra_dirs"] == []
+
+    # Offline status exposes paths
+    code, status = run_cli(capsys, "status")
+    assert code == 0 and status["paths"]["custom_dir"] == str(custom_dir)
+
+
+def test_cli_kb_full_via_and_vial_coverage(service, capsys: pytest.CaptureFixture) -> None:  # noqa: ANN001
+    code, status = run_cli(capsys, "status")
+    assert code == 0 and "paths" in status and "custom_dir" in status["paths"]
+
+    code, kb = run_cli(capsys, "kb", "status")
+    assert code == 0 and kb["simulated"] is True and kb["layers"] >= 2
+
+    code, cat = run_cli(capsys, "kb", "catalog", "--section", "effects", "--search", "呼吸")
+    assert code == 0 and any(e["id"] == 6 for e in cat["effects"])
+
+    code, bat = run_cli(capsys, "kb", "battery")
+    assert code == 0 and "battery" in bat
+
+    code, key = run_cli(capsys, "kb", "key", "0", "3", "1", "B")
+    assert code == 0 and key["code"] == 0x0005
+
+    code, bad = run_cli(capsys, "kb", "key", "0", "3", "1", "0x7C00")
+    assert code == ctl.EXIT_ERROR and "error" in bad
+
+    code, kn = run_cli(capsys, "kb", "knob", "0", "volume", "cw", "Vol+")
+    assert code == 0 and kn["code"] == 0x00A9
+
+    code, light = run_cli(capsys, "kb", "lighting", "brightness=180", "effect=纯色", "speed=100")
+    assert code == 0 and light["brightness"] == 180 and light["effect"] == 2
+    code, light_read = run_cli(capsys, "kb", "lighting")
+    assert code == 0 and light_read["brightness"] == 180
+
+    code, sys_set = run_cli(capsys, "kb", "system", "sleep", "15")
+    assert code == 0 and sys_set["item"] == 7 and sys_set["value"] == 15
+    code, sys_list = run_cli(capsys, "kb", "system")
+    assert code == 0 and any(i["item"] == 7 and i["value"] == 15 for i in sys_list)
+
+    code, mac = run_cli(capsys, "kb", "macros", "set", "0", '[{"type":"text","text":"hi"},{"type":"tap","code":40}]')
+    assert code == 0 and mac["macros"][0][0] == {"type": "text", "text": "hi"}
+    code, mac_show = run_cli(capsys, "kb", "macros", "show")
+    assert code == 0 and mac_show["macros"][0][0]["text"] == "hi"
+    code, mac_clr = run_cli(capsys, "kb", "macros", "clear", "0")
+    assert code == 0 and mac_clr["macros"][0] == []
+
+    code, td = run_cli(capsys, "kb", "tapdance", "set", "0", "tap=Esc", "hold=LCtrl", "term=220")
+    assert code == 0 and td["tap"] == 0x0029 and td["hold"] == 0x00E0 and td["term"] == 220
+    code, td_show = run_cli(capsys, "kb", "tapdance", "show")
+    assert code == 0 and td_show["tap_dances"][0]["term"] == 220
+    code, td_clr = run_cli(capsys, "kb", "tapdance", "clear", "0")
+    assert code == 0 and td_clr["tap"] == 0
+
+    code, lbl = run_cli(capsys, "kb", "label", "macros", "0", "问候")
+    assert code == 0 and lbl["macros"]["0"] == "问候"
+    code, lbl_clr = run_cli(capsys, "kb", "label", "macros", "0")
+    assert code == 0 and "0" not in lbl_clr["macros"]
+
+    code, restored = run_cli(capsys, "kb", "restore")
+    assert code == 0 and restored["changed"] >= 1
+
+
+@browser
+def test_cli_check_detects_broken_image_and_bad_options_json(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    bad = tmp_path / "broken_img.html"
+    bad.write_text(
+        '<!doctype html><html><head><meta name="neos75:options" content="not-json"></head>'
+        '<body><img src="./does_not_exist_12345.png"><script>window.neos75Update = () => {};</script></body></html>',
+        encoding="utf-8",
+    )
+    code, report = run_cli(capsys, "check", str(bad), "--data", '{"cpu":99}')
+    assert code == ctl.EXIT_ERROR and not report["ok"]
+    assert any("neos75:options" in p for p in report["problems"])
+    assert any("does_not_exist_12345.png" in p for p in report["problems"])
+
+
+def test_runner_hot_reloads_edited_html_file(tmp_path: Path) -> None:
+    from neos75screen.live.runner import WidgetRunner
+    page_file = tmp_path / "hot.html"
+    page_file.write_text('<body data-fps="2">v1</body>', encoding="utf-8")
+    widget = library.Widget(page_file.resolve())
+    runner = WidgetRunner([widget], out_dir=tmp_path / "out", log=lambda *_: None)
+
+    reloads: list[str] = []
+
+    class FakeTab:
+        def evaluate(self, expr: str, arg=None):  # noqa: ANN001, ANN201
+            if "dataset.fps" in expr:
+                return 10.0 if len(reloads) else 2.0
+            if "'audio'" in expr:
+                return bool(reloads)
+            if "dataset.quality" in expr:
+                return 0
+            return None
+
+    tab = FakeTab()
+    runner._open = lambda p, w: reloads.append(w.stem)  # type: ignore[method-assign]
+    runner._file_stamps[widget] = runner._file_stamp(page_file)
+    runner._file_check_at -= 5.0
+    assert runner._reload_edited_tabs({widget: tab}) is False
+
+    page_file.write_text('<body data-fps="10" data-audio>v2 updated content</body>', encoding="utf-8")
+    runner._file_check_at -= 5.0
+    assert runner._reload_edited_tabs({widget: tab}) is True
+    assert reloads == ["hot"] and runner._fps[widget] == 10.0 and widget in runner._audio

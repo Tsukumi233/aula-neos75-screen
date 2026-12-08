@@ -558,8 +558,10 @@ async function openSettings() {
   $("#s-about").innerHTML = "";
   $("#s-about").append(
     el("div", null, `数据文件夹  ${S.info.dataDir}`),
+    el("div", null, `自定义页面  ${S.info.customDir || "design/custom"}`),
     el("div", null, `服务  127.0.0.1:${sv.port ?? "?"} · pid ${sv.pid ?? "?"}${sv.fake ? " · 模拟设备" : ""}`),
-    el("div", null, "智能体与脚本：neos75ctl（--json）或 HTTP API，见 sdk/src/neos75screen/service/API.md"));
+    el("div", null, `智能体技能  ${S.info.skillFile || ".claude/skills/neos75-screen/SKILL.md"}`),
+    el("div", null, `HTTP API 文档  ${S.info.apiDoc || "sdk/src/neos75screen/service/API.md"}`));
 }
 function renderDirs(dirs) {
   $("#s-dirs").replaceChildren(...dirs.map((dir, i) => {

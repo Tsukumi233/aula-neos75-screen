@@ -589,6 +589,11 @@ class Engine:
             },
             "pages": pages,
             "settings": self.settings.to_dict(),
+            "paths": {
+                "root": str(library.ROOT),
+                "custom_dir": str(library.CUSTOM_DIR),
+                "data_dir": str(self.config.parent),
+            },
         }
 
     def _tick_loop(self) -> None:

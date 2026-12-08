@@ -93,30 +93,48 @@ function pythonPath() {
   return fs.existsSync(venv) ? venv : "python";
 }
 
-// The prompt behind "复制提示词": the skill (.claude/skills/neos75-screen, a copy in resources/skill when
-// installed) with this computer's paths, so any agent knows the screen after one paste.
-function agentPrompt() {
-  const repo = PACKAGED ? buildInfo().repo : ROOT;
-  const venvCtl = repo && path.join(repo, "sdk", ".venv", MAC ? "bin" : "Scripts", MAC ? "neos75ctl" : "neos75ctl.exe");
-  const fromRepo = !!venvCtl && fs.existsSync(venvCtl);
-  const base = fromRepo ? repo : ROOT;
-  const skillDir = fromRepo ? path.join(repo, ".claude", "skills", "neos75-screen") : path.join(ROOT, "skill");
+function resolveCustomDir() {
+  if (process.env.NEOS75_CUSTOM) return process.env.NEOS75_CUSTOM;
+  if (PACKAGED && MAC) return macCustomDir();
+  return path.join(ROOT, "design", "custom");
+}
+
+function resolveSkillPaths() {
+  const skillDir = PACKAGED ? path.join(ROOT, "skill") : path.join(ROOT, ".claude", "skills", "neos75-screen");
+  const skillFile = path.join(skillDir, "SKILL.md");
   const reference = path.join(skillDir, "reference.md");
-  const skill = fs.readFileSync(path.join(skillDir, "SKILL.md"), "utf8").replace(/\r\n/g, "\n")
+  const apiDoc = PACKAGED
+    ? path.join(skillDir, "API.md")
+    : path.join(ROOT, "sdk", "src", "neos75screen", "service", "API.md");
+  const venvCtl = !PACKAGED && path.join(ROOT, "sdk", ".venv", MAC ? "bin" : "Scripts", MAC ? "neos75ctl" : "neos75ctl.exe");
+  const cli = (venvCtl && fs.existsSync(venvCtl)) ? venvCtl : `"${pythonPath()}" -B -m neos75screen.service.cli`;
+  return { skillDir, skillFile, reference, apiDoc, cli, customDir: resolveCustomDir() };
+}
+
+// The prompt behind "复制提示词": always uses this app's real installed/repo skill paths, so any agent
+// knows the screen, custom pages, knobs and VIA keyboard controls after one paste.
+function agentPrompt() {
+  const { skillFile, reference, apiDoc, cli, customDir } = resolveSkillPaths();
+  const skill = fs.readFileSync(skillFile, "utf8").replace(/\r\n/g, "\n")
     .replace(/^---\n[\s\S]*?\n---\n+/, "")
-    .replace(/\]\(reference\.md\)/g, `](${reference})`);
-  const cli = fromRepo ? venvCtl : `"${pythonPath()}" -B -m neos75screen.service.cli`;
+    .replace(/\]\(reference\.md\)/g, `](${reference})`)
+    .replace(/\]\(\.\.\/\.\.\/\.\.\/sdk\/src\/neos75screen\/service\/API\.md\)/g, `](${apiDoc})`);
   const env = [
-    `- 工作目录：${base}（下文的相对路径都相对于它，命令也在这里运行）`,
-    `- 命令行：${cli}（下文的 \`sdk/.venv/Scripts/neos75ctl\` 和 \`neos75ctl\` 都指它）`,
-    `- 页面数据字段和写页面的细节：${reference}`,
+    `- Skill 文件：${skillFile}`,
+    `- 参考文档（页面数据字段、模板规范、样式与排错）：${reference}`,
+    `- HTTP API 文档：${apiDoc}`,
+    `- 工作目录：${ROOT}（下文的相对路径都相对于它，命令也在这里运行）`,
+    `- 命令行：${cli}（下文的 \`neos75ctl\` 和 \`sdk/.venv/Scripts/neos75ctl\` 都指它）`,
+    `- 自定义屏幕页面目录：${customDir}`,
   ];
-  if (!fromRepo) env.push(
-    `- 这是安装版：运行命令前设置环境变量 NEOS75_ROOT=${ROOT}；没有 \`check\`，新页面用 \`preview --offline\` 检查`);
-  if (MAC && !fromRepo) env.push(
-    `- 自定义页面目录：${process.env.NEOS75_CUSTOM || path.join(dataDir(), "design", "custom")}。运行 CLI 前把 NEOS75_CUSTOM 设为此目录。`);
-  return ["你可以操作这台电脑上 AULA Neos75 键盘的屏幕和两个旋钮。照下面的技能说明做，先运行 status 看当前状态。",
-          "", "本机环境：", ...env, "", "---", "", skill.trimEnd(), ""].join("\n");
+  if (PACKAGED) {
+    const vars = MAC ? `NEOS75_ROOT=${ROOT} 且 NEOS75_CUSTOM=${customDir}` : `NEOS75_ROOT=${ROOT}`;
+    env.push(`- 这是安装版：运行 CLI 命令前设置环境变量 ${vars}；\`neos75ctl check\` 已直接基于系统 Chrome/Edge CDP 运行，无需 Playwright。`);
+  }
+  return [
+    "你可以操作这台电脑上 AULA Neos75 键盘的全部功能（屏幕页面管理、新建/编辑/校验自定义 HTML 屏幕页面、双旋钮映射、以及键盘改键/宏/高级键/灯光/性能设置）。请按下面的真实路径与技能说明执行，先运行 status --json 查看当前状态。",
+    "", "本机环境：", ...env, "", "---", "", skill.trimEnd(), "",
+  ].join("\n");
 }
 
 // Keep user-authored HTML outside the signed app. Its ../neos and ../widgets links continue
@@ -146,11 +164,7 @@ function serviceEnv() {
     if (MAC) env.PYTHONNOUSERSITE = "1";
     delete env.PYTHONHOME;
     delete env.PYTHONPATH;
-    // pages you or an agent write in the repository this app was built from show up without a rebuild
-    const repo = buildInfo().repo;
-    const custom = repo && path.join(repo, "design", "custom");
     if (MAC) env.NEOS75_CUSTOM ||= macCustomDir();
-    else if (custom && fs.existsSync(custom)) env.NEOS75_CUSTOM = custom;
   }
   return env;
 }
@@ -301,8 +315,9 @@ function createTray() {
 // --- IPC -------------------------------------------------------------------------------------------------
 ipcMain.handle("info", async () => {
   if (!service && serviceReady) { try { await serviceReady; } catch { /* reported in main */ } }
+  const { skillFile, apiDoc, customDir } = resolveSkillPaths();
   return { service, fakeRequested: FAKE, root: ROOT, art: fs.existsSync(ART) ? pathToFileURL(ART).href : null,
-           dataDir: dataDir(), autostartSupported: !MAC || PACKAGED, shots: !!SHOTS };
+           dataDir: dataDir(), skillFile, apiDoc, customDir, autostartSupported: !MAC || PACKAGED, shots: !!SHOTS };
 });
 ipcMain.handle("pick-image", async () => {
   const r = await dialog.showOpenDialog(win, { title: "选择图片", properties: ["openFile"],

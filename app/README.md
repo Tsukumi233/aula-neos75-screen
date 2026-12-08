@@ -93,9 +93,7 @@ sdk\.venv\Scripts\python tools\build_app.py
 
 - 下载和 `sdk/.venv` 同版本的官方 Python 嵌入版，把 SDK 和小组件依赖（psutil、媒体信息、音频采集、numpy）
   装进去，放在 `resources/python`；
-- 复制页面和素材到 `resources/design`（`neos`、`widgets`、`custom`、`official/jpg`、MiSans）；
-- 记下构建它的仓库位置（`resources/build-info.json`）：安装版会读取那里的 `design/custom`，所以你或智能体
-  新写的页面不用重新打包就能用；
+- 复制页面、素材与智能体技能到 `resources/design`、`resources/skill`（含 `SKILL.md`、`reference.md` 与 `API.md`）；
 - 用 electron-builder 打成 NSIS 安装包。
 
 为什么里面有 Python：窗口是 Electron，但和键盘通信（USB HID）、渲染页面、读取系统和媒体信息的屏幕服务
@@ -105,10 +103,9 @@ sdk\.venv\Scripts\python tools\build_app.py
 
 - 装到 `%LOCALAPPDATA%\Programs\Neos75Screen`（可改目录），开始菜单和桌面快捷方式，「应用和功能」里可以
   卸载。设置、页面选择和日志仍在 `%APPDATA%\neos75screen`，卸载时保留，和开发版共用。
-- 页面用系统的 Chrome 渲染，没有 Chrome 就用 Edge（Windows 自带）。服务直接用 DevTools 协议控制这个后台
-  浏览器（`sdk/src/neos75screen/live/cdp.py`，连接用 websocket-client），不再经过 Playwright 和它的
-  Node.js 驱动进程；Playwright
-  只在开发时给 `neos75ctl check` 用（`pip install -e sdk[check]`）。
+- 页面用系统的 Chrome 渲染，没有 Chrome 就用 Edge（Windows 自带）。服务与 `neos75ctl check` 直接用 DevTools
+  协议控制这个后台浏览器（`sdk/src/neos75screen/live/cdp.py`，连接用 websocket-client），无需 Playwright，
+  安装版也可完整运行离线页面自检。
 - 内存：旋钮循环里的页面同在一个渲染进程（`--process-per-site`）；页面库预览用的浏览器空闲 1 分钟就关掉，
   需要时再开；关掉窗口（到托盘）会真的关闭它，托盘里再打开时重新建。
 - 覆盖安装或卸载前，安装程序先让正在运行的应用正常退出（`Neos75Screen.exe --quit`），屏幕服务随之停止。
@@ -119,10 +116,13 @@ sdk\.venv\Scripts\python tools\build_app.py
 
 ## 给智能体
 
-同一个服务也给命令行和智能体用（界面和智能体可以同时操作，互相看到变化）。左栏「给智能体 → 复制提示词」把
-技能 `.claude/skills/neos75-screen/SKILL.md` 连同本机路径（工作目录、`neos75ctl` 的位置、`reference.md`）复制到
-剪贴板，粘贴给智能体即可（`main.js` 的 `agentPrompt`）。开发版和构建仓库还在的安装版用仓库和 `sdk/.venv`；
-仓库不在时用安装包里的技能副本（`resources/skill`）和自带的 Python。
+同一个服务也给命令行和智能体用（界面和智能体可以同时操作，互相看到变化），CLI（`neos75ctl --json`）与 Skill
+已覆盖屏幕页面、自定义 HTML 页面全流程（新建/编辑热重载/CDP 自检/预览/删除）、电脑端旋钮动作以及 VIA/Vial
+键盘全部配置（改键、固件旋钮、灯光、系统性能、宏、高级键、标签与备份还原）。
+
+左栏「给智能体 → 复制提示词」始终使用当前运行软件的**真实路径**（安装版固定指向安装目录内的
+`resources/skill/SKILL.md`、`reference.md`、`API.md`、`resources/design/custom` 与自带 Python；开发版指向仓库内的
+`.claude/skills/neos75-screen/SKILL.md` 与 `sdk/.venv`），复制到剪贴板粘贴给智能体即可。
 
 ```bash
 sdk/.venv/Scripts/neos75ctl status --json

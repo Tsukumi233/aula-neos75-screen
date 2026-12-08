@@ -172,3 +172,107 @@ def with_mods(code: int, ctrl: bool = False, shift: bool = False, alt: bool = Fa
     """A basic keycode with modifiers held (QMK LCTL(kc) etc.)."""
     m = (0x01 if ctrl else 0) | (0x02 if shift else 0) | (0x04 if alt else 0) | (0x08 if win else 0)
     return (m << 8) | (code & 0xFF) if m else code & 0xFF
+
+
+_PARSE_INDEX: dict[str, int] | None = None
+
+
+def _build_parse_index() -> dict[str, int]:
+    idx: dict[str, int] = {
+        "no": KC_NO, "none": KC_NO, "kc_no": KC_NO,
+        "trns": KC_TRNS, "trans": KC_TRNS, "kc_trns": KC_TRNS, "▽": KC_TRNS,
+    }
+    for code, (label, name) in (*BASIC.items(), *RGB.items()):
+        if label:
+            low_lbl = label.lower()
+            # 0xD1..0xD5 (mouse buttons) share short labels M1..M5 with macros; keep M1..M16 for macros
+            if not (0xD1 <= code <= 0xD5):
+                idx.setdefault(low_lbl, code)
+            idx.setdefault(f"kc_{low_lbl}", code)
+        if name:
+            idx.setdefault(name.lower(), code)
+    for i, (label, name) in enumerate(CUSTOM):
+        code = QK_KB + i
+        idx.setdefault(label.lower(), code)
+        idx.setdefault(name.lower(), code)
+    for n in range(1, 6):
+        code = 0xD0 + n
+        for prefix in ("mouse", "btn", "mb"):
+            idx.setdefault(f"{prefix}{n}", code)
+    for n in range(1, 33):
+        idx.setdefault(f"macro{n}", QK_MACRO + n - 1)
+        idx.setdefault(f"m{n}", QK_MACRO + n - 1)
+    for alias, code in (
+        ("return", 0x28), ("escape", 0x29), ("backspace", 0x2A), ("delete", 0x4C),
+        ("insert", 0x49), ("pageup", 0x4B), ("pagedown", 0x4E), ("capslock", 0x39),
+        ("printscreen", 0x46), ("scrolllock", 0x47), ("numlock", 0x53),
+        ("right", 0x4F), ("left", 0x50), ("down", 0x51), ("up", 0x52),
+        ("ctrl", 0xE0), ("lctl", 0xE0), ("shift", 0xE1), ("lsft", 0xE1),
+        ("alt", 0xE2), ("lalt", 0xE2), ("win", 0xE3), ("gui", 0xE3), ("lgui", 0xE3), ("meta", 0xE3),
+        ("rctl", 0xE4), ("rsft", 0xE5), ("ralt", 0xE6), ("rgui", 0xE7),
+        ("volup", 0xA9), ("voldown", 0xAA), ("playpause", 0xAE), ("play_pause", 0xAE),
+        ("calculator", 0xB2), ("explorer", QK_KB + 3),
+    ):
+        idx.setdefault(alias, code)
+    return idx
+
+
+def parse(spec: str | int) -> int:
+    """Parse a keycode from an integer, hex string (`0x0004`), QMK label/name (`A`, `Esc`, `Mute`, `LCD+`,
+    `M1`, `TD1`, `MO(1)`, `TO(0)`), or modifier shortcut (`Ctrl+C`, `Ctrl+Shift+T`). Raises ValueError."""
+    if isinstance(spec, int) and not isinstance(spec, bool):
+        if not 0 <= spec <= 0xFFFF:
+            raise ValueError(f"keycode out of range: {spec}")
+        return spec
+    text = str(spec).strip()
+    if not text:
+        raise ValueError("empty keycode")
+    if text.lower().startswith("0x"):
+        code = int(text, 16)
+        if not 0 <= code <= 0xFFFF:
+            raise ValueError(f"keycode out of range: {text}")
+        return code
+    if text.isdigit():
+        code = int(text, 10)
+        if not 0 <= code <= 0xFFFF:
+            raise ValueError(f"keycode out of range: {text}")
+        return code
+    global _PARSE_INDEX
+    if _PARSE_INDEX is None:
+        _PARSE_INDEX = _build_parse_index()
+    low = text.lower()
+    if low in _PARSE_INDEX:
+        return _PARSE_INDEX[low]
+    if low.startswith("m") and low[1:].isdigit():
+        n = int(low[1:])
+        if 1 <= n <= 32:
+            return QK_MACRO + n - 1
+    if low.startswith("td") and low[2:].isdigit():
+        n = int(low[2:])
+        if 1 <= n <= 256:
+            return QK_TAP_DANCE + n - 1
+    for prefix, base in (("to(", QK_TO), ("mo(", QK_MOMENTARY), ("df(", QK_DEF_LAYER),
+                         ("tg(", QK_TOGGLE_LAYER), ("osl(", QK_ONE_SHOT_LAYER), ("tt(", QK_LAYER_TAP_TOGGLE)):
+        if low.startswith(prefix) and low.endswith(")") and low[len(prefix):-1].isdigit():
+            layer = int(low[len(prefix):-1])
+            if 0 <= layer < 32:
+                return base + layer
+    if "+" in text and low not in _PARSE_INDEX:
+        parts = [p.strip() for p in text.split("+") if p.strip()]
+        if len(parts) >= 2:
+            mod_bits = {"ctrl": 0x01, "lctrl": 0x01, "ctl": 0x01,
+                        "shift": 0x02, "lshift": 0x02, "sft": 0x02,
+                        "alt": 0x04, "lalt": 0x04,
+                        "win": 0x08, "gui": 0x08, "meta": 0x08, "cmd": 0x08, "super": 0x08,
+                        "rctrl": 0x11, "rshift": 0x12, "ralt": 0x14, "rwin": 0x18, "rgui": 0x18}
+            mods = 0
+            for p in parts[:-1]:
+                bit = mod_bits.get(p.lower())
+                if bit is None:
+                    raise ValueError(f"unknown modifier {p!r} in keycode {text!r}")
+                mods |= bit
+            inner = parse(parts[-1])
+            if inner > 0xFF:
+                raise ValueError(f"modifier combo requires a basic keycode (<= 0xFF), got {parts[-1]!r}")
+            return (mods << 8) | inner
+    raise ValueError(f"unknown keycode {text!r} (use hex like 0x0004 or run `neos75ctl kb catalog --search ...`)")

@@ -42,7 +42,7 @@ widgets = [
     "pycaw>=20240316; sys_platform == 'win32'",
     "soundcard>=0.4; sys_platform == 'win32'",  # WASAPI loopback
 ]
-check = ["playwright>=1.40"]  # `neos75ctl check`: console errors and failed requests of a page
+check = []  # `neos75ctl check` now uses built-in live/cdp.py (no Playwright needed); extra kept for compatibility
 test = ["pytest>=7", "numpy>=1.24", "psutil>=5.9"]
 
 [project.urls]

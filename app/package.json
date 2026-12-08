@@ -1,7 +1,7 @@
 {
   "name": "neos75-screen-app",
   "productName": "Neos75 屏幕",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "AULA Neos75 键盘屏幕实时显示与键盘配置桌面端",
   "author": "Tsukumi",

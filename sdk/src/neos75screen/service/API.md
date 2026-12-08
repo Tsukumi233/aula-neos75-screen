@@ -17,7 +17,7 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | method & path | body | returns |
 |---|---|---|
 | `GET /api/health` | | `{ok, api, pid, fake}` (no token) |
-| `GET /api/status` | | `{api, service, device, keyboard, runner, pages, settings}` (below) |
+| `GET /api/status` | | `{api, service, device, keyboard, runner, pages, settings, paths}` (below) |
 | `GET /api/widgets` | | library: `[{name, title, description, group, options, fps, status_bar, path, mtime}]` |
 | `GET /api/pages` | | selection: `[{entry, name, options, label, position, title, known}]` |
 | `PUT /api/pages` | `{pages: [entry, ...]}` | new selection (1..8 entries, validated, saved atomically) |
@@ -62,7 +62,8 @@ Labels: index 0 is "Page 7" (the stock pages are 1-6).
   "runner":   {"state": "stopped|starting|running|waiting|stopping|error", "error": null, "fps": 1.0,
                "frames": 31, "regions": 0, "paged": true, "page_index": 1, "page": "neos_system",
                "label": "Page 8", "visible": true, "since": 1762560000.0},
-  "pages": [...], "settings": {...}
+  "pages": [...], "settings": {...},
+  "paths": {"root": "...", "custom_dir": "...", "data_dir": "..."}
 }
 ```
 

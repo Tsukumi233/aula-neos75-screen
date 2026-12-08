@@ -12,10 +12,11 @@ import json
 import sys
 from pathlib import Path
 
+from .. import keycodes, via
 from ..live import library
 from . import catalog
 from .client import ApiFailure, Client, ServiceUnavailable
-from .paths import Settings, pages_file
+from .paths import Settings, data_dir, pages_file
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_NO_SERVICE = 0, 1, 2, 3
 
@@ -53,7 +54,17 @@ LINK = {"bluetooth": "蓝牙", "2.4g": "2.4G", "wired": "有线", "unknown": "�
 def cmd_status(args: argparse.Namespace) -> None:
     api = _client(required=False)
     if api is None:
-        data = {"service": None, "pages": catalog.selection(library.load(pages_file()))}
+        settings = Settings.load()
+        data = {
+            "service": None,
+            "pages": catalog.selection(library.load(pages_file()), settings.dirs),
+            "settings": settings.to_dict(),
+            "paths": {
+                "root": str(library.ROOT),
+                "custom_dir": str(library.CUSTOM_DIR),
+                "data_dir": str(data_dir()),
+            },
+        }
         _out(args, data, "服务未运行（neos75d）。\n" + _pages_text(data["pages"]))
         return
     s = api.get("/api/status")
@@ -87,6 +98,10 @@ def cmd_widgets(args: argparse.Namespace) -> None:
     items = api.get("/api/widgets") if api else catalog.widgets(Settings.load().dirs)
     if args.group:
         items = [w for w in items if w["group"] == args.group]
+    if args.search:
+        q = args.search.lower()
+        items = [w for w in items if q in w["name"].lower() or q in w["title"].lower()
+                 or q in (w.get("description") or "").lower()]
     text = "\n".join(f"{w['name']:20} {w['title']}  [{w['group']}]"
                      + (f"  选项: {', '.join(o['key'] for o in w['options'])}" if w["options"] else "")
                      for w in items)
@@ -150,6 +165,12 @@ def cmd_pages(args: argparse.Namespace) -> None:
         new = list(entries)
         item = new.pop(_slot(args.items[0], entries))
         new.insert(_slot(args.items[1], entries), item)
+    elif action == "replace":
+        if len(args.items) != 2:
+            raise CliError("pages replace PAGE ENTRY", EXIT_USAGE)
+        index = _slot(args.items[0], entries)
+        new = list(entries)
+        new[index] = args.items[1]
     elif action == "options":
         if not args.items:
             raise CliError("pages options PAGE key=value ...", EXIT_USAGE)
@@ -177,12 +198,12 @@ def cmd_preview(args: argparse.Namespace) -> None:
     out = Path(args.output or f"{catalog.split(args.entry)[0]}.png")
     api = None if args.offline else _client(required=False)
     if api is not None:
-        png = api.preview(args.entry, label=args.label, fresh=args.fresh)
+        png = api.preview(args.entry, label=args.label, width=args.width, fresh=args.fresh)
     else:
-        from .preview import Previewer
+        from .preview import Previewer, thumbnail
         previewer = Previewer(None, Settings.load().dirs, log=lambda *_: None)
         try:
-            png = previewer.render(args.entry, label=args.label)
+            png = thumbnail(previewer.render(args.entry, label=args.label), args.width)
         finally:
             previewer.close()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -205,6 +226,12 @@ def cmd_runner(args: argparse.Namespace) -> None:
     api = _client()
     result = api.post(f"/api/runner/{args.command}")
     _out(args, result, f"{RUNNER.get(result['runner']['state'], result['runner']['state'])}")
+
+
+def cmd_shutdown(args: argparse.Namespace) -> None:
+    api = _client()
+    result = api.post("/api/shutdown")
+    _out(args, result, "已请求停止服务")
 
 
 def cmd_settings(args: argparse.Namespace) -> None:
@@ -313,22 +340,32 @@ def cmd_log(args: argparse.Namespace) -> None:
     _out(args, lines, "\n".join(f"{time.strftime('%H:%M:%S', time.localtime(l['time']))} {l['message']}" for l in lines))
 
 
-# --- writing pages ---------------------------------------------------------------------------------------
+# --- writing and managing custom pages -------------------------------------------------------------------
 
 def cmd_new(args: argparse.Namespace) -> None:
     from .check import new_page
     try:
         path = new_page(args.name, args.title or args.name, args.description or "",
-                        Path(args.folder) if args.folder else None, args.force)
+                        Path(args.folder) if args.folder else None, args.force,
+                        layout=args.layout, fps=args.fps, audio=args.audio)
     except ValueError as exc:
         raise CliError(str(exc), EXIT_USAGE) from exc
-    _out(args, {"name": args.name, "path": str(path)}, str(path))
+    _out(args, {"name": args.name, "layout": args.layout, "path": str(path)}, str(path))
 
 
 def cmd_check(args: argparse.Namespace) -> None:
     from .check import check
+    overrides = None
+    if args.data:
+        try:
+            overrides = json.loads(args.data)
+        except ValueError as exc:
+            raise CliError(f"--data must be valid JSON: {exc}", EXIT_USAGE) from exc
+        if not isinstance(overrides, dict):
+            raise CliError("--data must be a JSON object", EXIT_USAGE)
     try:
-        report = check(args.entry, Path(args.output) if args.output else None, dirs=Settings.load().dirs)
+        report = check(args.entry, Path(args.output) if args.output else None, label=args.label,
+                       dirs=Settings.load().dirs, sample_overrides=overrides)
     except ValueError as exc:
         raise CliError(str(exc), EXIT_USAGE) from exc
     text = [f"{'OK' if report['ok'] else '有问题'}  {report['path']}"]
@@ -340,6 +377,359 @@ def cmd_check(args: argparse.Namespace) -> None:
     _out(args, report, "\n".join(text))
     if not report["ok"]:
         raise SystemExit(EXIT_ERROR)
+
+
+def _custom_paths(settings: Settings) -> dict:
+    return {
+        "root": str(library.ROOT),
+        "custom_dir": str(library.CUSTOM_DIR),
+        "neos_dir": str(library.ROOT / "design" / "neos"),
+        "widgets_dir": str(library.ROOT / "design" / "widgets"),
+        "official_dir": str(library.ROOT / "design" / "official" / "jpg"),
+        "extra_dirs": list(settings.extra_dirs),
+        "data_dir": str(data_dir()),
+    }
+
+
+def cmd_custom_dir(args: argparse.Namespace) -> None:
+    api = _client(required=False)
+    settings = Settings(**api.get("/api/settings")) if api is not None else Settings.load()
+    info = _custom_paths(settings)
+    text = "\n".join(f"{k:14} {json.dumps(v, ensure_ascii=False) if isinstance(v, list) else v}"
+                     for k, v in info.items())
+    _out(args, info, text)
+
+
+def cmd_custom_list(args: argparse.Namespace) -> None:
+    api = _client(required=False)
+    settings = Settings(**api.get("/api/settings")) if api is not None else Settings.load()
+    items = api.get("/api/widgets") if api is not None else catalog.widgets(settings.dirs)
+    custom = [w for w in items if w["group"] in ("custom", "extra")]
+    data = {"custom_dir": str(library.CUSTOM_DIR), "extra_dirs": list(settings.extra_dirs), "pages": custom}
+    if custom:
+        text = "\n".join(f"{w['name']:20} {w['title']}  [{w['group']}]  {w['path']}" for w in custom)
+    else:
+        text = f"还没有自定义页面（目录：{library.CUSTOM_DIR}）"
+    _out(args, data, text)
+
+
+def cmd_custom_delete(args: argparse.Namespace) -> None:
+    from .check import delete_page
+    api = _client(required=False)
+    entries = _entries(api)
+    stem = args.name[:-5] if args.name.endswith(".html") else args.name
+    in_cycle = [i for i, e in enumerate(entries) if catalog.split(e)[0] == stem]
+    if in_cycle and not args.force:
+        labels = ", ".join(library.page_label(i) for i in in_cycle)
+        raise CliError(f"{stem!r} is currently in the knob cycle ({labels}); remove it from pages first or pass --force",
+                       EXIT_USAGE)
+    remaining = [e for i, e in enumerate(entries) if i not in in_cycle]
+    if in_cycle and not remaining:
+        raise CliError(f"{stem!r} is the only page in the knob cycle; add another page before deleting it", EXIT_USAGE)
+    try:
+        removed_path = delete_page(stem)
+    except ValueError as exc:
+        raise CliError(str(exc), EXIT_USAGE) from exc
+    if in_cycle:
+        _save(api, remaining)
+    data = {"deleted": str(removed_path), "removed_from_cycle": len(in_cycle)}
+    _out(args, data, f"已删除 {removed_path}")
+
+
+def cmd_custom_dirs(args: argparse.Namespace) -> None:
+    api = _client(required=False)
+    settings_dict = api.get("/api/settings") if api is not None else Settings.load().to_dict()
+    dirs = list(settings_dict.get("extra_dirs") or [])
+    if args.action == "show":
+        _out(args, {"extra_dirs": dirs}, "\n".join(dirs) if dirs else "（无额外页面目录）")
+        return
+    if not args.path:
+        raise CliError(f"custom dirs {args.action} PATH", EXIT_USAGE)
+    target = str(Path(args.path).expanduser().resolve())
+    if args.action == "add":
+        if not Path(target).is_dir():
+            raise CliError(f"folder does not exist: {target}", EXIT_USAGE)
+        if target not in dirs:
+            dirs.append(target)
+    elif args.action == "remove":
+        matches = [d for d in dirs if str(Path(d).expanduser().resolve()) != target and d != args.path]
+        if len(matches) == len(dirs):
+            raise CliError(f"folder not in extra_dirs: {args.path}", EXIT_USAGE)
+        dirs = matches
+    if api is not None:
+        updated = api.put("/api/settings", {"extra_dirs": dirs})
+    else:
+        current = Settings.load().update({"extra_dirs": dirs})
+        current.save()
+        updated = current.to_dict()
+    _out(args, {"extra_dirs": updated["extra_dirs"]},
+         "\n".join(updated["extra_dirs"]) if updated["extra_dirs"] else "（无额外页面目录）")
+
+
+# --- keyboard (VIA / Vial) -------------------------------------------------------------------------------
+
+_SYSTEM_ALIASES: dict[str, int] = {
+    "os": 5, "system": 5, "系统": 5,
+    "interval": 1, "response": 1, "按键响应间隔": 1,
+    "debounce": 2, "防抖": 2, "防抖方式": 2,
+    "sleep": 7, "休眠": 7, "休眠时间": 7,
+    "wake": 9, "sensor": 9, "感应唤醒": 9,
+    "sync": 4, "olrgb": 4, "电脑灯光同步": 4,
+}
+
+
+def _parse_json_or_file(spec: str) -> object:
+    text = Path(spec[1:]).read_text(encoding="utf-8") if spec.startswith("@") else spec
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise CliError(f"invalid JSON: {exc}", EXIT_USAGE) from exc
+
+
+def _parse_keycode(spec: str) -> int:
+    try:
+        return keycodes.parse(spec)
+    except ValueError as exc:
+        raise CliError(str(exc), EXIT_USAGE) from exc
+
+
+def cmd_kb_status(args: argparse.Namespace) -> None:
+    api = _client()
+    state = api.get("/api/keyboard/via")
+    bat = state.get("battery")
+    bat_s = f"{bat['percent']}%{'（充电中）' if bat.get('charging') else ''}" if bat else "未知"
+    light = state.get("lighting") or {}
+    eff_name = via.EFFECTS.get(light.get("effect"), str(light.get("effect")))
+    lines = [
+        f"连接     {state.get('connection')}{'（模拟键盘）' if state.get('simulated') else ''}  "
+        f"VIA v{state.get('protocol')}  {state.get('layers')} 层  {state.get('rows')}×{state.get('cols')}",
+        f"电量     {bat_s}",
+        f"灯光     {eff_name}  亮度 {light.get('brightness')}  速度 {light.get('speed')}  "
+        f"色相 {light.get('hue')}  饱和度 {light.get('saturation')}",
+        f"备份     {'有 (' + str(state.get('backup_time') or '') + ')' if state.get('backup') else '无'}",
+    ]
+    _out(args, state, "\n".join(lines))
+
+
+def cmd_kb_catalog(args: argparse.Namespace) -> None:
+    api = _client()
+    cat = api.get("/api/keyboard/via/catalog")
+    if args.section:
+        cat = {args.section: cat[args.section]}
+    if args.search:
+        q = args.search.lower()
+        filtered: dict = {}
+        if "keycodes" in cat:
+            groups = []
+            for g in cat["keycodes"]:
+                hits = [k for k in g["keys"] if q in k["label"].lower() or q in k["name"].lower()
+                        or q in f"0x{k['code']:04x}"]
+                if hits:
+                    groups.append({"group": g["group"], "keys": hits})
+            filtered["keycodes"] = groups
+        if "effects" in cat:
+            filtered["effects"] = [e for e in cat["effects"] if q in e["name"].lower() or q == str(e["id"])]
+        if "system" in cat:
+            filtered["system"] = [s for s in cat["system"] if q in s["label"].lower() or q == str(s["item"])]
+        if "knobs" in cat:
+            filtered["knobs"] = cat["knobs"]
+        cat = filtered
+    lines = []
+    for g in cat.get("keycodes", []):
+        lines.append(f"[{g['group']}] " + ", ".join(f"{k['label']}=0x{k['code']:04X}" for k in g["keys"][:12])
+                     + (f" …({len(g['keys'])})" if len(g["keys"]) > 12 else ""))
+    if "effects" in cat:
+        lines.append("灯效: " + ", ".join(f"{e['id']}:{e['name']}" for e in cat["effects"]))
+    if "system" in cat:
+        for s in cat["system"]:
+            opts = ", ".join(f"{o['value']}:{o['label']}" for o in s["options"][:8])
+            lines.append(f"系统项 {s['item']} ({s['label']}): {opts}{' …' if len(s['options']) > 8 else ''}")
+    _out(args, cat, "\n".join(lines))
+
+
+def cmd_kb_battery(args: argparse.Namespace) -> None:
+    api = _client()
+    data = api.get("/api/keyboard/via/battery")
+    bat = data.get("battery")
+    text = f"{bat['percent']}%{'（充电中）' if bat.get('charging') else ''}" if bat else "未读取到电量"
+    _out(args, data, text)
+
+
+def cmd_kb_key(args: argparse.Namespace) -> None:
+    api = _client()
+    code = _parse_keycode(args.keycode)
+    res = api.put("/api/keyboard/via/key", {"layer": args.layer, "row": args.row, "col": args.col, "keycode": code})
+    _out(args, res, f"层 {args.layer} ({args.row},{args.col}) = {res['label']} (0x{res['code']:04X})")
+
+
+def cmd_kb_knob(args: argparse.Namespace) -> None:
+    api = _client()
+    enc_map = {"volume": 0, "0": 0, "screen": 1, "1": 1}
+    if args.encoder not in enc_map:
+        raise CliError("knob must be screen|volume (or 1|0)", EXIT_USAGE)
+    code = _parse_keycode(args.keycode)
+    res = api.put("/api/keyboard/via/knob", {"layer": args.layer, "encoder": enc_map[args.encoder],
+                                             "gesture": args.gesture, "keycode": code})
+    _out(args, res, f"层 {args.layer} {args.encoder}.{args.gesture} = {res['label']} (0x{res['code']:04X})")
+
+
+def cmd_kb_lighting(args: argparse.Namespace) -> None:
+    api = _client()
+    if not args.pairs:
+        light = api.get("/api/keyboard/via")["lighting"]
+        out = {**light, "effect_name": via.EFFECTS.get(light.get("effect"), "")}
+        _out(args, out, f"{out['effect_name']} (effect={light['effect']})  亮度={light['brightness']}  "
+                        f"速度={light['speed']}  色相={light['hue']}  饱和度={light['saturation']}")
+        return
+    changes: dict[str, int] = {}
+    effect_by_name = {v.lower(): k for k, v in via.EFFECTS.items()}
+    for pair in args.pairs:
+        k, sep, v = pair.partition("=")
+        if not sep or k not in ("brightness", "effect", "speed", "hue", "saturation"):
+            raise CliError(f"{pair!r}: use brightness|effect|speed|hue|saturation=VALUE", EXIT_USAGE)
+        if k == "effect" and not v.isdigit():
+            if v.lower() not in effect_by_name:
+                raise CliError(f"unknown lighting effect {v!r}; run `kb catalog --section effects`", EXIT_USAGE)
+            changes[k] = effect_by_name[v.lower()]
+        else:
+            try:
+                changes[k] = int(v)
+            except ValueError as exc:
+                raise CliError(f"{pair!r}: value must be an integer", EXIT_USAGE) from exc
+    res = api.put("/api/keyboard/via/lighting", changes)
+    out = {**res, "effect_name": via.EFFECTS.get(res.get("effect"), "")}
+    _out(args, out, f"灯光已保存：{out['effect_name']}  亮度={res['brightness']}  速度={res['speed']}")
+
+
+def cmd_kb_system(args: argparse.Namespace) -> None:
+    api = _client()
+    if not args.item:
+        state = api.get("/api/keyboard/via")
+        sys_vals = state.get("system") or {}
+        items = []
+        lines = []
+        for item_id, (label, opts) in via.SYSTEM_ITEMS.items():
+            val = sys_vals.get(str(item_id), sys_vals.get(item_id))
+            val_label = opts.get(val, str(val)) if val is not None else "—"
+            items.append({"item": item_id, "label": label, "value": val, "value_label": val_label})
+            lines.append(f"  {item_id:2d}  {label:8} = {val} ({val_label})")
+        _out(args, items, "键盘系统设置:\n" + "\n".join(lines))
+        return
+    if args.value is None:
+        raise CliError("kb system ITEM VALUE", EXIT_USAGE)
+    raw_item = args.item.strip().lower()
+    if raw_item.isdigit():
+        item_id = int(raw_item)
+    elif raw_item in _SYSTEM_ALIASES:
+        item_id = _SYSTEM_ALIASES[raw_item]
+    else:
+        raise CliError(f"unknown system item {args.item!r}; valid IDs: {sorted(via.SYSTEM_ITEMS)} "
+                       f"or aliases: {', '.join(('os', 'interval', 'debounce', 'sleep', 'wake', 'sync'))}", EXIT_USAGE)
+    res = api.put("/api/keyboard/via/system", {"item": item_id, "value": args.value})
+    label = via.SYSTEM_ITEMS.get(item_id, (str(item_id), {}))[0]
+    _out(args, {"item": item_id, "label": label, **res}, f"{label} ({item_id}) = {res['value']}")
+
+
+def cmd_kb_macros(args: argparse.Namespace) -> None:
+    api = _client()
+    if args.action == "show":
+        state = api.get("/api/keyboard/via")
+        data = {"macros": state.get("macros"), "macro_space": state.get("macro_space"),
+                "labels": (state.get("labels") or {}).get("macros", {})}
+        macros = data["macros"] or []
+        lines = [f"宏空间: {data['macro_space']}" if data["macro_space"] else "宏: 不支持"]
+        for i, m in enumerate(macros):
+            lbl = data["labels"].get(str(i), "")
+            if m or lbl:
+                lines.append(f"  M{i + 1} (index {i}){' · ' + lbl if lbl else ''}: {json.dumps(m, ensure_ascii=False)}")
+        _out(args, data, "\n".join(lines))
+        return
+    if args.action == "set-all":
+        if not args.items:
+            raise CliError("kb macros set-all JSON_OR_@FILE", EXIT_USAGE)
+        payload = _parse_json_or_file(args.items[0])
+        if not isinstance(payload, list):
+            raise CliError("macros payload must be a JSON list of macro action lists", EXIT_USAGE)
+        res = api.put("/api/keyboard/via/macros", {"macros": payload})
+        _out(args, res, f"宏已写入（已用 {res['macro_space']['used']}/{res['macro_space']['size']} 字节）")
+        return
+    if not args.items or not args.items[0].isdigit():
+        raise CliError(f"kb macros {args.action} INDEX" + (" ACTIONS_JSON_OR_@FILE" if args.action == "set" else ""),
+                       EXIT_USAGE)
+    index = int(args.items[0])
+    state = api.get("/api/keyboard/via")
+    macros = state.get("macros")
+    if macros is None:
+        raise CliError("keyboard does not report macros", EXIT_ERROR)
+    if not 0 <= index < len(macros):
+        raise CliError(f"macro index out of range (0..{len(macros) - 1})", EXIT_USAGE)
+    if args.action == "clear":
+        macros[index] = []
+    elif args.action == "set":
+        if len(args.items) < 2:
+            raise CliError("kb macros set INDEX ACTIONS_JSON_OR_@FILE", EXIT_USAGE)
+        actions = _parse_json_or_file(args.items[1])
+        if not isinstance(actions, list):
+            raise CliError("macro actions must be a JSON list", EXIT_USAGE)
+        macros[index] = actions
+    res = api.put("/api/keyboard/via/macros", {"macros": macros})
+    _out(args, res, f"M{index + 1} 已保存（已用 {res['macro_space']['used']}/{res['macro_space']['size']} 字节）")
+
+
+def cmd_kb_tapdance(args: argparse.Namespace) -> None:
+    api = _client()
+    if args.action == "show":
+        state = api.get("/api/keyboard/via")
+        tds = state.get("tap_dances") or []
+        labels = (state.get("labels") or {}).get("tap_dances", {})
+        data = {"tap_dances": tds, "labels": labels,
+                "names": {str(c): keycodes.describe(c) for td in tds for f in via.TD_FIELDS for c in (td[f],)}}
+        lines = []
+        for td in tds:
+            i = td["index"]
+            lbl = labels.get(str(i), "")
+            parts = "  ".join(f"{f}={keycodes.describe(td[f])['label'] or '无'}" for f in via.TD_FIELDS)
+            lines.append(f"  TD{i + 1} (index {i}){' · ' + lbl if lbl else ''}: {parts}  term={td['term']}ms")
+        _out(args, data, "\n".join(lines) if lines else "不支持高级键（Tap Dance）")
+        return
+    if not args.items or not args.items[0].isdigit():
+        raise CliError(f"kb tapdance {args.action} INDEX [tap=.. hold=.. double_tap=.. tap_hold=.. term=..]", EXIT_USAGE)
+    index = int(args.items[0])
+    if args.action == "clear":
+        payload = {"index": index, "tap": 0, "hold": 0, "double_tap": 0, "tap_hold": 0, "term": 200}
+    else:
+        state = api.get("/api/keyboard/via")
+        tds = state.get("tap_dances") or []
+        existing = next((t for t in tds if t["index"] == index),
+                        {"tap": 0, "hold": 0, "double_tap": 0, "tap_hold": 0, "term": 200})
+        payload = {"index": index, **{f: existing[f] for f in via.TD_FIELDS}, "term": existing["term"]}
+        if len(args.items) < 2:
+            raise CliError("kb tapdance set INDEX tap=..|hold=..|double_tap=..|tap_hold=..|term=..", EXIT_USAGE)
+        for pair in args.items[1:]:
+            k, sep, v = pair.partition("=")
+            if not sep or k not in (*via.TD_FIELDS, "term"):
+                raise CliError(f"{pair!r}: use tap|hold|double_tap|tap_hold|term=VALUE", EXIT_USAGE)
+            if k == "term":
+                try:
+                    payload["term"] = int(v)
+                except ValueError as exc:
+                    raise CliError(f"term must be an integer ms: {v!r}", EXIT_USAGE) from exc
+            else:
+                payload[k] = _parse_keycode(v)
+    res = api.put("/api/keyboard/via/tapdance", payload)
+    _out(args, res, f"TD{index + 1} 已写入键盘（term={res['term']}ms）")
+
+
+def cmd_kb_label(args: argparse.Namespace) -> None:
+    api = _client()
+    res = api.put("/api/keyboard/via/label", {"kind": args.kind, "index": args.index, "name": args.name or ""})
+    _out(args, res, f"已更新 {args.kind}[{args.index}] 标签")
+
+
+def cmd_kb_restore(args: argparse.Namespace) -> None:
+    api = _client()
+    res = api.post("/api/keyboard/via/restore")
+    _out(args, res, f"已恢复键盘备份（变更 {res['changed']} 项）")
 
 
 # --- parser ----------------------------------------------------------------------------------------------
@@ -356,18 +746,21 @@ def _parser() -> argparse.ArgumentParser:
         cmd.set_defaults(func=func)
         return cmd
 
-    add("status", cmd_status, "service, device, keyboard, runner and selected pages")
+    add("status", cmd_status, "service, device, keyboard, runner, pages and paths")
     w = add("widgets", cmd_widgets, "the page library (every widget that can be a page)")
     w.add_argument("--group", choices=["neos", "custom", "classic", "extra"])
+    w.add_argument("--search", help="filter by name, title or description")
     p = add("pages", cmd_pages, "show or change the knob pages: show | set A B C | add E [--at 9] | remove 9 | "
-                                "move 9 7 | options 9 key=value")
-    p.add_argument("action", nargs="?", default="show", choices=["show", "set", "add", "remove", "move", "options"])
+                                "move 9 7 | replace 9 E | options 9 key=value")
+    p.add_argument("action", nargs="?", default="show",
+                   choices=["show", "set", "add", "remove", "move", "replace", "options"])
     p.add_argument("items", nargs="*")
     p.add_argument("--at", help="add: insert at this page (e.g. 7); default: at the end")
     pv = add("preview", cmd_preview, "render a page to PNG (sample data)")
     pv.add_argument("entry", help="widget name with optional ?options, or a path to an .html file")
     pv.add_argument("-o", "--output")
     pv.add_argument("--label", default="Page 7")
+    pv.add_argument("--width", type=int, default=480)
     pv.add_argument("--fresh", action="store_true", help="ignore the cache")
     pv.add_argument("--offline", action="store_true", help="render in this process, not in the service")
     sc = add("screenshot", cmd_screenshot, "the frame the screen shows now (JPEG)")
@@ -375,6 +768,7 @@ def _parser() -> argparse.ArgumentParser:
     for name, text in (("start", "start the widget runner"), ("stop", "stop it (releases the device)"),
                        ("restart", "restart it")):
         add(name, cmd_runner, text)
+    add("shutdown", cmd_shutdown, "stop the runner and shut down the neos75d service")
     st = add("settings", cmd_settings, "show or change settings: key=value (JSON values)")
     st.add_argument("pairs", nargs="*")
     ev = add("events", cmd_events, "stream events as JSON lines (page, knob, visibility, keyboard, tick, ...)")
@@ -388,15 +782,85 @@ def _parser() -> argparse.ArgumentParser:
     ko.add_argument("items", nargs="*")
     lg = add("log", cmd_log, "recent service log")
     lg.add_argument("--lines", type=int, default=40)
-    nw = add("new", cmd_new, "create a new page from the template (design/custom/NAME.html)")
-    nw.add_argument("name")
-    nw.add_argument("--title")
-    nw.add_argument("--description")
-    nw.add_argument("--folder")
-    nw.add_argument("--force", action="store_true")
-    ck = add("check", cmd_check, "load a page offline and report problems (+ screenshot with -o)")
+
+    def _add_new_args(cmd: argparse.ArgumentParser) -> None:
+        cmd.add_argument("name")
+        cmd.add_argument("--title")
+        cmd.add_argument("--description")
+        cmd.add_argument("--layout", default="strip", choices=["strip", "full", "blank"],
+                         help="template: strip (left Néos bar), full (stock status bar), blank (480x360 canvas)")
+        cmd.add_argument("--fps", type=float, help="frame rate 0.1..30 (default 1)")
+        cmd.add_argument("--audio", action="store_true", help="enable live audio level/spectrum (<body data-audio>)")
+        cmd.add_argument("--folder")
+        cmd.add_argument("--force", action="store_true")
+
+    nw = add("new", cmd_new, "create a new custom page from a template (design/custom/NAME.html)")
+    _add_new_args(nw)
+    ck = add("check", cmd_check, "load a page offline via Chrome/Edge CDP and report problems (+ PNG with -o)")
     ck.add_argument("entry")
     ck.add_argument("-o", "--output")
+    ck.add_argument("--label", default="Page 7")
+    ck.add_argument("--data", help='JSON object overriding sample DATA fields (e.g. \'{"cpu":98}\')')
+
+    cu = sub.add_parser("custom", help="manage custom screen pages (list, dir, new, delete, dirs)", parents=[common])
+    cu_sub = cu.add_subparsers(dest="custom_cmd", required=True)
+    cu_list = cu_sub.add_parser("list", help="list custom and extra-folder pages", parents=[common])
+    cu_list.set_defaults(func=cmd_custom_list)
+    cu_dir = cu_sub.add_parser("dir", help="show custom_dir, design folders and extra_dirs", parents=[common])
+    cu_dir.set_defaults(func=cmd_custom_dir)
+    cu_new = cu_sub.add_parser("new", help="create a new custom page from a template", parents=[common])
+    _add_new_args(cu_new)
+    cu_new.set_defaults(func=cmd_new)
+    cu_del = cu_sub.add_parser("delete", help="delete a custom page HTML file from custom_dir", parents=[common])
+    cu_del.add_argument("name")
+    cu_del.add_argument("--force", action="store_true", help="also remove from knob cycle if currently selected")
+    cu_del.set_defaults(func=cmd_custom_delete)
+    cu_dirs = cu_sub.add_parser("dirs", help="show, add or remove extra custom-page folders", parents=[common])
+    cu_dirs.add_argument("action", nargs="?", default="show", choices=["show", "add", "remove"])
+    cu_dirs.add_argument("path", nargs="?")
+    cu_dirs.set_defaults(func=cmd_custom_dirs)
+
+    kb = sub.add_parser("kb", help="configure the keyboard itself over VIA/Vial (keys, knobs, lighting, macros, ...)",
+                        parents=[common])
+    kb.set_defaults(func=cmd_kb_status)
+    kb_sub = kb.add_subparsers(dest="kb_cmd")
+
+    def add_kb(name: str, func, help_text: str) -> argparse.ArgumentParser:  # noqa: ANN001
+        cmd = kb_sub.add_parser(name, help=help_text, parents=[common])
+        cmd.set_defaults(func=func)
+        return cmd
+
+    add_kb("status", cmd_kb_status, "read full keyboard state (keymap, encoders, lighting, system, macros, tap dances)")
+    kc = add_kb("catalog", cmd_kb_catalog, "keycode groups, lighting effects, system items and knobs")
+    kc.add_argument("--section", choices=["keycodes", "effects", "system", "knobs"])
+    kc.add_argument("--search", help="filter by name, label or code")
+    add_kb("battery", cmd_kb_battery, "read keyboard battery level and charging state")
+    kk = add_kb("key", cmd_kb_key, "set one key: LAYER ROW COL KEYCODE (hex or name, e.g. A, Mute, Ctrl+C, M1, TD1)")
+    kk.add_argument("layer", type=int)
+    kk.add_argument("row", type=int)
+    kk.add_argument("col", type=int)
+    kk.add_argument("keycode")
+    kkn = add_kb("knob", cmd_kb_knob, "set firmware knob mapping: LAYER screen|volume cw|ccw|press KEYCODE")
+    kkn.add_argument("layer", type=int)
+    kkn.add_argument("encoder", choices=["screen", "volume", "0", "1"])
+    kkn.add_argument("gesture", choices=["cw", "ccw", "press"])
+    kkn.add_argument("keycode")
+    kl = add_kb("lighting", cmd_kb_lighting, "show or set RGB lighting: brightness= effect= speed= hue= saturation=")
+    kl.add_argument("pairs", nargs="*")
+    ks = add_kb("system", cmd_kb_system, "show or set keyboard system item: [ITEM VALUE] (e.g. sleep 15, os 0)")
+    ks.add_argument("item", nargs="?")
+    ks.add_argument("value", nargs="?", type=int)
+    km = add_kb("macros", cmd_kb_macros, "show | set INDEX ACTIONS_JSON | clear INDEX | set-all JSON_OR_@FILE")
+    km.add_argument("action", nargs="?", default="show", choices=["show", "set", "clear", "set-all"])
+    km.add_argument("items", nargs="*")
+    kt = add_kb("tapdance", cmd_kb_tapdance, "show | set INDEX tap=.. hold=.. double_tap=.. tap_hold=.. term=.. | clear INDEX")
+    kt.add_argument("action", nargs="?", default="show", choices=["show", "set", "clear"])
+    kt.add_argument("items", nargs="*")
+    klb = add_kb("label", cmd_kb_label, "set or clear local display name for a macro or tap dance")
+    klb.add_argument("kind", choices=["macros", "tap_dances"])
+    klb.add_argument("index", type=int)
+    klb.add_argument("name", nargs="?", default="")
+    add_kb("restore", cmd_kb_restore, "restore the keyboard from its automatic backup")
     return parser
 
 
