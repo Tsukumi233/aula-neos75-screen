@@ -382,6 +382,7 @@ const {
   checkForUpdates,
   cancelInAppUpdate,
   abortActiveUpdate,
+  cleanupPendingUpdateCache,
 } = updater;
 var startInAppUpdate = updater.startInAppUpdate;
 
@@ -741,6 +742,9 @@ if (!app.requestSingleInstanceLock()) {
       if (pref === "auto") applyWindowTheme("auto");
     });
     if (WINDOWS && !SHOTS) { try { adoptDevAutostart(); } catch { /* keep the old entry */ } }
+    if (WINDOWS && PACKAGED && !FAKE && !SHOTS) {
+      setTimeout(() => { cleanupPendingUpdateCache({ justUpdated: UPDATED }).catch(() => {}); }, UPDATED ? 1500 : 0);
+    }
     if (!SHOTS && readAppSettings().autoCheckUpdates) {
       setTimeout(() => {
         if (readAppSettings().autoCheckUpdates) checkForUpdates({ force: false, background: true }).catch(() => {});

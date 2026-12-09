@@ -623,3 +623,52 @@ test("quitAndInstall synchronous throw after stopping service also recovers neos
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test("cleanupPendingUpdateCache removes redundant installed pending installer while preserving delta baseline and newer pending downloads", async () => {
+  const tempLocal = fs.mkdtempSync(path.join(os.tmpdir(), "neos75-pending-clean-"));
+  const { context, tempRoot } = loadMain({
+    version: "1.7.4",
+    isPackaged: true,
+    platform: "win32",
+    env: { LOCALAPPDATA: tempLocal },
+  });
+  try {
+    const resourcesDir = path.join(tempRoot, "resources");
+    fs.mkdirSync(resourcesDir, { recursive: true });
+    fs.writeFileSync(path.join(resourcesDir, "app-update.yml"), "provider: github\nupdaterCacheDirName: custom-neos75-updater\n", "utf8");
+
+    const cacheDir = path.join(tempLocal, "custom-neos75-updater");
+    const pendingDir = path.join(cacheDir, "pending");
+    const baselineExe = path.join(cacheDir, "installer.exe");
+    const baselineMap = path.join(cacheDir, "current.blockmap");
+    fs.mkdirSync(pendingDir, { recursive: true });
+    fs.writeFileSync(baselineExe, "baseline", "utf8");
+    fs.writeFileSync(baselineMap, "map", "utf8");
+
+    // 1) Newer pre-downloaded installer (> 1.7.4) on normal boot must be preserved
+    fs.writeFileSync(path.join(pendingDir, "Neos75Screen-Setup-1.8.0.exe"), "new", "utf8");
+    fs.writeFileSync(path.join(pendingDir, "update-info.json"), JSON.stringify({ fileName: "Neos75Screen-Setup-1.8.0.exe" }), "utf8");
+    const kept = await vm.runInContext("cleanupPendingUpdateCache({ justUpdated: false })", context);
+    assert.equal(kept, false);
+    assert.equal(fs.existsSync(pendingDir), true, "newer pending update must not be deleted");
+
+    // 2) Already-installed version (<= 1.7.4) on normal boot is cleaned while delta baseline stays
+    fs.writeFileSync(path.join(pendingDir, "update-info.json"), JSON.stringify({ fileName: "Neos75Screen-Setup-1.7.4.exe" }), "utf8");
+    const cleanedOld = await vm.runInContext("cleanupPendingUpdateCache({ justUpdated: false })", context);
+    assert.equal(cleanedOld, true);
+    assert.equal(fs.existsSync(pendingDir), false, "installed pending dir must be removed");
+    assert.equal(fs.existsSync(baselineExe), true, "parent installer.exe baseline must be preserved");
+    assert.equal(fs.existsSync(baselineMap), true, "parent current.blockmap baseline must be preserved");
+
+    // 3) --updated launch cleans pending dir unconditionally (even without reading update-info.json)
+    fs.mkdirSync(pendingDir, { recursive: true });
+    fs.writeFileSync(path.join(pendingDir, "Neos75Screen-Setup-1.7.4.exe"), "dup", "utf8");
+    const cleanedAfterUpdate = await vm.runInContext("cleanupPendingUpdateCache({ justUpdated: true })", context);
+    assert.equal(cleanedAfterUpdate, true);
+    assert.equal(fs.existsSync(pendingDir), false);
+    assert.equal(fs.existsSync(baselineExe), true);
+  } finally {
+    fs.rmSync(tempLocal, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});

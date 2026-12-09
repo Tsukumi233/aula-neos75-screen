@@ -196,7 +196,7 @@ function formatUpdaterError(err) {
  * @param {typeof import("path")} deps.path
  * @param {typeof import("https")} deps.https
  * @param {{ fetch?: typeof fetch } | null | undefined} [deps.net]
- * @param {Pick<NodeJS.Process, "arch"> & { env?: NodeJS.ProcessEnv }} deps.processObj
+ * @param {Pick<NodeJS.Process, "arch"> & { env?: NodeJS.ProcessEnv, resourcesPath?: string }} deps.processObj
  * @param {boolean} deps.WINDOWS
  * @param {boolean} deps.MAC
  * @param {boolean} deps.PACKAGED
@@ -333,6 +333,53 @@ function createUpdater(deps) {
           }
         }
       } catch { /* ignore */ }
+    }
+  }
+
+  function updaterCacheDir() {
+    if (!WINDOWS) return null;
+    const env = (processObj && processObj.env) || process.env;
+    const local = env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    let dirName = "neos75-screen-app-updater";
+    try {
+      const ymlPath = path.join((processObj && processObj.resourcesPath) || "", "app-update.yml");
+      if (fs.existsSync(ymlPath)) {
+        const m = fs.readFileSync(ymlPath, "utf8").match(/^\s*updaterCacheDirName\s*:\s*([^\r\n#]+)/m);
+        const clean = m ? m[1].trim().replace(/^["']|["']$/g, "") : "";
+        if (clean && path.basename(clean) === clean) dirName = clean;
+      }
+    } catch { /* fallback to default */ }
+    return path.join(local, dirName);
+  }
+
+  /**
+   * Drop electron-updater's redundant `pending/` installer copy once that version is installed,
+   * keeping parent `installer.exe` + `current.blockmap` intact for future differential updates.
+   * @param {{ justUpdated?: boolean }} [opts]
+   */
+  async function cleanupPendingUpdateCache({ justUpdated = false } = {}) {
+    if (!isElectronUpdaterSupported() || updateJob.active) return false;
+    const cacheDir = updaterCacheDir();
+    if (!cacheDir) return false;
+    const pendingDir = path.join(cacheDir, "pending");
+    if (!fs.existsSync(pendingDir)) return false;
+    let shouldClean = !!justUpdated;
+    if (!shouldClean) {
+      try {
+        const info = JSON.parse(fs.readFileSync(path.join(pendingDir, "update-info.json"), "utf8"));
+        const m = typeof info.fileName === "string" && info.fileName.match(/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/);
+        const cmp = m ? compareSemver(m[1], app.getVersion()) : null;
+        if (cmp !== null && cmp <= 0) shouldClean = true;
+      } catch { /* leave untouched if unreadable */ }
+    }
+    if (!shouldClean || updateJob.active) return false;
+    try {
+      await fs.promises.rm(pendingDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 500 });
+      appendUpdaterLog("INFO", `cleaned redundant pending update cache: ${pendingDir}`);
+      return true;
+    } catch (e) {
+      appendUpdaterLog("WARN", `failed to clean pending update cache: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
     }
   }
 
@@ -800,6 +847,7 @@ function createUpdater(deps) {
     startInAppUpdate,
     cancelInAppUpdate,
     abortActiveUpdate,
+    cleanupPendingUpdateCache,
   };
 }
 
