@@ -270,7 +270,7 @@ const NEOS75_MAIN_ROWS = [
   [[5, 0, 1.25, "mod"], [5, 1, 1.25, "mod"], [5, 2, 1.25, "mod"], [5, 3, 6.25, "mod space"],
    [5, 6, 1, "mod"], [5, 7, 1, "mod"], [5, 11, 1, "mod"], [5, 12, 1, "mod"], [5, 13, 1, "mod"], [5, 14, 1, "mod"]],
 ];
-const MEDIA_GLYPHS = { 0x00AC: "«", 0x00AE: "⏯", 0x00AB: "»" };
+const MEDIA_GLYPHS = { 0x00AC: "«", 0x00AE: "⏯\uFE0E", 0x00AB: "»" };
 
 function isSpecialCode(code) {
   return (code >= QK_MACRO && code < QK_MACRO + 0x20) || (code >= QK_TD && code < QK_TD + 0x100);

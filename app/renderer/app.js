@@ -504,9 +504,9 @@ function renderCycle() {
     slot.draggable = true;
     const box = thumb(previewUrl(p.entry, p.label, 480), p.title);
     const tools = el("div", "tools");
-    const opts = el("button", "pill", "⚙"); opts.title = "选项";
+    const opts = el("button", "pill", "⚙\uFE0E"); opts.title = "选项"; opts.setAttribute("aria-label", "选项");
     opts.onclick = e => { e.stopPropagation(); openDrawer({ mode: "edit", index: i }); };
-    const del = el("button", "pill", "×"); del.title = "从旋钮移除";
+    const del = el("button", "pill", "×"); del.title = "从旋钮移除"; del.setAttribute("aria-label", "从旋钮移除");
     del.onclick = e => { e.stopPropagation(); removePage(i); };
     tools.append(opts, del);
     box.append(tools);
