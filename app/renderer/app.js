@@ -38,6 +38,7 @@ function applyTheme(pref, { persist = true } = {}) {
   S.themePref = valid;
   document.documentElement.dataset.themePref = valid;
   document.documentElement.dataset.theme = resolved;
+  /** @type {HTMLMetaElement | null} */
   const meta = document.querySelector('meta[name="color-scheme"]');
   if (meta) meta.content = valid === "auto" ? "light dark" : info.scheme;
   try {
@@ -98,16 +99,18 @@ const url = (path, params = {}) => {
 };
 const previewUrl = (entry, label, width = 480) => url("/api/preview", { entry, label, width });
 
+let toastTimer = null;
 function toast(message, error = false) {
   const t = $("#toast");
   t.textContent = message;
   t.classList.toggle("err", error);
   t.classList.remove("hidden");
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.add("hidden"), error ? 6000 : 2600);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), error ? 6000 : 2600);
 }
+function errMessage(e) { return e instanceof Error ? e.message : String(e); }
 async function act(fn, done) {
-  try { const r = await fn(); if (done) toast(done); return r; } catch (e) { toast(e.message, true); return null; }
+  try { const r = await fn(); if (done) toast(done); return r; } catch (e) { toast(errMessage(e), true); return null; }
 }
 
 // --- selection entries (same encoding as the Python side: readable paths) ---------------------------------
@@ -130,15 +133,16 @@ const labelOf = i => `Page ${STOCK + 1 + i}`;
 const artUrl = file => S.info?.art ? `${S.info.art}/${encodeURIComponent(file)}` : null;
 const ART_SIZES = { "page2_bg.jpg": [480, 360], "sg25.jpg": [238, 140], "page5_bg.jpg": [82, 321] };
 function applyArt(root = document) {
-  for (const e of root.querySelectorAll(".art[data-art]")) {
-    const src = artUrl(e.dataset.art);
+  for (const node of root.querySelectorAll(".art[data-art]")) {
+    if (!(node instanceof HTMLElement)) continue;
+    const src = artUrl(node.dataset.art);
     if (!src) continue;
-    const [x, y, w, h] = e.dataset.crop.split(",").map(Number);
-    const scale = e.dataset.size ? Number(e.dataset.size) / w : 1;
-    const [iw, ih] = ART_SIZES[e.dataset.art] || [480, 360];
-    Object.assign(e.style, { backgroundImage: `url("${src}")`, width: `${w * scale}px`, height: `${h * scale}px`,
+    const [x, y, w, h] = node.dataset.crop.split(",").map(Number);
+    const scale = node.dataset.size ? Number(node.dataset.size) / w : 1;
+    const [iw, ih] = ART_SIZES[node.dataset.art] || [480, 360];
+    Object.assign(node.style, { backgroundImage: `url("${src}")`, width: `${w * scale}px`, height: `${h * scale}px`,
       backgroundSize: `${iw * scale}px ${ih * scale}px`, backgroundPosition: `${-x * scale}px ${-y * scale}px` });
-    e.classList.add("loaded");
+    node.classList.add("loaded");
   }
 }
 
@@ -347,13 +351,6 @@ function renderCycle() {
   $("#cycle").replaceChildren(strip, grid);
   $("#cycle-count").textContent = `${S.pages.length} / ${MAX_PAGES}`;
   highlightCurrent();
-  const fwBanner = $("#screen-fw-banner");
-  if (fwBanner) {
-    const needsFw = !sim && ((d.state === "connected" && d.realtime === false)
-      || (r.error && /原厂|realtime|实时补丁|hello/i.test(r.error)));
-    fwBanner.classList.toggle("hidden", !needsFw);
-  }
-  if (S.view === "firmware") renderFirmwareView();
 }
 
 function highlightCurrent() {
@@ -532,14 +529,15 @@ function renderOptions() {
   form.replaceChildren(...rows);
 }
 
+let drawerPreviewTimer = null;
 function currentEntry() { return joinEntry(S.drawer.name, S.drawer.options); }
 function updateDrawerPreview(now = false) {
   const d = S.drawer;
   if (!d) return;
   const entry = currentEntry();
   $("#d-entry").textContent = entry;
-  clearTimeout(updateDrawerPreview.timer);
-  updateDrawerPreview.timer = setTimeout(() => {
+  clearTimeout(drawerPreviewTimer);
+  drawerPreviewTimer = setTimeout(() => {
     const img = $("#d-preview");
     img.classList.remove("ready");
     $("#d-loading").classList.remove("done");
@@ -796,7 +794,8 @@ function updateRestoreHint() {
 
 async function refreshFirmwareStatus() {
   if (!window.neos || !window.neos.firmwareStatus) return;
-  const data = await window.neos.firmwareStatus().catch(e => ({ supported: false, error: String(e.message || e) }));
+  /** @type {FirmwareProbe} */
+  const data = await window.neos.firmwareStatus().catch(e => ({ supported: false, error: errMessage(e) }));
   S.fwProbe = data;
   if (data && data.state && (data.state.active || data.state.lastResult) && !(S.fwJob && S.fwJob.active)) {
     S.fwJob = {
@@ -1008,7 +1007,7 @@ function renderFirmwareView() {
                   toast(res.error, !res.canceled);
                 }
               } catch (e) {
-                toast(`无法启动内置 Zadig：${e.message || e}`, true);
+                toast(`无法启动内置 Zadig：${errMessage(e)}`, true);
               } finally {
                 S.zadigRunning = false;
                 renderFirmwareView();

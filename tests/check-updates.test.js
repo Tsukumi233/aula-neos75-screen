@@ -374,6 +374,11 @@ test("renderer DOM IDs and preload bridge methods match auto-update UI contract"
   for (const method of ["checkUpdates", "openUpdateLink", "installUpdate", "cancelUpdate", "onUpdateStatus", "onUpdateProgress"]) {
     assert.match(preload, new RegExp(`\\b${method}\\s*:`), `missing window.neos.${method} in preload.js`);
   }
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(appDir, "package.json"), "utf8"));
+  assert.ok(Array.isArray(pkg.build?.files) && pkg.build.files.includes("main/**/*"), "app/package.json build.files must include main/**/*");
+  assert.equal(typeof require(path.join(appDir, "main", "updater")).createUpdater, "function");
+  assert.equal(typeof require(path.join(appDir, "main", "flasher")).createFlasher, "function");
 });
 
 test("downloadVerifiedAsset reuses SHA-256 verified cached installer and redownloads corrupt cache", async () => {

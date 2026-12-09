@@ -1,0 +1,235 @@
+// Shared IPC and domain type contracts for Neos75 Screen (zero-build JS + tsc --noEmit checkJs).
+
+type ThemeId = "hades" | "selene" | "venus" | "athena";
+type ThemePref = ThemeId | "auto";
+
+interface AppSettings {
+  closeToTray: boolean;
+  theme: ThemePref;
+  autostart?: boolean;
+}
+
+interface ServiceInfo {
+  port: number;
+  token: string;
+  pid: number;
+  fake?: boolean;
+  spawned?: boolean;
+}
+
+interface ActionResult {
+  ok: boolean;
+  error?: string;
+}
+
+interface UpdateInfo {
+  current: string;
+  latest: string | null;
+  hasUpdate: boolean;
+  canAutoUpdate: boolean;
+  autoUpdateKind?: "silent-nsis" | "silent-zip" | null;
+  releaseUrl: string;
+  downloadUrl?: string | null;
+  assetName?: string | null;
+  autoDownloadUrl?: string | null;
+  autoAssetName?: string | null;
+  assetSha256?: string | null;
+  assetSize?: number | null;
+  publishedAt?: string | null;
+  notes?: string;
+  checkedAt?: number;
+  skipped?: boolean;
+  error?: string | null;
+}
+
+interface UpdateProgress {
+  active: boolean;
+  state: "idle" | "downloading" | "verifying" | "installing" | "error" | "cancelled";
+  version: string | null;
+  assetName: string | null;
+  percent: number;
+  transferred: number;
+  total: number;
+  message: string;
+}
+
+interface InstallUpdateResult extends ActionResult {
+  installing?: boolean;
+  cancelled?: boolean;
+  version?: string;
+}
+
+interface FlasherProgress {
+  phase: string;
+  percent: number;
+  detail: string;
+}
+
+interface FlasherPromptDetails {
+  error?: string;
+  usb_id?: string;
+  device_name?: string;
+  bundled?: boolean;
+  steps?: string[];
+  mode?: "patch" | "restore";
+  target?: string;
+  build_string?: string;
+  restore_source_label?: string;
+  device_state?: string;
+  backup_dir?: string;
+  range?: string;
+  sectors?: number;
+  stock_sha256?: string;
+  sha256?: string;
+  write_sha256?: string;
+}
+
+interface FlasherPrompt {
+  type?: "prompt";
+  id: string;
+  kind: "zadig" | "aula_hub" | "confirm_write" | string;
+  title: string;
+  message: string;
+  details?: FlasherPromptDetails;
+}
+
+interface FlasherEvent {
+  type: "started" | "step" | "progress" | "prompt" | "log" | "done" | "error" | string;
+  mode?: "patch" | "restore" | "already_latest" | "already_stock" | "cancelled" | string;
+  step?: number;
+  total?: number;
+  title?: string;
+  phase?: string;
+  percent?: number;
+  detail?: string;
+  id?: string;
+  kind?: string;
+  message?: string;
+  details?: FlasherPromptDetails;
+  level?: string;
+  text?: string;
+  summary?: string;
+  backup_dir?: string | null;
+  restore_source_label?: string;
+  sectors?: number;
+  range?: string | null;
+  stock_sha256?: string;
+  info?: Record<string, any>;
+}
+
+interface FlasherState {
+  active: boolean;
+  writing: boolean;
+  mode: "patch" | "restore" | null;
+  step: number;
+  total: number;
+  title: string;
+  prompt: FlasherPrompt | null;
+  progress: FlasherProgress | null;
+  logs: string[];
+  lastResult: FlasherEvent | null;
+}
+
+interface FirmwareBackupInfo {
+  path: string;
+  name: string;
+  target: string | null;
+  build_string: string | null;
+  app_sha256: string | null;
+  saved_at: string | null;
+  valid: boolean;
+  error: string | null;
+}
+
+interface FirmwareTargetInfo {
+  name: string;
+  build_string: string;
+  sha256?: string;
+  approved_release_sha256?: string;
+  hw_verified: boolean;
+}
+
+interface FirmwareProbe {
+  supported: boolean;
+  supports_backup_free_restore?: boolean;
+  fake?: boolean;
+  platform?: string;
+  scriptFound?: boolean;
+  prebuilt_ready?: boolean;
+  patch_engine?: "prebuilt" | "toolchain" | string;
+  zadig_bundled?: boolean;
+  toolchain_dir?: string;
+  toolchain_ready?: boolean;
+  default_backup_dir?: string;
+  backups?: FirmwareBackupInfo[];
+  dfu_present?: boolean;
+  dfu_error?: string | null;
+  aula_hub_running?: boolean;
+  supported_targets?: FirmwareTargetInfo[];
+  state?: FlasherState;
+  error?: string | null;
+}
+
+interface FirmwareStartOptions {
+  mode: "patch" | "restore";
+  force?: boolean;
+  restoreSource?: "auto" | "backup" | "unpatch";
+  backupDir?: string;
+}
+
+interface OpenZadigResult extends ActionResult {
+  bundled?: boolean;
+  exited?: boolean;
+  canceled?: boolean;
+  busy?: boolean;
+}
+
+interface AppInfo {
+  service: ServiceInfo | null;
+  fakeRequested: boolean;
+  root: string;
+  art: string | null;
+  version: string;
+  dataDir: string;
+  skillFile: string;
+  apiDoc: string;
+  customDir: string;
+  autostartSupported: boolean;
+  shots: boolean;
+  updateInfo: UpdateInfo | null;
+  updateProgress: UpdateProgress;
+}
+
+interface NeosBridge {
+  platform: string;
+  info: () => Promise<AppInfo>;
+  pickImage: () => Promise<string | null>;
+  pickFile: (extensions?: string[]) => Promise<string | null>;
+  pickFolder: () => Promise<string | null>;
+  appSettings: () => Promise<AppSettings>;
+  setAppSettings: (changes: Partial<AppSettings>) => Promise<AppSettings>;
+  applyThemeChrome: (theme: string) => Promise<void>;
+  showItem: (p: string) => Promise<void>;
+  openPath: (p: string) => Promise<string>;
+  copyAgentPrompt: () => Promise<string>;
+  checkUpdates: (opts?: { force?: boolean }) => Promise<UpdateInfo>;
+  openUpdateLink: (kind: "download" | "release") => Promise<boolean>;
+  installUpdate: () => Promise<InstallUpdateResult>;
+  cancelUpdate: () => Promise<ActionResult>;
+  onUpdateStatus: (cb: (info: UpdateInfo) => void) => void;
+  onUpdateProgress: (cb: (prog: UpdateProgress) => void) => void;
+  firmwareStatus: () => Promise<FirmwareProbe>;
+  firmwareStart: (opts: FirmwareStartOptions) => Promise<ActionResult>;
+  firmwareReply: (id: string, action: string) => Promise<ActionResult>;
+  firmwareCancel: () => Promise<ActionResult>;
+  onFirmwareEvent: (cb: (evt: FlasherEvent) => void) => void;
+  openZadig: () => Promise<OpenZadigResult>;
+  restartService: () => Promise<ServiceInfo>;
+  onServiceExit: (cb: (code: number | null) => void) => void;
+  onServiceRestarted: (cb: (info: { service: ServiceInfo; code: number | null }) => void) => void;
+}
+
+interface Window {
+  neos?: NeosBridge;
+  __shots?: Record<string, any>;
+}

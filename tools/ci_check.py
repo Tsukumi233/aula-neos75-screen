@@ -74,7 +74,7 @@ def check_syntax(files: list[str]) -> list[str]:
     errors: list[str] = []
 
     # JSON manifests
-    for rel in ("app/package.json",):
+    for rel in ("app/package.json", "app/jsconfig.json", "app/renderer/jsconfig.json"):
         full = ROOT / rel
         try:
             json.loads(full.read_text(encoding="utf-8"))
@@ -108,7 +108,15 @@ def check_syntax(files: list[str]) -> list[str]:
     # JavaScript syntax check via node --check (if node is available)
     node = shutil.which("node")
     if node:
-        for rel in ("app/main.js", "app/preload.js", "app/renderer/app.js", "app/renderer/keyboard.js"):
+        js_files = [
+            "app/main.js",
+            "app/preload.js",
+            "app/renderer/app.js",
+            "app/renderer/keyboard.js",
+            "app/renderer/theme-init.js",
+            *(p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "app" / "main").glob("*.js"))),
+        ]
+        for rel in js_files:
             full = ROOT / rel
             if not full.is_file():
                 continue
@@ -116,6 +124,21 @@ def check_syntax(files: list[str]) -> list[str]:
             if proc.returncode != 0:
                 msg = (proc.stderr or proc.stdout).strip().splitlines()[0] if (proc.stderr or proc.stdout).strip() else "syntax error"
                 errors.append(f"JS syntax error in {rel}: {msg}")
+
+    # Zero-build TypeScript checkJs static analysis via app/node_modules/.bin/tsc (when installed)
+    tsc_bin = ROOT / "app" / "node_modules" / ".bin" / ("tsc.cmd" if sys.platform == "win32" else "tsc")
+    if tsc_bin.is_file():
+        for cfg in ("app/jsconfig.json", "app/renderer/jsconfig.json"):
+            cfg_path = ROOT / cfg
+            if not cfg_path.is_file():
+                continue
+            proc = subprocess.run([str(tsc_bin), "-p", str(cfg_path), "--noEmit"], capture_output=True, text=True)
+            if proc.returncode != 0:
+                out_lines = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if ln.strip()]
+                for ln in out_lines[:15]:
+                    errors.append(f"TypeScript ({cfg}): {ln}")
+                if len(out_lines) > 15:
+                    errors.append(f"TypeScript ({cfg}): ... and {len(out_lines) - 15} more error(s)")
 
     return errors
 

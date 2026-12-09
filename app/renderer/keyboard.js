@@ -69,7 +69,7 @@ async function loadKeyboard(force = false) {
       KB.macroDraft = null; KB.tdDraft = null;
       KB.layer = Math.min(KB.layer, KB.state.layers - 1);
     } catch (e) {
-      KB.error = e.message;
+      KB.error = errMessage(e);
     } finally {
       KB.loading = null;
     }
@@ -235,6 +235,7 @@ function keyPicker(opts) {
 // Matches the real 75% key block (84 keys, 16u × 6u) plus the right-hand dual-knob, 3-media-key,
 // concentric round key (5,9), magnetic NÉOS badge, and 480×360 LCD display module.
 // Does not rely on the external KLE/VIA layout file being present.
+/** @type {Array<Array<[number, number, number, string?]>>} */
 const NEOS75_MAIN_ROWS = [
   // Row 0 (16u): Esc, F1–F12, PrtSc, Ins, Del
   [[0, 0, 1, "mod"], [0, 1, 1, "mod"], [0, 2, 1, "mod"], [0, 3, 1, "mod"], [0, 4, 1, "mod"], [0, 5, 1, "mod"],
@@ -417,7 +418,7 @@ async function writeKey(t, code) {
     if (t.encoder != null) KB.state.encoders[KB.layer][t.encoder].press = d.code;
     toast(`已写进键盘：${nameOf(d.code)}`);
     KB.target = null;
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { toast(errMessage(e), true); }
   KB.busy = false;
   renderKb();
 }
@@ -618,7 +619,7 @@ async function writeKnobKey(t, enc, code) {
       await saveKnobConfig(c => { c[t.knob][t.gesture] = { action: "default" }; }, false);
     toast(`已写进键盘：${nameOf(d.code)}`);
     KB.target = null;
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { toast(errMessage(e), true); }
   KB.busy = false;
   renderKb();
 }
@@ -819,7 +820,7 @@ function startRecording() {
   window.addEventListener("keyup", rec.keyup, true);
   KB.recording = rec;
   KB.macroPick = null;
-  document.activeElement?.blur();
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   toast("正在录制：在键盘上按一遍，完成后点“停止录制”");
   renderKb();
 }

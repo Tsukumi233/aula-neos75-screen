@@ -21,6 +21,7 @@
     "shots": "electron . --fake --shots=screenshots",
     "dist": "electron-builder --win nsis --publish never",
     "dist:mac": "electron-builder --mac --arm64 --publish never",
+    "typecheck": "tsc -p jsconfig.json --noEmit && tsc -p renderer/jsconfig.json --noEmit",
     "postinstall": "node node_modules/electron/install.js"
   },
   "dependencies": {
@@ -36,7 +37,8 @@
   },
   "devDependencies": {
     "electron": "^45.2.3",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.0.2"
   },
   "build": {
     "appId": "io.github.tsukumi233.neos75screen",
@@ -49,6 +51,7 @@
     },
     "files": [
       "main.js",
+      "main/**/*",
       "preload.js",
       "package.json",
       "renderer/**/*",
@@ -68,7 +71,10 @@
       }
     ],
     "mac": {
-      "target": ["dmg", "zip"],
+      "target": [
+        "dmg",
+        "zip"
+      ],
       "artifactName": "Neos75Screen-${version}-${arch}.${ext}",
       "category": "public.app-category.utilities",
       "compression": "normal",

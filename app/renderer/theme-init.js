@@ -8,6 +8,7 @@
   const resolved = auto
     ? (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "athena" : "hades")
     : pref;
+  /** @type {HTMLMetaElement | null} */
   const meta = document.querySelector('meta[name="color-scheme"]');
   if (meta) meta.content = auto ? "light dark" : THEMES[resolved];
   document.documentElement.dataset.themePref = auto ? "auto" : pref;
