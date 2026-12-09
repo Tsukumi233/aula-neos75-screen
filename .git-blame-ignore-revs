@@ -1,0 +1,5 @@
+# Ignore bulk formatting/EOL-only commits in `git blame` and GitHub Blame.
+# Enable locally via: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# chore: normalize line endings via .gitattributes
+6da609d2801c24cd8a318d440a015a91f1116134
