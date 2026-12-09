@@ -112,4 +112,4 @@ fakes the qmk-via-api object.
   public. Release installers include the official artwork; the owner accepts that.
 - Prefer maintained open-source libraries over hand-rolled code: qmk-via-api, pykle-serial, websocket-client,
   `binascii.crc_hqx`. Keep our own front end and visual style.
-- Line endings are mixed (some files CRLF, most LF). Keep each file's existing endings.
+- Line endings follow `.gitattributes` / `.editorconfig`: LF by default across the repo, CRLF only for Windows scripts (`*.cmd`, `*.bat`, `*.ps1`, `*.nsh`).

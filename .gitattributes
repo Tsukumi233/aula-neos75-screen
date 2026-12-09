@@ -1,7 +1,7 @@
-# Preserve sensible line endings across Windows / Linux / macOS contributors
-* text=auto
+# Normalize line endings across Windows / Linux / macOS: LF by default, CRLF only for Windows-native scripts
+* text=auto eol=lf
 
-# Windows batch and PowerShell scripts
+# Windows batch, PowerShell, and NSIS scripts
 *.cmd text eol=crlf
 *.bat text eol=crlf
 *.ps1 text eol=crlf
@@ -17,6 +17,7 @@
 *.jpg binary
 *.jpeg binary
 *.ico binary
+*.icns binary
 *.woff binary
 *.woff2 binary
 *.ttf binary

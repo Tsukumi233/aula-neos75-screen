@@ -65,6 +65,6 @@ sdk\.venv\Scripts\python tools\ci_check.py
 ## Pull Request 规范
 
 - 保持 PR 聚焦在单一主题（例如一个新页面、一个 Bug 修复或一项功能增强）。
-- 遵循每个文件原有的换行符与代码风格（详见 `.gitattributes` 与 `AGENTS.md`）。
+- 遵循仓库换行符规范（默认 LF，仅 `*.cmd` / `*.bat` / `*.ps1` / `*.nsh` 为 CRLF；详见 `.gitattributes` 与 `.editorconfig`）。
 - 涉及 SDK、协议或桌面端逻辑的改动，请同步补充或更新 `sdk/tests/` 单元测试。
 - 在 PR 描述中简要说明改动动机、验证方式（含 `tools/ci_check.py` 结果），如果是视觉或 UI 改动，建议附带截图。
