@@ -560,14 +560,52 @@ function formatBytesMb(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatSpeed(bytesPerSecond) {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "";
+  if (bytesPerSecond >= 1024 * 1024) return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`;
+  return `${Math.max(1, Math.round(bytesPerSecond / 1024))} KB/s`;
+}
+
+let updateHighlightTimer = null;
+function jumpToUpdateSection() {
+  showView("settings");
+  const sec = $("#s-update");
+  if (!sec) return;
+  sec.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
+  sec.classList.add("update-highlight");
+  clearTimeout(updateHighlightTimer);
+  updateHighlightTimer = setTimeout(() => sec.classList.remove("update-highlight"), 1800);
+}
+
 function renderUpdateState(info) {
   if (info) S.updateInfo = info;
   const u = S.updateInfo;
   const p = S.updateProgress;
   const busy = !!(p && p.active);
   const ver = (u && u.current) || (S.info && S.info.version) || "—";
+  const hasUpdate = !!(u && u.hasUpdate);
   const badge = $("#nav-update-badge");
-  if (badge) badge.classList.toggle("hidden", !(u && u.hasUpdate));
+  if (badge) {
+    badge.classList.toggle("hidden", !hasUpdate && !busy);
+    if (busy && p.state === "downloading") badge.textContent = p.total > 0 ? `${Math.round(p.percent || 0)}%` : "下载中";
+    else if (busy && (p.state === "verifying" || p.state === "installing")) badge.textContent = "更新中";
+    else if (hasUpdate && u.latest) badge.textContent = `v${u.latest}`;
+    else badge.textContent = "新";
+  }
+  const tbBtn = $("#tb-update"), tbTxt = $("#tb-update-text");
+  if (tbBtn && tbTxt) {
+    tbBtn.classList.toggle("hidden", !hasUpdate && !busy);
+    if (busy && p.state === "downloading") {
+      tbTxt.textContent = p.total > 0 ? `正在下载更新 ${Math.round(p.percent || 0)}%` : "正在下载更新…";
+      tbBtn.title = "正在下载新版本，点击查看进度";
+    } else if (busy && (p.state === "verifying" || p.state === "installing")) {
+      tbTxt.textContent = "正在安装更新…";
+      tbBtn.title = "正在校验并安装更新";
+    } else if (hasUpdate && u.latest) {
+      tbTxt.textContent = `发现新版本 v${u.latest}`;
+      tbBtn.title = `当前 v${ver}，检测到新版本 v${u.latest}，点击前往更新`;
+    }
+  }
   const vEl = $("#s-version");
   if (!vEl) return;
   vEl.textContent = `v${ver}`;
@@ -627,7 +665,9 @@ function renderUpdateProgress(prog) {
     const sizeDetail = p.total > 0
       ? `${formatBytesMb(p.transferred)} / ${formatBytesMb(p.total)}`
       : formatBytesMb(p.transferred);
-    txt.textContent = `${p.message || "正在下载更新…"}（${sizeDetail}）`;
+    const speed = formatSpeed(p.bytesPerSecond);
+    const detail = speed ? `${sizeDetail} · ${speed}` : sizeDetail;
+    txt.textContent = `${p.message || "正在下载更新…"}（${detail}）`;
     pctEl.textContent = p.total > 0 ? `${pct}%` : "…";
   } else if (p.state === "verifying" || p.state === "installing") {
     txt.textContent = p.message || "正在安装更新…";
@@ -684,6 +724,7 @@ async function openSettings() {
   $("#s-autostart").title = S.info.autostartSupported ? "" : "安装版支持登录时启动";
   $("#s-autostart").checked = S.info.autostartSupported && !!appSettings.autostart;
   $("#s-tray").checked = !!appSettings.closeToTray;
+  $("#s-auto-check-updates").checked = appSettings.autoCheckUpdates !== false;
   $("#s-run").checked = !!settings.run_on_start;
   $("#s-interval").value = settings.interval;
   $("#s-quality").value = settings.quality;
@@ -1344,6 +1385,11 @@ function wire() {
   });
   $("#s-autostart").onchange = async e => { S.appSettings = await window.neos.setAppSettings({ autostart: e.target.checked }); toast(S.appSettings.autostart ? "已设为开机启动" : "已取消开机启动"); };
   $("#s-tray").onchange = async e => { S.appSettings = await window.neos.setAppSettings({ closeToTray: e.target.checked }); };
+  $("#s-auto-check-updates").onchange = async e => {
+    S.appSettings = await window.neos.setAppSettings({ autoCheckUpdates: e.target.checked });
+    toast(S.appSettings.autoCheckUpdates ? "已开启自动检查新版本" : "已关闭自动检查新版本（仍可手动检查）");
+  };
+  $("#tb-update").onclick = () => jumpToUpdateSection();
   $("#s-run").onchange = e => saveSetting({ run_on_start: e.target.checked });
   $("#s-interval").onchange = e => saveSetting({ interval: Number(e.target.value) });
   $("#s-quality").onchange = e => saveSetting({ quality: Number(e.target.value) });

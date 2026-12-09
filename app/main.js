@@ -4,11 +4,9 @@
 // come from resources/design (NEOS75_ROOT).
 // Flags: --fake (service with the fake screen), --hidden (start in the tray; used for autostart),
 //        --shots=DIR (take GUI screenshots into DIR and quit).
-const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, shell, clipboard, nativeTheme } = require("electron");
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, shell, clipboard, nativeTheme, net } = require("electron");
 const path = require("path");
 const fs = require("fs");
-const os = require("os");
-const crypto = require("crypto");
 const http = require("http");
 const https = require("https");
 const { pathToFileURL } = require("url");
@@ -42,7 +40,11 @@ let service = null;
 /** @type {Promise<ServiceInfo> | null} */
 let serviceReady = null;
 let quitting = false;
+let installingUpdate = false;
 let deliberate = false;          // stopService is ending the service: do not restart it
+/** @type {NodeJS.Timeout | null} */
+let autoUpdateTimer = null;
+const AUTO_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** @type {number[]} */
 const crashes = [];              // times of unexpected exits, to give up on a crash loop
 
@@ -70,14 +72,21 @@ function applyWindowTheme(pref) {
   try { win.setTitleBarOverlay({ color: c.overlay, symbolColor: c.symbol, height: 55 }); } catch { /* ignore */ }
 }
 
-// --- app settings (window/tray/theme behaviour; the service has its own settings.json) ----------------
-/** @returns {{ closeToTray: boolean, theme: ThemePref }} */
+// --- app settings (window/tray/theme/update behaviour; the service has its own settings.json) ---------
+/** @returns {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean }} */
 function readAppSettings() {
-  /** @type {{ closeToTray: boolean, theme: ThemePref }} */
-  const defaults = { closeToTray: true, theme: "hades" };
-  try { return { ...defaults, ...JSON.parse(fs.readFileSync(appSettingsPath(), "utf8")) }; } catch { return defaults; }
+  /** @type {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean }} */
+  const defaults = { closeToTray: true, theme: "hades", autoCheckUpdates: true };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(appSettingsPath(), "utf8"));
+    return {
+      closeToTray: typeof parsed.closeToTray === "boolean" ? parsed.closeToTray : defaults.closeToTray,
+      theme: typeof parsed.theme === "string" ? parsed.theme : defaults.theme,
+      autoCheckUpdates: typeof parsed.autoCheckUpdates === "boolean" ? parsed.autoCheckUpdates : defaults.autoCheckUpdates,
+    };
+  } catch { return defaults; }
 }
-/** @param {{ closeToTray: boolean, theme: ThemePref }} s */
+/** @param {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean }} s */
 function writeAppSettings(s) {
   fs.mkdirSync(dataDir(), { recursive: true });
   fs.writeFileSync(appSettingsPath(), JSON.stringify(s, null, 2));
@@ -318,19 +327,19 @@ const {
 
 /** @type {(url: string, timeoutMs?: number, redirects?: number) => Promise<any>} */
 var fetchJsonHttps;
-/** @type {(installerPath: string, kind: string) => number | void} */
-var spawnUpdateHelper;
+/** @type {(() => { autoUpdater: any, CancellationToken: any }) | undefined} */
+var loadAutoUpdaterOverride;
 
 const updater = createUpdater({
-  app, fs, os, path, crypto, https, spawn, execFileSync, processObj: process,
+  app, fs, path, https, net, processObj: process,
   WINDOWS, MAC, PACKAGED, FAKE, SHOTS, dataDir, isFirmwareLockActive, stopService,
   getWindow: () => win,
   setQuitting: val => { quitting = val; },
+  setInstallingUpdate: val => { installingUpdate = val; },
   callFetchJsonHttps: (url, timeoutMs, redirects) => fetchJsonHttps(url, timeoutMs, redirects),
-  callSpawnUpdateHelper: (installerPath, kind) => spawnUpdateHelper(installerPath, kind),
+  loadAutoUpdater: () => (loadAutoUpdaterOverride ? loadAutoUpdaterOverride() : require("electron-updater")),
 });
 fetchJsonHttps = updater.fetchJsonHttps;
-spawnUpdateHelper = updater.spawnUpdateHelper;
 const {
   RELEASES_PAGE,
   canonicalReleaseUrl,
@@ -340,9 +349,19 @@ const {
   cancelInAppUpdate,
   abortActiveUpdate,
 } = updater;
-var downloadVerifiedAsset = updater.downloadVerifiedAsset;
-var buildWindowsUpdaterScript = updater.buildWindowsUpdaterScript;
 var startInAppUpdate = updater.startInAppUpdate;
+
+function syncAutoUpdateSchedule() {
+  if (autoUpdateTimer) {
+    clearInterval(autoUpdateTimer);
+    autoUpdateTimer = null;
+  }
+  if (SHOTS || !readAppSettings().autoCheckUpdates) return;
+  autoUpdateTimer = setInterval(() => {
+    if (readAppSettings().autoCheckUpdates) checkForUpdates({ force: false }).catch(() => {});
+  }, AUTO_UPDATE_INTERVAL_MS);
+  if (typeof autoUpdateTimer.unref === "function") autoUpdateTimer.unref();
+}
 
 // --- window and tray -------------------------------------------------------------------------------------
 /** @param {number} size */
@@ -456,11 +475,13 @@ ipcMain.handle("app-settings", () => ({ ...readAppSettings(), autostart: app.get
 ipcMain.handle("set-app-settings", (_e, changes) => {
   const s = { ...readAppSettings() };
   if (typeof changes.closeToTray === "boolean") s.closeToTray = changes.closeToTray;
+  if (typeof changes.autoCheckUpdates === "boolean") s.autoCheckUpdates = changes.autoCheckUpdates;
   if (typeof changes.theme === "string" && (changes.theme === "auto" || Object.prototype.hasOwnProperty.call(THEME_CHROME, changes.theme))) {
     s.theme = /** @type {ThemePref} */ (changes.theme);
     applyWindowTheme(s.theme);
   }
   writeAppSettings(s);
+  if (typeof changes.autoCheckUpdates === "boolean") syncAutoUpdateSchedule();
   if (typeof changes.autostart === "boolean" && !SHOTS) {
     // starts this app hidden in the tray at login; the app starts the service
     const exe = process.execPath, appArgs = app.isPackaged ? ["--hidden"] : [path.resolve(__dirname), "--hidden"];
@@ -575,7 +596,12 @@ if (!app.requestSingleInstanceLock()) {
       if (pref === "auto") applyWindowTheme("auto");
     });
     if (WINDOWS && !SHOTS) { try { adoptDevAutostart(); } catch { /* keep the old entry */ } }
-    if (!SHOTS) setTimeout(() => { checkForUpdates({ force: false }).catch(() => {}); }, 3000);
+    if (!SHOTS && readAppSettings().autoCheckUpdates) {
+      setTimeout(() => {
+        if (readAppSettings().autoCheckUpdates) checkForUpdates({ force: false }).catch(() => {});
+      }, 3000);
+      syncAutoUpdateSchedule();
+    }
     serviceReady = ensureService().then(s => (service = s));
     if (!HIDDEN || SHOTS) createWindow();   // load renderer in parallel while the service starts
     try {
@@ -607,6 +633,11 @@ if (!app.requestSingleInstanceLock()) {
     }
     quitting = true;
     abortActiveUpdate();
+    if (autoUpdateTimer) {
+      clearInterval(autoUpdateTimer);
+      autoUpdateTimer = null;
+    }
+    if (installingUpdate) return;   // neos75d already stopped; let Electron's quit event fire cleanly for electron-updater
     if (!stopping && service && service.spawned && child) {  // the service we started ends with the app
       e.preventDefault();
       stopping = true;

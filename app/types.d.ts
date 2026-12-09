@@ -6,6 +6,7 @@ type ThemePref = ThemeId | "auto";
 interface AppSettings {
   closeToTray: boolean;
   theme: ThemePref;
+  autoCheckUpdates: boolean;
   autostart?: boolean;
 }
 
@@ -27,13 +28,11 @@ interface UpdateInfo {
   latest: string | null;
   hasUpdate: boolean;
   canAutoUpdate: boolean;
-  autoUpdateKind?: "silent-nsis" | "silent-zip" | null;
+  autoUpdateKind?: "electron-updater" | null;
+  engine?: "electron-updater" | "github-api";
   releaseUrl: string;
   downloadUrl?: string | null;
   assetName?: string | null;
-  autoDownloadUrl?: string | null;
-  autoAssetName?: string | null;
-  assetSha256?: string | null;
   assetSize?: number | null;
   publishedAt?: string | null;
   notes?: string;
@@ -50,6 +49,7 @@ interface UpdateProgress {
   percent: number;
   transferred: number;
   total: number;
+  bytesPerSecond?: number;
   message: string;
 }
 

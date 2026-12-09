@@ -22,6 +22,10 @@
     <div class="sim-badge hidden" id="sim-badge" title="界面连着模拟设备（npm run fake / neos75d --fake）：画面、电量、按键都不是你键盘的真实数据">模拟设备 · 不是你的键盘</div>
   </div>
   <div class="art aula" data-art="page2_bg.jpg" data-crop="173,316,290,28"></div>
+  <button type="button" class="tb-update hidden" id="tb-update" title="检测到新版本，点击前往应用设置查看并更新">
+    <span class="tb-update-dot" aria-hidden="true"></span>
+    <span class="tb-update-text" id="tb-update-text">发现新版本</span>
+  </button>
   <div class="theme-dots" id="theme-dots" role="group" aria-label="切换键盘配色主题"></div>
   <div class="tb-status" id="tb-status"></div>
 </header>
@@ -284,6 +288,13 @@
         <div class="setting col"><div><div>额外页面文件夹</div><div class="dim">这些文件夹里的 .html 也会出现在页面库</div></div>
           <div class="dirs" id="s-dirs"></div>
           <div><button class="pill" id="s-add-dir">添加文件夹…</button></div></div>
+        <div class="setting">
+          <div>
+            <label class="setting-label" for="s-auto-check-updates">自动检查新版本</label>
+            <div class="dim" id="s-auto-check-updates-desc">默认开启；启动时及运行期间自动检查新版本并在顶栏和侧边栏提示，不会强制自动安装</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="s-auto-check-updates" role="switch" aria-describedby="s-auto-check-updates-desc" checked><i></i></label>
+        </div>
         <div class="setting col" id="s-update">
           <div class="update-head">
             <div>

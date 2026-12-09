@@ -33,6 +33,7 @@
     "@fontsource/vt323": "5.3.1",
     "@fontsource/yomogi": "5.3.2",
     "@fontsource/zen-kurenaido": "5.3.2",
+    "electron-updater": "^6.8.11",
     "misans": "^5.0.0"
   },
   "devDependencies": {
@@ -84,8 +85,17 @@
     "win": {
       "target": "nsis",
       "icon": "build/icon.ico",
-      "signAndEditExecutable": true
+      "signAndEditExecutable": true,
+      "verifyUpdateCodeSignature": false
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Tsukumi233",
+        "repo": "aula-neos75-screen",
+        "releaseType": "release"
+      }
+    ],
     "nsis": {
       "oneClick": false,
       "perMachine": false,

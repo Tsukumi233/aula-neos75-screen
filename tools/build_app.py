@@ -485,9 +485,15 @@ def installer(version: str) -> Path:
         return dmg
     run([npm, "run", "dist"], cwd=APP)
     smoke(APP / "dist/win-unpacked/resources")
+    app_update_yml = APP / "dist/win-unpacked/resources/app-update.yml"
+    if not app_update_yml.is_file():
+        sys.exit(f"missing electron-updater config in bundle: {app_update_yml}")
     out = APP / "dist" / f"Neos75Screen-Setup-{version}.exe"
     if not out.is_file():
         sys.exit(f"no installer at {out}")
+    for extra in (APP / "dist" / "latest.yml", APP / "dist" / f"Neos75Screen-Setup-{version}.exe.blockmap"):
+        if not extra.is_file():
+            sys.exit(f"missing electron-updater release artifact: {extra}")
     return out
 
 
@@ -531,6 +537,10 @@ def main() -> None:
         return
     out = installer(app_version)
     print(f"\ninstaller: {out} ({out.stat().st_size / 1e6:.0f} MB)")
+    if not MAC:
+        print("release assets for electron-updater (upload all 3 to GitHub Releases):")
+        for asset in (out, APP / "dist" / f"{out.name}.blockmap", APP / "dist" / "latest.yml"):
+            print(f"  - {asset}")
 
 
 if __name__ == "__main__":

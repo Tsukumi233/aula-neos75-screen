@@ -44,6 +44,10 @@
   --accent-border: #4da8ff;
   --accent-text: #79beff;
   --accent-secondary: #7e68ef;
+  --update-bg: #0d74e0;
+  --update-bg-hover: #1a82ef;
+  --update-fg: #ffffff;
+  --update-border: #58adff;
   --special-border: #b28d40;
   --special-text: #f1d99f;
   --pc-badge-border: #5584be;
@@ -144,6 +148,10 @@
   --accent-border: #dfe5ed;
   --accent-text: #e6ebf2;
   --accent-secondary: #98a2b0;
+  --update-bg: #0d74e0;
+  --update-bg-hover: #1c83f0;
+  --update-fg: #ffffff;
+  --update-border: #6cb8ff;
   --special-border: #bfa05a;
   --special-text: #f3dfae;
   --pc-badge-border: #6f95c4;
@@ -241,6 +249,10 @@
   --accent-border: #b8495e;
   --accent-text: #9f394d;
   --accent-secondary: #cf677a;
+  --update-bg: #b8495e;
+  --update-bg-hover: #a53c50;
+  --update-fg: #ffffff;
+  --update-border: #963245;
   --special-border: #b07c20;
   --special-text: #855a0e;
   --pc-badge-border: #3d6ea8;
@@ -338,6 +350,10 @@
   --accent-border: #a67c24;
   --accent-text: #855e10;
   --accent-secondary: #cfa444;
+  --update-bg: #8c6312;
+  --update-bg-hover: #78540d;
+  --update-fg: #ffffff;
+  --update-border: #6c4b0a;
   --special-border: #a87b22;
   --special-text: #7e590e;
   --pc-badge-border: #3b6ca6;
@@ -695,7 +711,23 @@ img.ready + .loading, .loading.done { display: none; }
 .note.warn { color: var(--warn); }
 .layout .device { height: 100%; }
 
-/* title bar: keyboard link + battery */
+/* title bar: keyboard link + battery + prominent update indicator */
+.tb-update { display: inline-flex; align-items: center; gap: 7px; min-block-size: 28px; padding: 0 12px; border-radius: 14px;
+  border: 1px solid var(--update-border); background: var(--update-bg); color: var(--update-fg);
+  font-size: 12.5px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .24); -webkit-app-region: no-drag;
+  transition: background-color .15s, border-color .15s;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: tb-update-in .28s ease-out;
+  }
+}
+.tb-update:hover { background: var(--update-bg-hover); }
+.tb-update:active { opacity: .9; }
+.tb-update-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--update-fg); flex: none; opacity: .95; }
+@keyframes tb-update-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .tb-status { display: flex; align-items: center; gap: 8px; -webkit-app-region: no-drag; }
 .tb-pill { display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 11px; border-radius: 12px;
   border: 1px solid var(--hair); background: var(--pill); font-size: 12px; color: var(--text); }
@@ -884,11 +916,13 @@ img.ready + .loading, .loading.done { display: none; }
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 14px 0; border-bottom: 1px solid var(--line); }
 .setting.col { flex-direction: column; align-items: stretch; gap: 10px; }
 .setting .dim { font-size: 12.5px; }
+.setting-label { display: block; cursor: pointer; }
+.setting.update-highlight { border-radius: 10px; background: var(--accent-soft); padding: 14px 12px; margin: 0 -12px; }
 .dirs { display: grid; gap: 6px; }
 .dirs .dir { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; padding: 6px 10px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--inset); }
-.nav-badge { margin-left: auto; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; line-height: 1.4;
-  background: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--text-strong); }
+.nav-badge { margin-left: auto; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500; line-height: 1.35;
+  background: var(--update-bg); border: 1px solid var(--update-border); color: var(--update-fg); white-space: nowrap; }
 .update-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .update-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .update-notes { font-size: 12px; line-height: 1.65; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
@@ -1047,7 +1081,7 @@ pre#log-lines { margin: 14px 0 0; max-height: 64vh; overflow: auto; font: 12px/1
 
 /* Forced Colors Mode (Windows High Contrast): keep active borders & selections visible */
 @media (forced-colors: active) {
-  .pill.primary, .nav-item.active, .macro-item.active, .effect.active, .theme-card.active {
+  .pill.primary, .nav-item.active, .macro-item.active, .effect.active, .theme-card.active, .tb-update, .nav-badge {
     border: 2px solid Highlight;
   }
   .kb-key.sel { outline: 2px solid Highlight; outline-offset: 1px; }
