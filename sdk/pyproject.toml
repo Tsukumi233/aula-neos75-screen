@@ -37,10 +37,7 @@ sysmon = ["psutil>=5.9"]
 gpu = ["nvidia-ml-py>=12"]
 widgets = [
     "psutil>=5.9",
-    "numpy>=1.24",
     "winrt-Windows.Media.Control>=2; sys_platform == 'win32'",
-    "pycaw>=20240316; sys_platform == 'win32'",
-    "soundcard>=0.4; sys_platform == 'win32'",  # WASAPI loopback
 ]
 check = []  # `neos75ctl check` now uses built-in live/cdp.py (no Playwright needed); extra kept for compatibility
 test = ["pytest>=7", "numpy>=1.24", "psutil>=5.9"]

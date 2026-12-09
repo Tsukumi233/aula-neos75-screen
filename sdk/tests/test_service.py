@@ -1078,9 +1078,14 @@ def test_runner_error_classification_separates_browser_and_screen_faults(
         assert engine.device_error is None
 
         fault[0] = Timeout("no reply to 3B 06")
-        wait_for(lambda: engine.runner_error_code == "SCREEN_TIMEOUT", timeout=5)
-        assert engine.device_state == "error"
-        assert engine.device_error_code == "SCREEN_TIMEOUT"
+        wait_for(
+            lambda: (
+                engine.runner_error_code == "SCREEN_TIMEOUT"
+                and engine.device_state == "error"
+                and engine.device_error_code == "SCREEN_TIMEOUT"
+            ),
+            timeout=5,
+        )
     finally:
         engine.close()
 

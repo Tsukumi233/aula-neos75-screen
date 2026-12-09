@@ -4,7 +4,7 @@ The installed app carries everything it needs, so it runs without this repositor
 Node.js:
 
   resources/python/        Python (the official embeddable build, same version as sdk/.venv) with the SDK and
-                           the widget dependencies (psutil, media info, audio capture, numpy)
+                           the widget dependencies (psutil, media info; audio spectrum uses stdlib WASAPI + FFT)
   resources/design/        the pages: design/neos, design/widgets, design/custom, the official artwork
                            (design/official/jpg) and offline theme fonts (design/vendor)
   resources/sdk/tests/     fake_device.py (the demo mode's simulated screen)
@@ -57,9 +57,9 @@ DESIGN = [  # (source under design/, ignored names)
     ("vendor/misans", []),
     ("vendor/fonts", []),
 ]
-IMPORTS = ("neos75screen.service.server, neos75screen.live.runner, neos75screen.live.cdp, hid, PIL, psutil, numpy, "
-           "soundcard, winrt.windows.media.control, usb, libusb_package, keystone")
-FLASHER_PACKAGES = ("pyusb==1.3.1", "libusb-package==1.0.30.0", "importlib_resources==7.1.0", "keystone-engine==0.9.2")
+IMPORTS = ("neos75screen.service.server, neos75screen.live.runner, neos75screen.live.cdp, "
+           "neos75screen.live._spectrum, hid, PIL, psutil, winrt.windows.media.control, usb, libusb_package")
+FLASHER_PACKAGES = ("pyusb==1.3.1", "libusb-package==1.0.30.0", "importlib_resources==7.1.0")
 FLASHER_FILES = (
     ("firmware/make_patch.py", "flasher/firmware/make_patch.py"),
     ("firmware/runtime.c", "flasher/firmware/runtime.c"),
@@ -144,6 +144,7 @@ def mac_runtime() -> None:
     run([uv, "pip", "install", "--python", python, "--target", packages, f"{ROOT / 'sdk'}[widgets]"])
     # Console scripts contain build-time shebangs. The app and CLI use python3 -m.
     shutil.rmtree(Path(packages) / "bin", ignore_errors=True)
+    _prune_site_packages(Path(packages))
     for metadata in Path(packages).glob("neos75screen-*.dist-info"):
         for name in ("direct_url.json", "uv_cache.json"):
             (metadata / name).unlink(missing_ok=True)
@@ -152,12 +153,28 @@ def mac_runtime() -> None:
             script.unlink()
 
 
+def _prune_site_packages(target: Path) -> None:
+    """Remove build-time, test, type-stub, and redundant bytecode files from bundled site-packages."""
+    before = sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
+    for path in sorted(target.rglob("*"), reverse=True):
+        if not path.exists():
+            continue
+        if path.is_dir():
+            if path.name in ("__pycache__", "tests"):
+                shutil.rmtree(path, ignore_errors=True)
+        elif path.suffix.lower() in (".pyc", ".pyo", ".pyi"):
+            path.unlink(missing_ok=True)
+    after = sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
+    print(f"   pruned site-packages: {before / 1024 / 1024:.1f} -> {after / 1024 / 1024:.1f} MiB", flush=True)
+
+
 def site_packages() -> None:
     step("SDK, widget, and built-in flasher dependencies")
     target = RES / "python" / "Lib" / "site-packages"
     run([VENV_PY, "-m", "pip", "install", "--disable-pip-version-check", "--no-warn-script-location", "-q",
          "--target", target, f"{ROOT / 'sdk'}[widgets]", *FLASHER_PACKAGES])
     shutil.rmtree(target / "bin", ignore_errors=True)
+    _prune_site_packages(target)
     # setuptools leaves these in the source tree when it builds the wheel
     shutil.rmtree(ROOT / "sdk" / "build", ignore_errors=True)
     for egg in (ROOT / "sdk" / "src").glob("*.egg-info"):
@@ -455,7 +472,8 @@ def smoke(resources: Path = RES) -> None:
     step(f"Clean-environment smoke check ({resources})")
     run([sys.executable, ROOT / "tools/sync_fonts.py", "--verify", resources / "design/vendor"])
     if MAC:
-        imports = "neos75screen.service.server, neos75screen.live.runner, hid, qmk_via_api, PIL.Image, psutil, numpy"
+        imports = ("neos75screen.service.server, neos75screen.live.runner, neos75screen.live._spectrum, "
+                   "hid, qmk_via_api, PIL.Image, psutil")
         exe = resources / "python/bin/python3"
     else:
         imports = IMPORTS
@@ -464,8 +482,14 @@ def smoke(resources: Path = RES) -> None:
         sandbox = Path(tmp_dir)
         env = _clean_smoke_env(resources, sandbox)
         run([exe, *(["-I"] if MAC else []), "-B", "-c",
-             f"import {imports}; from neos75screen.live import library; "
-             "n = len(library.widgets()); assert n >= 10, n; print('   ok:', n, 'pages')"], env=env)
+             f"import math, sys, {imports}; from neos75screen.live import library; "
+             "from neos75screen.live._spectrum import SpectrumAnalyzer; "
+             "assert 'numpy' not in sys.modules and 'soundcard' not in sys.modules; "
+             "n = len(library.widgets()); assert n >= 10, n; "
+             "a = SpectrumAnalyzer(48000); "
+             "tone = [0.5 * math.sin(2.0 * math.pi * 1000.0 * i / 48000.0) for i in range(2048)]; "
+             "lvl = a.push_mono(tone); assert lvl is not None and len(lvl) == 24 and max(lvl) > 0.7, lvl; "
+             "print('   ok:', n, 'pages + pure-Python FFT spectrum')"], env=env)
         _smoke_service_clean_env(exe, env, sandbox)
         if not MAC:
             _smoke_flasher_clean_env(exe, resources, env, sandbox)
@@ -534,6 +558,40 @@ def verify_updater_artifacts(dist_dir: Path, unpacked_resources: Path, version: 
         raise RuntimeError(f"blockmap {blockmap} missing files table")
 
 
+def verify_slim_bundle(unpacked_dir: Path) -> None:
+    """Ensure size-optimization invariants hold in the packaged output (locales, MiSansVF, no heavy deps)."""
+    locales_dir = unpacked_dir / "locales"
+    if locales_dir.is_dir():
+        paks = sorted(p.name for p in locales_dir.glob("*.pak"))
+        if len(paks) > 4:
+            raise RuntimeError(f"electronLanguages trim did not take effect: {len(paks)} locale .pak files in {locales_dir}")
+        for required in ("zh-CN.pak", "en-US.pak"):
+            if required not in paks:
+                raise RuntimeError(f"missing required Electron locale {required} in {locales_dir}: {paks}")
+    asar = unpacked_dir / "resources" / "app.asar"
+    if asar.is_file():
+        import struct
+        with asar.open("rb") as fh:
+            fh.seek(12)
+            header_len = struct.unpack("<I", fh.read(4))[0]
+            header = fh.read(header_len).decode("utf-8", errors="ignore")
+        if '"misans"' in header:
+            raise RuntimeError(f"duplicate node_modules/misans leaked into {asar}")
+    misans_dir = unpacked_dir / "resources" / "design" / "vendor" / "misans"
+    misans_mb = sum(f.stat().st_size for f in misans_dir.rglob("*") if f.is_file()) / 1024 / 1024
+    if misans_mb > 6.0:
+        raise RuntimeError(f"expected single MiSansVF (~4.5 MiB), got {misans_mb:.2f} MiB in {misans_dir}")
+    sp_dir = unpacked_dir / "resources" / "python" / "Lib" / "site-packages"
+    if sp_dir.is_dir():
+        forbidden = ("numpy", "numpy.libs", "soundcard", "cffi", "pycparser", "pycaw", "comtypes", "keystone")
+        leaked = [name for name in forbidden if (sp_dir / name).exists()]
+        if leaked:
+            raise RuntimeError(f"heavy/removed packages leaked into {sp_dir}: {leaked}")
+    py_mb = sum(f.stat().st_size for f in (unpacked_dir / "resources" / "python").rglob("*") if f.is_file()) / 1024 / 1024
+    print(f"   ok: slim bundle verified (locales={paks if locales_dir.is_dir() else 'mac'}, "
+          f"MiSansVF={misans_mb:.2f} MiB, python={py_mb:.1f} MiB)", flush=True)
+
+
 def installer(version: str) -> Path:
     step("Installer (electron-builder)")
     npm = shutil.which("npm.cmd") or shutil.which("npm")
@@ -553,6 +611,7 @@ def installer(version: str) -> Path:
     smoke(APP / "dist/win-unpacked/resources")
     try:
         verify_updater_artifacts(APP / "dist", APP / "dist/win-unpacked/resources", version)
+        verify_slim_bundle(APP / "dist/win-unpacked")
     except RuntimeError as exc:
         sys.exit(str(exc))
     print("   ok: app-update.yml, latest.yml (SHA-512 & size) and .blockmap verified", flush=True)

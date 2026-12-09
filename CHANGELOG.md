@@ -2,6 +2,19 @@
 
 本文件记录项目的关键版本变更。版本号以桌面应用 `app/package.json` 为准。
 
+## [1.7.3] - 2026-12-09
+
+### 安装包无损瘦身 32%（217 MB → 147 MB），移除 numpy / OpenBLAS 与重复字体资源
+- **音频实时频谱零依赖重构（移除 `numpy` / OpenBLAS / `soundcard` / `cffi`）**：
+  - 新增纯标准库频谱引擎（`sdk/src/neos75screen/live/_spectrum.py`）：使用纯 Python 基 4 / 基 2 实数 FFT（2048 点约 `0.55 ms/帧`，与 NumPy 精度误差 `< 1e-10`）与原生 `ctypes` COM Windows WASAPI Loopback，完整保留 24 段实时频谱与左右声道峰值电平表。
+  - 原生兼容 Windows 设备 `GetMixFormat()`（支持 `f32`/`f64`/`s16`/`s24`/`s32`、单/双/多声道及 44.1 / 48 / 96 / 192 kHz 高采样率自动抽取），并支持切换默认播放设备时自动重连；服务运行期间不再加载 OpenBLAS，内存占用与启动开销同步降低。
+- **单套可变字重 MiSansVF + Electron 语言包与打包资源深度去重**：
+  - 字体同步脚本（`tools/sync_fonts.py`）改为仅保留单套可变字重 `MiSansVF`（`font-weight: 150 700`，`4.51 MiB`），通过轻量 `@import` 垫片保持旧自定义页面 CSS 100% 兼容，并在 `app.asar` 中排除冗余 `node_modules/misans` 副本。
+  - Electron 打包配置新增 `electronLanguages: ["zh-CN", "en-US"]`，去除 50+ 个未使用的 Chromium 语言 `.pak` 文件。
+- **固件工具与 Python 依赖精简及自动化防回退校验**：
+  - `firmware/make_patch.py` 用 13 行纯 Python ARMv7-M Thumb-2 `B.W`/`BL` 编码器替换 `keystone-engine`（编译产物与原版本逐字节一致），移除闲置 `pycaw`/`comtypes` 依赖，并清理 `site-packages` 中的编译/测试/字节码冗余文件。
+  - `tools/build_app.py` 新增 `verify_slim_bundle()` 打包门禁校验，确保语言包裁剪、单套 MiSansVF 与零重型依赖回归；Windows NSIS 安装包由 `217.1 MB` 降至 `147.5 MB`（`-32.1%`），解包目录由 `528.4 MiB` 降至 `369.5 MiB`（`-30.1%`）。
+
 ## [1.7.2] - 2026-12-09
 
 ### 排障引导全面增强、新增「常见 Q&A」页面与原厂固件状态修复

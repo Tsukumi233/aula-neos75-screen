@@ -66,20 +66,56 @@ def sync(vendor: Path, verify: bool) -> None:
             if verify:
                 raise ValueError(f"Stale bundled font resource: {file}")
             file.unlink()
-    # MiSans is also used by Electron. Keep its original package layout and CSS.
+    # MiSans: ship the single variable font (MiSansVF, weight 150-700, ~4.4 MiB) once under
+    # design/vendor/misans/Normal for both Electron and all screen pages, instead of shipping
+    # 11 static+VF weight families twice across app.asar and resources/design.
     misans = MODULES / "misans"
     normal = misans / "lib/Normal"
+    misans_expected = set()
     for notice in ("README.md", "LICENSE"):
-        install_file(vendor / "misans" / notice, (misans / notice).read_bytes(), verify)
-    for file in normal.iterdir():
-        if file.is_file():
-            install_file(vendor / "misans/Normal" / file.name, file.read_bytes(), verify)
-    for weight in ("ExtraLight", "Light", "Regular", "Medium", "Bold"):
-        css = (normal / f"MiSans-{weight}.min.css").read_text(encoding="utf-8")
-        shards = re.findall(r"url\('([^']+\.woff2)'\)", css)
-        if not shards or any(not (normal / shard).is_file() for shard in shards):
-            raise ValueError(f"Incomplete MiSans {weight} in {normal}")
-    print(f"Verified {len(expected)} Fontsource resources and five MiSans weights")
+        rel = Path(notice)
+        misans_expected.add(rel)
+        install_file(vendor / "misans" / rel, (misans / notice).read_bytes(), verify)
+
+    vf_css = (normal / "MiSansVF.min.css").read_text(encoding="utf-8")
+    if "font-family:MiSans VF;" not in vf_css:
+        raise ValueError(f"Unexpected MiSansVF CSS in {normal}")
+    shards = re.findall(r"url\('([^']+\.woff2)'\)", vf_css)
+    if not shards or len(shards) != vf_css.count("@font-face"):
+        raise ValueError(f"Unexpected MiSansVF shards in {normal}")
+    for shard in shards:
+        if not re.fullmatch(r"MiSansVF\.[0-9a-f]+\.\d+\.woff2", shard):
+            raise ValueError(f"Unexpected MiSansVF shard name: {shard}")
+        data = (normal / shard).read_bytes()
+        if not data.startswith(b"wOF2"):
+            raise ValueError(f"Invalid WOFF2: {shard}")
+        rel = Path("Normal") / shard
+        misans_expected.add(rel)
+        install_file(vendor / "misans" / rel, data, verify)
+
+    # Expose MiSansVF under font-family:MiSans (weight 150-700) + keep original MiSansVF.min.css
+    # and tiny compatibility aliases so existing user custom pages importing MiSans-<Weight>.min.css keep working.
+    misans_css = vf_css.replace("font-family:MiSans VF;", "font-family:MiSans;")
+    css_files = {
+        "MiSans.min.css": misans_css.encode("utf-8"),
+        "MiSansVF.min.css": vf_css.encode("utf-8"),
+        **{
+            f"MiSans-{weight}.min.css": b"@import url('MiSans.min.css');\n"
+            for weight in ("ExtraLight", "Light", "Regular", "Medium", "Bold")
+        },
+    }
+    for name, payload in css_files.items():
+        rel = Path("Normal") / name
+        misans_expected.add(rel)
+        install_file(vendor / "misans" / rel, payload, verify)
+
+    misans_root = vendor / "misans"
+    for file in list(misans_root.rglob("*")):
+        if file.is_file() and file.relative_to(misans_root) not in misans_expected:
+            if verify:
+                raise ValueError(f"Stale bundled MiSans resource: {file}")
+            file.unlink()
+    print(f"Verified {len(expected)} Fontsource resources and MiSansVF ({len(shards)} shards)")
 
 
 if __name__ == "__main__":

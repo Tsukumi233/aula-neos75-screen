@@ -15,8 +15,7 @@ import sys
 import threading
 import time
 
-for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
-    os.environ.setdefault(_var, "1")
+from ._spectrum import SpectrumAnalyzer, WasapiDeviceChanged, WasapiError, WasapiLoopback, unpack_audio_frames
 
 
 class _NvmlGpu:
@@ -323,11 +322,12 @@ class AudioLevelProvider:
 
 
 class SpectrumProvider:
-    """Real spectrum of what the default playback device plays: WASAPI loopback capture (soundcard), Hann
-    window, 2048-point FFT, `BANDS` log-spaced bands from 60 Hz to 16 kHz in dBFS, mapped from
-    `FLOOR_DB`..`TOP_DB` to 0..1 (`spec`). Bars rise at once and fall with a 0.2 s time constant, like a
-    hi-fi analyser. From the same capture, the output peak per channel `lvl_l`, `lvl_r` (0..1, falling with a
-    0.25 s time constant like a peak meter). Nothing is stored; silence (or no soundcard/numpy) reads zeros."""
+    """Real spectrum of what the default playback device plays: WASAPI loopback capture (pure ctypes COM),
+    Hann window, 2048-point pure-Python radix-4 real FFT, `BANDS` log-spaced bands from 60 Hz to 16 kHz in
+    dBFS, mapped from `FLOOR_DB`..`TOP_DB` to 0..1 (`spec`). Bars rise at once and fall with a 0.2 s time
+    constant, like a hi-fi analyser. From the same capture, the output peak per channel `lvl_l`, `lvl_r`
+    (0..1, falling with a 0.25 s time constant like a peak meter). Nothing is stored; silence (or no audio
+    device) reads zeros."""
 
     BANDS = 24
     RATE = 48000
@@ -336,6 +336,8 @@ class SpectrumProvider:
     FLOOR_DB, TOP_DB = -78.0, -18.0
     FALL_S = 0.2
     LVL_FALL_S = 0.25
+    DEVICE_CHECK_S = 2.0
+    RETRY_S = 2.0
 
     def __init__(self) -> None:
         self._bands = [0.0] * self.BANDS
@@ -368,83 +370,63 @@ class SpectrumProvider:
         return {"spec": [round(v, 3) for v in self._shown],
                 "lvl_l": round(self._lvl[0], 3), "lvl_r": round(self._lvl[1], 3)}
 
-    def _edges(self, np):  # noqa: ANN001, ANN202
-        freqs = np.fft.rfftfreq(self.SIZE, 1 / self.RATE)
-        edges = np.geomspace(60, 16000, self.BANDS + 1)   # from 60 Hz every band holds its own bin
-        bins = []
-        for lo, hi in zip(edges[:-1], edges[1:]):
-            idx = np.nonzero((freqs >= lo) & (freqs < hi))[0]
-            if not len(idx):   # low bands narrower than one bin: the nearest bin
-                idx = np.array([int(np.argmin(np.abs(freqs - math.sqrt(lo * hi))))])
-            bins.append(idx)
-        return bins
-
     def _run(self) -> None:
-        try:
-            import warnings
-            import numpy as np
-            import soundcard as sc
-            speaker = sc.default_speaker()
-            mic = sc.get_microphone(id=str(speaker.name), include_loopback=True)
-        except Exception:  # noqa: BLE001 - no soundcard/numpy or no device: the spectrum stays at zero
-            return
-        window = np.hanning(self.SIZE).astype(np.float32)
-        scale = np.float32(2.0 / window.sum())
-        bins = self._edges(np)
-        flat_idx = np.concatenate(bins)
-        starts = np.zeros(len(bins), dtype=np.intp)
-        pos = 0
-        for k, b in enumerate(bins):
-            starts[k] = pos
-            pos += len(b)
-        inv_span = np.float32(1.0 / (self.TOP_DB - self.FLOOR_DB))
-        ring = np.zeros(self.SIZE, dtype=np.float32)
-        buf = np.empty(self.SIZE, dtype=np.float32)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")   # soundcard warns on every gap ("data discontinuity")
+        while not self._stop.is_set():
+            switched = False
             try:
-                with mic.recorder(samplerate=self.RATE, channels=2, blocksize=self.SIZE * 2) as rec:
-                    avail = getattr(rec, "_capture_available_frames", None)
-                    while not self._stop.is_set():
-                        if avail is not None:
-                            if self._stop.wait(self.POLL_S):
+                with WasapiLoopback() as cap:
+                    analyzer = SpectrumAnalyzer(
+                        rate=cap.sample_rate,
+                        size=self.SIZE,
+                        bands=self.BANDS,
+                        floor_db=self.FLOOR_DB,
+                        top_db=self.TOP_DB,
+                    )
+                    last_dev_check = time.monotonic()
+                    last_packet = last_dev_check
+                    while not self._stop.wait(self.POLL_S):
+                        packets = cap.read_packets()
+                        now = time.monotonic()
+                        if packets:
+                            last_packet = now
+                            peak_l = 0.0
+                            peak_r = 0.0
+                            merged: list[float] | None = None
+                            for raw, n_frames in packets:
+                                if raw is None:
+                                    analyzer.push_silence(n_frames)
+                                    continue
+                                mono, pl, pr = unpack_audio_frames(raw, cap.channels, cap.sample_fmt)
+                                if pl > peak_l:
+                                    peak_l = pl
+                                if pr > peak_r:
+                                    peak_r = pr
+                                level = analyzer.push_mono(mono)
+                                if level is not None:
+                                    if merged is None:
+                                        merged = level
+                                    else:
+                                        merged = [a if a >= b else b for a, b in zip(merged, level)]
+                            if merged is not None or peak_l > 0.0 or peak_r > 0.0:
+                                with self._lock:
+                                    if merged is not None:
+                                        self._bands = [a if a >= b else b for a, b in zip(self._bands, merged)]
+                                    if peak_l > self._peak[0]:
+                                        self._peak[0] = peak_l
+                                    if peak_r > self._peak[1]:
+                                        self._peak[1] = peak_r
+                        elif now - last_packet > 0.3:
+                            analyzer.reset()
+
+                        if now - last_dev_check >= self.DEVICE_CHECK_S:
+                            last_dev_check = now
+                            cur_id = cap.default_device_id()
+                            if cur_id and cap.device_id and cur_id != cap.device_id:
+                                switched = True
                                 break
-                            chunks = []
-                            while avail() > 0:
-                                chunk = rec.record(numframes=None)
-                                if len(chunk):
-                                    chunks.append(chunk)
-                            if not chunks:
-                                continue
-                            raw = chunks[0] if len(chunks) == 1 else np.concatenate(chunks, axis=0)
-                        else:
-                            raw = rec.record(numframes=self.SIZE // 2)
-                            if not len(raw):
-                                continue
-                        peaks = np.abs(raw).max(axis=0)
-                        left, right = min(1.0, float(peaks[0])), min(1.0, float(peaks[-1]))
-                        mono = raw.mean(axis=1, dtype=np.float32)
-                        # Process in hops of SIZE // 2 when multiple packets arrived, keeping full resolution
-                        hop = self.SIZE // 2
-                        offset = max(0, len(mono) - self.SIZE)
-                        for start in range(offset, len(mono), hop):
-                            block = mono[start:start + hop]
-                            n = len(block)
-                            if n >= self.SIZE:
-                                ring[:] = block[-self.SIZE:]
-                            else:
-                                ring[:-n] = ring[n:]
-                                ring[-n:] = block
-                            np.multiply(ring, window, out=buf)
-                            mag = np.abs(np.fft.rfft(buf)) * scale
-                            band_max = np.maximum.reduceat(mag[flat_idx], starts)
-                            db = 20.0 * np.log10(np.maximum(1e-9, band_max))
-                            level = np.clip((db - self.FLOOR_DB) * inv_span, 0.0, 1.0).tolist()
-                            with self._lock:
-                                self._bands = [a if a >= b else b for a, b in zip(self._bands, level)]
-                                if left > self._peak[0]:
-                                    self._peak[0] = left
-                                if right > self._peak[1]:
-                                    self._peak[1] = right
-            except Exception:  # noqa: BLE001 - device changed or vanished: stop quietly (zeros)
-                return
+            except (WasapiDeviceChanged, WasapiError):
+                pass
+            except Exception:  # noqa: BLE001 - missing audio subsystem or transient COM error: stay silent and retry
+                pass
+            if not switched and self._stop.wait(self.RETRY_S):
+                break

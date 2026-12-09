@@ -1,7 +1,7 @@
 {
   "name": "neos75-screen-app",
   "productName": "Neos75 屏幕",
-  "version": "1.7.2",
+  "version": "1.7.3",
   "private": true,
   "description": "AULA Neos75 键盘屏幕实时显示与键盘配置桌面端",
   "author": "Tsukumi",
@@ -46,6 +46,10 @@
     "productName": "Neos75 屏幕",
     "executableName": "Neos75Screen",
     "copyright": "Copyright © 2026 Tsukumi (GPL-3.0-only)",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -58,9 +62,7 @@
       "renderer/**/*",
       "assets/**/*",
       "!node_modules/@fontsource*/**/*",
-      "node_modules/misans/lib/Normal/**/*",
-      "node_modules/misans/package.json",
-      "!node_modules/misans/lib/{Arabic,ArabicUI,Devanagari,Gurmukhi,Khmer,Lao,Latin,Myanmar,TC,Thai,Tibetan}/**/*"
+      "!node_modules/misans/**/*"
     ],
     "extraResources": [
       {

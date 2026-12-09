@@ -119,7 +119,7 @@ try {
         }
     } else {
         if ($IsRestore) {
-            # --restore only needs USB DFU + SDK; never force compiler/keystone download during field recovery.
+            # --restore only needs USB DFU + SDK; never force compiler/disassembler download during field recovery.
             if (-not (Test-PythonImports $FwPy "import usb, libusb_package, neos75screen")) {
                 Write-Host "== [准备 1/2] 补齐 DFU 恢复所需依赖 …" -ForegroundColor Cyan
                 Invoke-Checked $FwPy @("-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple", "--no-cache-dir", "-q",
@@ -127,7 +127,7 @@ try {
                     "-e", (Join-Path $Root "sdk"))
             }
         } else {
-            if (-not (Test-PythonImports $FwPy "import capstone, keystone, usb, libusb_package, neos75screen")) {
+            if (-not (Test-PythonImports $FwPy "import capstone, usb, libusb_package, neos75screen")) {
                 Write-Host "== [准备 1/2] 补齐固件编译与刷写依赖 …" -ForegroundColor Cyan
                 Invoke-Checked $FwPy @("-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple", "--no-cache-dir", "-q",
                     "-r", (Join-Path $Root "firmware\requirements.txt"),

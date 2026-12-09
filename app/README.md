@@ -88,10 +88,10 @@ npm run fake       # 仅演示/开发：模拟设备，不需要键盘
 sdk\.venv\Scripts\python tools\build_app.py
 ```
 
-在仓库根目录运行，生成 `app/dist/Neos75Screen-Setup-<版本>.exe`（约 200 MB；`dist/`
+在仓库根目录运行，生成 `app/dist/Neos75Screen-Setup-<版本>.exe`（约 140 MB；`dist/`
 不进 git，且包含本机解包的官方底图素材）。脚本做这些事：
 
-- 下载和 `sdk/.venv` 同版本的官方 Python 嵌入版，把 SDK 和小组件依赖（psutil、媒体信息、音频采集、numpy）
+- 下载和 `sdk/.venv` 同版本的官方 Python 嵌入版，把 SDK 和小组件依赖（psutil、媒体信息；音频频谱直接用标准库 WASAPI + 纯 Python FFT，不再打包 numpy/OpenBLAS）
   装进去，放在 `resources/python`；
 - 复制页面、素材与智能体技能到 `resources/design`、`resources/skill`（含 `SKILL.md`、`reference.md` 与 `API.md`）；
 - （Windows）预编译出厂版与云端版的纯开源实时补丁运行时到 `resources/flasher/prebuilt`（共约 12 KB，不含任何原厂固件代码），并内置 SHA-256 校验过的官方签名离线 Zadig 2.9 及预配置 `zadig.ini`，让首次刷机无需额外下载工具链或驱动工具；

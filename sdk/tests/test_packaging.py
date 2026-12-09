@@ -244,3 +244,34 @@ def test_build_app_verifies_electron_updater_manifests(tmp_path):
     bm.write_bytes(b"not-gzip")
     with pytest.raises(RuntimeError, match="blockmap"):
         mod.verify_updater_artifacts(dist, res, version)
+
+
+def test_build_app_verify_slim_bundle_rejects_heavy_deps(tmp_path):
+    """tools/build_app.py rejects leaked numpy/soundcard/cffi/keystone or untrimmed locales."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("build_app_mod", library.ROOT / "tools" / "build_app.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    unpacked = tmp_path / "win-unpacked"
+    (unpacked / "locales").mkdir(parents=True)
+    for name in ("zh-CN.pak", "en-US.pak"):
+        (unpacked / "locales" / name).write_bytes(b"pak")
+    misans = unpacked / "resources" / "design" / "vendor" / "misans" / "Normal"
+    misans.mkdir(parents=True)
+    (misans / "MiSansVF.0.woff2").write_bytes(b"woff2")
+    sp = unpacked / "resources" / "python" / "Lib" / "site-packages"
+    sp.mkdir(parents=True)
+
+    mod.verify_slim_bundle(unpacked)
+
+    (sp / "numpy").mkdir()
+    with pytest.raises(RuntimeError, match="numpy"):
+        mod.verify_slim_bundle(unpacked)
+    (sp / "numpy").rmdir()
+
+    (sp / "soundcard").mkdir()
+    with pytest.raises(RuntimeError, match="soundcard"):
+        mod.verify_slim_bundle(unpacked)

@@ -265,11 +265,20 @@ def unpatch_to_stock(device_app: bytes) -> tuple[Target, bytes, str]:
 
 
 def branch(source, target, link=False):
-    from keystone import Ks, KS_ARCH_ARM, KS_MODE_THUMB, KS_MODE_LITTLE_ENDIAN
-    op = 'bl' if link else 'b.w'
-    encoded, _ = Ks(KS_ARCH_ARM, KS_MODE_THUMB | KS_MODE_LITTLE_ENDIAN).asm(f'{op} #{target & ~1}', source)
-    require(len(encoded) == 4, 'Hook branch must be four bytes')
-    return bytes(encoded)
+    """Encode an ARMv7-M 32-bit Thumb-2 B.W (T4) or BL (T1) PC-relative branch instruction."""
+    offset = (target & ~1) - (source + 4)
+    require((offset & 1) == 0 and -0x1000000 <= offset <= 0xFFFFFE,
+            f'Hook branch out of Thumb-2 range: 0x{source:08x} -> 0x{target:08x}')
+    s = (offset >> 24) & 1
+    i1 = (offset >> 23) & 1
+    i2 = (offset >> 22) & 1
+    j1 = (1 ^ i1 ^ s) & 1
+    j2 = (1 ^ i2 ^ s) & 1
+    imm10 = (offset >> 12) & 0x3FF
+    imm11 = (offset >> 1) & 0x7FF
+    hw1 = 0xF000 | (s << 10) | imm10
+    hw2 = (0xD000 if link else 0x9000) | (j1 << 13) | (j2 << 11) | imm11
+    return struct.pack('<HH', hw1, hw2)
 
 
 def toolchain_dir() -> Path:

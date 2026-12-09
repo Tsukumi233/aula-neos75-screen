@@ -1,10 +1,7 @@
 /* Néos theme: live data drawn on the official Neos75 page backgrounds (design/official, unpacked locally via
    tools/ui_pack.py; not in git), in MiSans like the stock firmware's LVGL fonts.
    Font files are installed locally by setup and shipped with the app. */
-@import url("../vendor/misans/Normal/MiSans-ExtraLight.min.css");
-@import url("../vendor/misans/Normal/MiSans-Light.min.css");
-@import url("../vendor/misans/Normal/MiSans-Regular.min.css");
-@import url("../vendor/misans/Normal/MiSans-Medium.min.css");
+@import url("../vendor/misans/Normal/MiSans.min.css");
 html, body { margin: 0; width: 480px; height: 360px; overflow: hidden; background: #000; }
 body { position: relative; font-family: MiSans, sans-serif; color: #f2f2f2; -webkit-font-smoothing: antialiased; }
 .bg { position: absolute; left: 0; top: 0; width: 480px; height: 360px; }
