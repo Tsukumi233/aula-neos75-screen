@@ -621,26 +621,27 @@ function downloadVerifiedAsset(initialUrl, destDir, assetName, expectedSha256, e
       return;
     }
     fs.mkdirSync(destDir, { recursive: true });
-    const partPath = path.join(destDir, `${assetName}.${crypto.randomBytes(6).toString("hex")}.part`);
     const finalPath = path.join(destDir, assetName);
 
     let aborted = false;
     let settled = false;
     let currentReq = null;
-    const out = fs.createWriteStream(partPath);
-    const hash = crypto.createHash("sha256");
-    let transferred = 0;
-    let total = expectedSize || 0;
-    let lastEmit = 0;
+    let out = null;
+    let partPath = null;
+    let verifyStream = null;
 
     const cleanup = err => {
       if (settled) return;
       settled = true;
       activeUpdateAbort = null;
-      try { out.destroy(); } catch { /* ignore */ }
+      try { if (verifyStream) verifyStream.destroy(); } catch { /* ignore */ }
+      try { if (out) out.destroy(); } catch { /* ignore */ }
       try { if (currentReq) currentReq.destroy(); } catch { /* ignore */ }
-      out.once("close", () => { try { fs.unlinkSync(partPath); } catch { /* ignore */ } });
-      try { fs.unlinkSync(partPath); } catch { /* ignore */ }
+      if (partPath) {
+        const p = partPath;
+        if (out) out.once("close", () => { try { fs.unlinkSync(p); } catch { /* ignore */ } });
+        try { fs.unlinkSync(p); } catch { /* ignore */ }
+      }
       reject(err);
     };
 
@@ -649,117 +650,176 @@ function downloadVerifiedAsset(initialUrl, destDir, assetName, expectedSha256, e
       cleanup(Object.assign(new Error("已取消更新下载"), { cancelled: true }));
     };
 
-    out.on("error", err => cleanup(new Error(`写入临时更新包失败：${err.message || err}`)));
-
-    const follow = (url, redirectsLeft) => {
+    const startNetworkDownload = () => {
       if (aborted || settled) return;
-      const allowed = redirectsLeft === 5 ? ["github.com"] : UPDATE_ASSET_HOSTS;
-      if (!isAllowedGitHubUrl(url, allowed)) {
-        cleanup(new Error("更新重定向域名不在安全白名单内"));
-        return;
-      }
-      const req = https.get(url, {
-        timeout: 30000,
-        headers: {
-          "User-Agent": `Neos75Screen/${app.getVersion()}`,
-          Accept: "application/octet-stream",
-        },
-      }, res => {
-        if (aborted || settled) { res.resume(); return; }
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          if (redirectsLeft <= 0) {
-            res.resume();
-            cleanup(new Error("更新下载重定向次数过多"));
-            return;
-          }
-          let nextUrl;
-          try { nextUrl = new URL(res.headers.location, url).href; } catch {
-            res.resume();
-            cleanup(new Error("无效的更新重定向地址"));
-            return;
-          }
-          res.resume();
-          follow(nextUrl, redirectsLeft - 1);
-          return;
-        }
-        if (res.statusCode < 200 || res.statusCode >= 300) {
-          res.resume();
-          cleanup(new Error(`下载失败（HTTP ${res.statusCode}）`));
-          return;
-        }
-        const cl = Number(res.headers["content-length"]);
-        if (Number.isFinite(cl) && cl > 0) total = cl;
-        if (total > MAX_UPDATE_ASSET_BYTES) {
-          res.resume();
-          cleanup(new Error("安装包体积超出安全上限"));
-          return;
-        }
+      partPath = path.join(destDir, `${assetName}.${crypto.randomBytes(6).toString("hex")}.part`);
+      out = fs.createWriteStream(partPath);
+      const hash = crypto.createHash("sha256");
+      let transferred = 0;
+      let total = expectedSize || 0;
+      let lastEmit = 0;
 
-        res.on("data", chunk => {
-          if (aborted || settled) return;
-          transferred += chunk.length;
-          if (transferred > MAX_UPDATE_ASSET_BYTES || (expectedSize && transferred > expectedSize)) {
-            cleanup(new Error("下载字节数超出预期大小，已安全中止"));
+      out.on("error", err => cleanup(new Error(`写入临时更新包失败：${err.message || err}`)));
+
+      const follow = (url, redirectsLeft) => {
+        if (aborted || settled) return;
+        const allowed = redirectsLeft === 5 ? ["github.com"] : UPDATE_ASSET_HOSTS;
+        if (!isAllowedGitHubUrl(url, allowed)) {
+          cleanup(new Error("更新重定向域名不在安全白名单内"));
+          return;
+        }
+        const req = https.get(url, {
+          timeout: 30000,
+          headers: {
+            "User-Agent": `Neos75Screen/${app.getVersion()}`,
+            Accept: "application/octet-stream",
+          },
+        }, res => {
+          if (aborted || settled) { res.resume(); return; }
+          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+            if (redirectsLeft <= 0) {
+              res.resume();
+              cleanup(new Error("更新下载重定向次数过多"));
+              return;
+            }
+            let nextUrl;
+            try { nextUrl = new URL(res.headers.location, url).href; } catch {
+              res.resume();
+              cleanup(new Error("无效的更新重定向地址"));
+              return;
+            }
+            res.resume();
+            follow(nextUrl, redirectsLeft - 1);
             return;
           }
-          hash.update(chunk);
-          if (!out.write(chunk)) {
-            res.pause();
-            out.once("drain", () => { if (!aborted && !settled) res.resume(); });
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            res.resume();
+            cleanup(new Error(`下载失败（HTTP ${res.statusCode}）`));
+            return;
           }
-          const now = Date.now();
-          if (now - lastEmit >= 100 || (total > 0 && transferred >= total)) {
-            lastEmit = now;
-            const pct = total > 0 ? Math.min(99, Math.round((transferred / total) * 100)) : 0;
-            emitUpdateProgress({
-              state: "downloading",
-              transferred,
-              total,
-              percent: pct,
-              message: `正在下载 v${updateJob.version}…`,
-            });
+          const cl = Number(res.headers["content-length"]);
+          if (Number.isFinite(cl) && cl > 0) total = cl;
+          if (total > MAX_UPDATE_ASSET_BYTES) {
+            res.resume();
+            cleanup(new Error("安装包体积超出安全上限"));
+            return;
           }
-        });
-        res.on("error", err => cleanup(new Error(`网络传输中断：${err.message || err}`)));
-        res.on("end", () => {
-          if (aborted || settled) return;
-          out.end(() => {
+
+          res.on("data", chunk => {
             if (aborted || settled) return;
-            emitUpdateProgress({
-              state: "verifying",
-              transferred,
-              total: total || transferred,
-              percent: 100,
-              message: "正在校验安装包 SHA-256 完整性…",
+            transferred += chunk.length;
+            if (transferred > MAX_UPDATE_ASSET_BYTES || (expectedSize && transferred > expectedSize)) {
+              cleanup(new Error("下载字节数超出预期大小，已安全中止"));
+              return;
+            }
+            hash.update(chunk);
+            if (!out.write(chunk)) {
+              res.pause();
+              out.once("drain", () => { if (!aborted && !settled) res.resume(); });
+            }
+            const now = Date.now();
+            if (now - lastEmit >= 100 || (total > 0 && transferred >= total)) {
+              lastEmit = now;
+              const pct = total > 0 ? Math.min(99, Math.round((transferred / total) * 100)) : 0;
+              emitUpdateProgress({
+                state: "downloading",
+                transferred,
+                total,
+                percent: pct,
+                message: `正在下载 v${updateJob.version}…`,
+              });
+            }
+          });
+          res.on("error", err => cleanup(new Error(`网络传输中断：${err.message || err}`)));
+          res.on("end", () => {
+            if (aborted || settled) return;
+            out.end(() => {
+              if (aborted || settled) return;
+              emitUpdateProgress({
+                state: "verifying",
+                transferred,
+                total: total || transferred,
+                percent: 100,
+                message: "正在校验安装包 SHA-256 完整性…",
+              });
+              if (expectedSize && transferred !== expectedSize) {
+                cleanup(new Error(`安装包大小不匹配（已下载 ${transferred} 字节，预期 ${expectedSize} 字节）`));
+                return;
+              }
+              const actualSha = hash.digest("hex").toLowerCase();
+              if (actualSha !== expectedSha256.toLowerCase()) {
+                cleanup(new Error("安装包 SHA-256 校验未通过，已安全丢弃下载文件"));
+                return;
+              }
+              try {
+                try { fs.unlinkSync(finalPath); } catch { /* ignore */ }
+                fs.renameSync(partPath, finalPath);
+              } catch (err) {
+                cleanup(new Error(`保存安装包失败：${err.message || err}`));
+                return;
+              }
+              settled = true;
+              activeUpdateAbort = null;
+              resolve(finalPath);
             });
-            if (expectedSize && transferred !== expectedSize) {
-              cleanup(new Error(`安装包大小不匹配（已下载 ${transferred} 字节，预期 ${expectedSize} 字节）`));
-              return;
-            }
-            const actualSha = hash.digest("hex").toLowerCase();
-            if (actualSha !== expectedSha256.toLowerCase()) {
-              cleanup(new Error("安装包 SHA-256 校验未通过，已安全丢弃下载文件"));
-              return;
-            }
-            try {
-              try { fs.unlinkSync(finalPath); } catch { /* ignore */ }
-              fs.renameSync(partPath, finalPath);
-            } catch (err) {
-              cleanup(new Error(`保存安装包失败：${err.message || err}`));
-              return;
-            }
-            settled = true;
-            activeUpdateAbort = null;
-            resolve(finalPath);
           });
         });
-      });
-      currentReq = req;
-      req.on("error", err => { if (!aborted) cleanup(new Error(`连接下载服务器失败：${err.message || err}`)); });
-      req.on("timeout", () => req.destroy(new Error("下载连接超时")));
+        currentReq = req;
+        req.on("error", err => { if (!aborted) cleanup(new Error(`连接下载服务器失败：${err.message || err}`)); });
+        req.on("timeout", () => req.destroy(new Error("下载连接超时")));
+      };
+
+      follow(initialUrl, 5);
     };
 
-    follow(initialUrl, 5);
+    // Reuse an already-downloaded installer in temp dir if size and SHA-256 match exactly.
+    let cachedStat = null;
+    try {
+      const st = fs.statSync(finalPath);
+      if (st.isFile() && st.size > 0 && st.size <= MAX_UPDATE_ASSET_BYTES) cachedStat = st;
+    } catch { /* no cache */ }
+    if (cachedStat && (!expectedSize || cachedStat.size === expectedSize)) {
+      emitUpdateProgress({
+        state: "verifying",
+        transferred: cachedStat.size,
+        total: expectedSize || cachedStat.size,
+        percent: 100,
+        message: "检测到本地已缓存安装包，正在校验 SHA-256 完整性…",
+      });
+      const cacheHash = crypto.createHash("sha256");
+      let cacheBytes = 0;
+      const rs = fs.createReadStream(finalPath);
+      verifyStream = rs;
+      rs.on("data", chunk => {
+        if (aborted || settled) return;
+        cacheBytes += chunk.length;
+        cacheHash.update(chunk);
+      });
+      rs.on("error", () => {
+        verifyStream = null;
+        if (aborted || settled) return;
+        try { fs.unlinkSync(finalPath); } catch { /* ignore */ }
+        startNetworkDownload();
+      });
+      rs.on("end", () => {
+        verifyStream = null;
+        if (aborted || settled) return;
+        const actualSha = cacheHash.digest("hex").toLowerCase();
+        if ((!expectedSize || cacheBytes === expectedSize) && actualSha === expectedSha256.toLowerCase()) {
+          settled = true;
+          activeUpdateAbort = null;
+          resolve(finalPath);
+          return;
+        }
+        try { fs.unlinkSync(finalPath); } catch { /* ignore */ }
+        startNetworkDownload();
+      });
+      return;
+    }
+    if (cachedStat) {
+      try { fs.unlinkSync(finalPath); } catch { /* ignore */ }
+    }
+    startNetworkDownload();
   });
 }
 
@@ -780,58 +840,72 @@ function buildWindowsUpdaterScript() {
     "}",
     "function Launch-App() {",
     "  if (-not (Test-Path -LiteralPath $exePath)) { return $false }",
-    "  $appPsi = New-Object System.Diagnostics.ProcessStartInfo",
-    "  $appPsi.FileName = $exePath",
-    "  $appPsi.WorkingDirectory = $instDir",
-    "  $appPsi.UseShellExecute = $false",
-    "  [void][System.Diagnostics.Process]::Start($appPsi)",
-    "  return $true",
-    "}",
-    "Log \"Starting silent update for PID $oldPid in $instDir\"",
-    "for ($i = 0; $i -lt 40; $i++) {",
-    "  $alive = @(Get-Process -Id $oldPid -ErrorAction SilentlyContinue)",
-    "  $inDir = @(Get-Process | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith(\"$instDir\\\", 'OrdinalIgnoreCase') })",
-    "  if (-not $alive.Count -and -not $inDir.Count) { break }",
-    "  Start-Sleep -Milliseconds 500",
-    "}",
-    "$left = @(Get-Process | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith(\"$instDir\\\", 'OrdinalIgnoreCase') })",
-    "if ($left.Count) {",
-    "  Log \"Force-stopping $($left.Count) lingering process(es)\"",
-    "  $left | Stop-Process -Force -ErrorAction SilentlyContinue",
-    "  Start-Sleep -Milliseconds 500",
-    "}",
-    "if (Test-Path -LiteralPath $lockFile) {",
     "  try {",
-    "    $lk = Get-Content -LiteralPath $lockFile -Raw | ConvertFrom-Json",
-    "    if ($lk.pid -and (Get-Process -Id ([int]$lk.pid) -ErrorAction SilentlyContinue)) {",
-    "      Log \"Aborted: firmware lock active (PID $($lk.pid))\"",
-    "      [void](Launch-App)",
-    "      exit 42",
-    "    }",
-    "  } catch {}",
-    "}",
-    "$psi = New-Object System.Diagnostics.ProcessStartInfo",
-    "$psi.FileName = $installer",
-    "$psi.Arguments = \"/S /D=$instDir\"",
-    "$psi.UseShellExecute = $false",
-    "$p = [System.Diagnostics.Process]::Start($psi)",
-    "$p.WaitForExit()",
-    "$code = $p.ExitCode",
-    "Log \"Installer exited with code $code\"",
-    "if ($code -eq 0 -and (Test-Path -LiteralPath $exePath)) {",
-    "  if ($previewsDir -and (Test-Path -LiteralPath $previewsDir)) {",
-    "    Remove-Item -Force (Join-Path $previewsDir '*.png') -ErrorAction SilentlyContinue",
+    "    $appPsi = New-Object System.Diagnostics.ProcessStartInfo",
+    "    $appPsi.FileName = $exePath",
+    "    $appPsi.WorkingDirectory = $instDir",
+    "    $appPsi.UseShellExecute = $false",
+    "    $appPsi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Normal",
+    "    [void][System.Diagnostics.Process]::Start($appPsi)",
+    "    return $true",
+    "  } catch {",
+    "    Log \"Launch-App failed: $_\"",
+    "    return $false",
     "  }",
-    "  Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue",
-    "  Log \"Relaunching $exePath\"",
-    "  [void](Launch-App)",
-    "  exit 0",
     "}",
-    "Log \"Silent install failed (code $code); restoring UI or showing installer\"",
-    "if (-not (Launch-App)) {",
-    "  Start-Process -FilePath 'explorer.exe' -ArgumentList \"/select,`\"$installer`\"\"",
+    "try {",
+    "  Log \"Starting silent update for PID $oldPid in $instDir\"",
+    "  for ($i = 0; $i -lt 40; $i++) {",
+    "    $alive = @(Get-Process -Id $oldPid -ErrorAction SilentlyContinue)",
+    "    $inDir = @(Get-Process | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith(\"$instDir\\\", 'OrdinalIgnoreCase') })",
+    "    if (-not $alive.Count -and -not $inDir.Count) { break }",
+    "    Start-Sleep -Milliseconds 500",
+    "  }",
+    "  $left = @(Get-Process | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith(\"$instDir\\\", 'OrdinalIgnoreCase') })",
+    "  if ($left.Count) {",
+    "    Log \"Force-stopping $($left.Count) lingering process(es)\"",
+    "    $left | Stop-Process -Force -ErrorAction SilentlyContinue",
+    "    Start-Sleep -Milliseconds 500",
+    "  }",
+    "  if (Test-Path -LiteralPath $lockFile) {",
+    "    try {",
+    "      $lk = Get-Content -LiteralPath $lockFile -Raw | ConvertFrom-Json",
+    "      if ($lk.pid -and (Get-Process -Id ([int]$lk.pid) -ErrorAction SilentlyContinue)) {",
+    "        Log \"Aborted: firmware lock active (PID $($lk.pid))\"",
+    "        [void](Launch-App)",
+    "        exit 42",
+    "      }",
+    "    } catch {}",
+    "  }",
+    "  $psi = New-Object System.Diagnostics.ProcessStartInfo",
+    "  $psi.FileName = $installer",
+    "  $psi.Arguments = \"/S /D=$instDir\"",
+    "  $psi.UseShellExecute = $false",
+    "  $p = [System.Diagnostics.Process]::Start($psi)",
+    "  $p.WaitForExit()",
+    "  $code = $p.ExitCode",
+    "  Log \"Installer exited with code $code\"",
+    "  if ($code -eq 0 -and (Test-Path -LiteralPath $exePath)) {",
+    "    if ($previewsDir -and (Test-Path -LiteralPath $previewsDir)) {",
+    "      Remove-Item -Force (Join-Path $previewsDir '*.png') -ErrorAction SilentlyContinue",
+    "    }",
+    "    Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue",
+    "    Log \"Relaunching $exePath\"",
+    "    [void](Launch-App)",
+    "    exit 0",
+    "  }",
+    "  Log \"Silent install failed (code $code); restoring UI or showing installer\"",
+    "  if (-not (Launch-App)) {",
+    "    Start-Process -FilePath 'explorer.exe' -ArgumentList \"/select,`\"$installer`\"\"",
+    "  }",
+    "  exit 1",
+    "} catch {",
+    "  Log \"Updater fatal error: $_\"",
+    "  if (-not (Launch-App)) {",
+    "    try { Start-Process -FilePath 'explorer.exe' -ArgumentList \"/select,`\"$installer`\"\" } catch {}",
+    "  }",
+    "  exit 1",
     "}",
-    "exit 1",
     "",
   ].join("\r\n");
 }
@@ -895,14 +969,26 @@ function spawnUpdateHelper(installerPath, kind) {
     fs.writeFileSync(scriptPath, buildWindowsUpdaterScript(), "utf8");
     const sysRoot = process.env.SystemRoot || "C:\\Windows";
     const psExe = path.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const helper = spawn(fs.existsSync(psExe) ? psExe : "powershell.exe", [
-      "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", scriptPath,
+    const psBin = fs.existsSync(psExe) ? psExe : "powershell.exe";
+    // Do NOT spawn Windows PowerShell 5.1 directly with Node `detached: true`: libuv sets DETACHED_PROCESS,
+    // which causes powershell.exe to exit 0 immediately without executing -File. Launching via Start-Process
+    // creates an independent hidden console that reliably survives app.exit(0).
+    const launcher = [
+      "$arg = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"' + $env:NEOS75_UPD_SCRIPT.Replace('\"', '\\\"') + '\"'",
+      "$p = Start-Process -FilePath $env:NEOS75_UPD_PS -ArgumentList $arg -WindowStyle Hidden -PassThru -ErrorAction Stop",
+      "if (-not $p -or -not $p.Id) { throw 'Failed to start updater helper' }",
+      "Write-Output $p.Id",
+    ].join("; ");
+    const out = execFileSync(psBin, [
+      "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", launcher,
     ], {
-      detached: true,
       windowsHide: true,
-      stdio: "ignore",
+      encoding: "utf8",
+      timeout: 15000,
       env: {
         ...process.env,
+        NEOS75_UPD_PS: psBin,
+        NEOS75_UPD_SCRIPT: scriptPath,
         NEOS75_UPD_PID: String(process.pid),
         NEOS75_UPD_INSTALLER: installerPath,
         NEOS75_UPD_DIR: path.dirname(process.execPath),
@@ -912,8 +998,11 @@ function spawnUpdateHelper(installerPath, kind) {
         NEOS75_UPD_LOCK: lockPath,
       },
     });
-    helper.unref();
-    return;
+    const helperPid = Number(String(out || "").trim().split(/\r?\n/).pop());
+    if (!Number.isInteger(helperPid) || helperPid <= 0) {
+      throw new Error(`无法启动静默更新助手（未获得有效进程号：${String(out || "").trim()}）`);
+    }
+    return helperPid;
   }
 
   if (kind === "silent-zip" && MAC) {

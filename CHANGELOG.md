@@ -2,6 +2,17 @@
 
 本文件记录项目的关键版本变更。版本号以桌面应用 `app/package.json` 为准。
 
+## [1.6.1] - 2026-12-09
+
+### 修复 Windows 应用内自动更新无法覆盖安装/重启，新增安装包 SHA-256 缓存复用
+- **修复 Windows 静默更新助手未执行导致退出后未升级、未自动重启的 Bug**：
+  - 修复 `app/main.js` 中 `spawnUpdateHelper()` 使用 Node `detached: true` 直接启动 PowerShell 5.1 时，因 `DETACHED_PROCESS` 剥离控制台导致 `powershell.exe` 以退出码 `0` 静默空退出、完全不执行 `apply-update.ps1` 的问题。
+  - 改为通过同步启动器调用 `Start-Process -WindowStyle Hidden -PassThru` 拉起独立隐藏控制台的更新助手并校验获得真实 PID 后再退出主进程（完整支持含空格与中文的安装/临时路径）；`apply-update.ps1` 外层补充 `try / catch` 日志兜底并显式以 `Normal` 窗口样式重启新版应用。
+- **新增更新安装包本地 SHA-256 缓存复用**：
+  - `downloadVerifiedAsset()` 下载前先检查 `%TEMP%\neos75screen-update\<安装包>` 是否已存在且字节数、SHA-256 完全匹配，命中后直接复用（零重复下载）；若缓存文件损坏则自动清理并重新下载。
+- **补齐真实父进程退出 E2E 自动化测试**：
+  - `tests/check-updates.test.js` 新增“真实子进程调 `spawnUpdateHelper()` 后立即退出、验证更新助手独立完成安装并重启应用”以及“有效缓存零网络复用 / 坏缓存自动重下”回归用例。
+
 ## [1.6.0] - 2026-12-09
 
 ### 刷机流程全程离线一站式整合（零额外下载）与第 1 步占用报错修复

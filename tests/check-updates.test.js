@@ -375,3 +375,136 @@ test("renderer DOM IDs and preload bridge methods match auto-update UI contract"
     assert.match(preload, new RegExp(`\\b${method}\\s*:`), `missing window.neos.${method} in preload.js`);
   }
 });
+
+test("downloadVerifiedAsset reuses SHA-256 verified cached installer and redownloads corrupt cache", async () => {
+  const payload = Buffer.from("neos75-cached-installer-bytes-v161");
+  const validSha = crypto.createHash("sha256").update(payload).digest("hex");
+  const dlUrl = "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.6.1/Neos75Screen-Setup-1.6.1.exe";
+
+  let networkHits = 0;
+  function fakeHttpsGet(_url, _opts, cb) {
+    networkHits += 1;
+    const req = new EventEmitter();
+    req.destroy = err => { if (err) process.nextTick(() => req.emit("error", err)); };
+    process.nextTick(() => {
+      const res = new EventEmitter();
+      res.pause = () => {};
+      res.resume = () => {};
+      res.statusCode = 200;
+      res.headers = { "content-length": String(payload.length) };
+      cb(res);
+      res.emit("data", payload);
+      res.emit("end");
+    });
+    return req;
+  }
+
+  const { context, tempRoot } = loadMain({ version: "1.6.0", isPackaged: true, httpsGet: fakeHttpsGet });
+  try {
+    const destDir = path.join(tempRoot, "cache-dl");
+    fs.mkdirSync(destDir, { recursive: true });
+    const cachedFile = path.join(destDir, "Neos75Screen-Setup-1.6.1.exe");
+    fs.writeFileSync(cachedFile, payload);
+
+    // 1. Valid cache: zero network calls, zero leftover .part files
+    const reused = await context.downloadVerifiedAsset(dlUrl, destDir, "Neos75Screen-Setup-1.6.1.exe", validSha, payload.length);
+    assert.equal(reused, cachedFile);
+    assert.equal(networkHits, 0, "valid cached installer must be reused without hitting network");
+    assert.deepEqual(fs.readdirSync(destDir), ["Neos75Screen-Setup-1.6.1.exe"]);
+
+    // 2. Corrupted cache (same size, flipped byte): deleted and re-downloaded cleanly
+    const corrupt = Buffer.from(payload);
+    corrupt[0] ^= 0xff;
+    fs.writeFileSync(cachedFile, corrupt);
+    const fixed = await context.downloadVerifiedAsset(dlUrl, destDir, "Neos75Screen-Setup-1.6.1.exe", validSha, payload.length);
+    assert.equal(fixed, cachedFile);
+    assert.equal(networkHits, 1, "corrupt cache must trigger fresh download");
+    assert.deepEqual(fs.readFileSync(cachedFile), payload);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("Windows spawnUpdateHelper survives immediate parent exit and completes install + relaunch", { skip: process.platform !== "win32" }, async () => {
+  const { spawn } = require("node:child_process");
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "neos75 upd 中文 "));
+  try {
+    const homeDir = path.join(tempRoot, "home");
+    const instDir = path.join(tempRoot, "install dir 中文");
+    const dlDir = path.join(tempRoot, "dl dir");
+    const previewsDir = path.join(homeDir, "previews");
+    for (const d of [homeDir, instDir, dlDir, previewsDir]) fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(previewsDir, "old.png"), "png", "utf8");
+
+    const markerDir = fs.mkdtempSync(path.join(os.tmpdir(), "neos75-upd-markers-"));
+    const markerArgs = path.join(markerDir, "args.txt");
+    const markerLaunch = path.join(markerDir, "launch.txt");
+    const markerDone = path.join(markerDir, "done.txt");
+    const fakeInstaller = path.join(dlDir, "FakeSetup.cmd");
+    const fakeApp = path.join(instDir, "FakeApp.cmd");
+    fs.writeFileSync(fakeInstaller, `@echo off\r\n> "${markerArgs}" echo %*\r\nexit /b 0\r\n`, "utf8");
+    fs.writeFileSync(fakeApp, `@echo off\r\ncd /d "%SystemRoot%"\r\n> "${markerLaunch}" echo UPD_PID=%NEOS75_UPD_PID%\r\n> "${markerDone}" echo ok\r\nexit 0\r\n`, "utf8");
+
+    try {
+      // Run real spawnUpdateHelper() inside a child Node process that exits immediately (mimicking Electron app.exit(0)).
+      const runner = `
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const vm = require('node:vm');
+        const appDir = ${JSON.stringify(path.join(__dirname, "../app"))};
+        const electron = {
+          app: {
+            isPackaged: true,
+            getVersion: () => '1.6.0',
+            getPath: () => ${JSON.stringify(tempRoot)},
+            getLoginItemSettings: () => ({ wasOpenedAtLogin: false }),
+            requestSingleInstanceLock: () => false,
+            quit() {},
+            exit() {},
+          },
+          ipcMain: { handle() {} },
+        };
+        const ctx = vm.createContext({
+          __dirname: appDir,
+          URL, Buffer, setTimeout, clearTimeout,
+          process: {
+            platform: 'win32', arch: 'x64', pid: process.pid,
+            resourcesPath: ${JSON.stringify(path.join(tempRoot, "resources"))},
+            execPath: ${JSON.stringify(fakeApp)},
+            argv: [],
+            env: { ...process.env, NEOS75_HOME: ${JSON.stringify(homeDir)} },
+            kill: process.kill.bind(process),
+          },
+          require: name => (name === 'electron' ? electron : require(name)),
+        });
+        vm.runInContext(fs.readFileSync(path.join(appDir, 'main.js'), 'utf8'), ctx);
+        const helperPid = ctx.spawnUpdateHelper(${JSON.stringify(fakeInstaller)}, 'silent-nsis');
+        if (!Number.isInteger(helperPid) || helperPid <= 0) process.exit(2);
+        setTimeout(() => process.exit(0), 50);
+      `;
+      const child = spawn(process.execPath, ["-e", runner], { stdio: "pipe" });
+      let stderr = "";
+      child.stderr.on("data", d => { stderr += d.toString("utf8"); });
+      const childCode = await new Promise(resolve => child.on("exit", resolve));
+      assert.equal(childCode, 0, `helper launcher child failed: ${stderr}`);
+
+      // Wait for the detached PowerShell updater to finish after the parent exited.
+      for (let i = 0; i < 80 && !fs.existsSync(markerDone); i++) {
+        await new Promise(r => setTimeout(r, 150));
+      }
+      const logFile = path.join(homeDir, "updater.log");
+      const logText = fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8") : "(missing updater.log)";
+      assert.equal(fs.existsSync(markerDone), true, `detached updater did not finish and relaunch app; log:\n${logText}`);
+      assert.equal(fs.existsSync(markerArgs), true, "fake installer should have run");
+      assert.equal(fs.existsSync(fakeInstaller), false, "temporary installer should be deleted after success");
+      assert.equal(fs.existsSync(path.join(previewsDir, "old.png")), false, "cached previews should be cleared");
+      assert.equal(fs.readFileSync(markerLaunch, "utf8").trim(), "UPD_PID=", "NEOS75_UPD_* env vars must not leak");
+      assert.match(logText, /Installer exited with code 0/);
+      assert.match(logText, /Relaunching/);
+    } finally {
+      fs.rmSync(markerDir, { recursive: true, force: true, maxRetries: 15, retryDelay: 150 });
+    }
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 15, retryDelay: 150 });
+  }
+});
