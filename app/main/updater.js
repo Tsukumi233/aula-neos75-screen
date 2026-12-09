@@ -121,11 +121,72 @@ function normalizeReleaseNotes(raw) {
 }
 
 /** @param {any} err */
-function isChannelFileNotFoundError(err) {
+function isMetadataFallbackError(err) {
   if (!err) return false;
-  if (err.code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND") return true;
+  if (err.code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" || err.code === "ERR_UPDATER_INVALID_RELEASE_FEED") {
+    return true;
+  }
   const msg = String(err.message || err);
-  return /Cannot find latest[^\n]*\.yml/i.test(msg) || /ERR_UPDATER_CHANNEL_FILE_NOT_FOUND/i.test(msg);
+  if (/Cannot find latest[^\n]*\.yml/i.test(msg) || /ERR_UPDATER_CHANNEL_FILE_NOT_FOUND/i.test(msg)) {
+    return true;
+  }
+  if (err.code === "ENOENT" && /app-update\.yml/i.test(msg)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Convert raw electron-updater / network / OS errors into concise, single-line Chinese messages for UI.
+ * Full raw details are always preserved in updater.log.
+ * @param {unknown} err
+ * @returns {string}
+ */
+function formatUpdaterError(err) {
+  const obj = /** @type {any} */ (err);
+  const code = String((obj && obj.code) || "");
+  const raw = err instanceof Error ? (err.message || String(err)) : String(err || "未知错误");
+  const firstLine = raw.split(/\r?\n/).map(s => s.trim()).find(Boolean) || "未知错误";
+  const combined = `${code} ${raw}`;
+
+  if (/ERR_CONNECTION_TIMED_OUT|ETIMEDOUT|请求超时|AbortError/i.test(combined)) {
+    return "连接 GitHub 超时，请检查网络或代理设置后重试";
+  }
+  if (/ERR_NAME_NOT_RESOLVED|ENOTFOUND|ERR_INTERNET_DISCONNECTED|ERR_ADDRESS_UNREACHABLE/i.test(combined)) {
+    return "无法连接 GitHub，请检查网络连接或系统代理";
+  }
+  if (/ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED/i.test(combined)) {
+    return "系统代理连接失败，请检查代理配置后重试";
+  }
+  if (/ERR_CONNECTION_RESET|ERR_CONNECTION_REFUSED|ERR_CONNECTION_CLOSED|ECONNRESET|ECONNREFUSED|EPIPE/i.test(combined)) {
+    return "与 GitHub 的连接被中断，请稍后重试";
+  }
+  if (/ERR_CHECKSUM_MISMATCH|sha512 checksum mismatch/i.test(combined)) {
+    return "安装包 SHA-512 校验失败，已自动清理损坏文件，请重试或改用浏览器下载";
+  }
+  if (/ERR_UPDATER_INVALID_SIGNATURE|not signed by the application owner/i.test(combined)) {
+    return "安装包签名校验未通过，请前往 Releases 页面手动下载";
+  }
+  if (/ERR_UPDATER_LATEST_VERSION_NOT_FOUND|ERR_UPDATER_NO_PUBLISHED_VERSIONS/i.test(combined)) {
+    return "未获取到 GitHub 正式版本信息，请稍后重试";
+  }
+  if (/ERR_UPDATER_WEB_INSTALLER_DISABLED/i.test(combined)) {
+    return "不支持在线引导安装器，请改用浏览器下载完整安装包";
+  }
+  if (/ENOSPC/i.test(combined)) {
+    return "磁盘空间不足，请清理空间后重试更新";
+  }
+  if (/EACCES|EPERM|EBUSY/i.test(combined)) {
+    return "安装包被系统或安全软件拦截/占用，请重试或改用浏览器下载";
+  }
+  if (/HTTP 403|statusCode=403|rate limit/i.test(combined)) {
+    return "GitHub 请求次数受限（403），请稍后再试或前往 Releases 页面手动查看";
+  }
+  if (/HTTP 404|statusCode=404/i.test(combined)) {
+    return "未找到对应的发布页面或安装包（404）";
+  }
+  const cleaned = firstLine.replace(/\s+at\s+\S+.*$/, "").trim() || "更新失败，请查看 updater.log";
+  return cleaned.length > 160 ? `${cleaned.slice(0, 159)}…` : cleaned;
 }
 
 /**
@@ -135,7 +196,7 @@ function isChannelFileNotFoundError(err) {
  * @param {typeof import("path")} deps.path
  * @param {typeof import("https")} deps.https
  * @param {{ fetch?: typeof fetch } | null | undefined} [deps.net]
- * @param {Pick<NodeJS.Process, "arch">} deps.processObj
+ * @param {Pick<NodeJS.Process, "arch"> & { env?: NodeJS.ProcessEnv }} deps.processObj
  * @param {boolean} deps.WINDOWS
  * @param {boolean} deps.MAC
  * @param {boolean} deps.PACKAGED
@@ -143,19 +204,25 @@ function isChannelFileNotFoundError(err) {
  * @param {string | null} deps.SHOTS
  * @param {() => string} deps.dataDir
  * @param {() => boolean} deps.isFirmwareLockActive
+ * @param {() => boolean} [deps.isFirmwareBusy]
  * @param {(opts?: { force?: boolean }) => Promise<void>} deps.stopService
  * @param {() => import("electron").BrowserWindow | null} deps.getWindow
  * @param {(val: boolean) => void} deps.setQuitting
  * @param {(val: boolean) => void} [deps.setInstallingUpdate]
+ * @param {(info: UpdateInfo) => void} [deps.onUpdateStatusChange]
+ * @param {(prog: UpdateProgress) => void} [deps.onUpdateProgressChange]
+ * @param {(err: unknown) => void} [deps.onInstallFailed]
  * @param {((url: string, timeoutMs?: number, redirects?: number) => Promise<any>) | undefined} [deps.callFetchJsonHttps]
  * @param {(() => { autoUpdater: any, CancellationToken: new () => { cancel: () => void, cancelled?: boolean } }) | undefined} [deps.loadAutoUpdater]
  */
 function createUpdater(deps) {
   const {
     app, fs, path, https, net, processObj,
-    WINDOWS, MAC, PACKAGED, FAKE, SHOTS, dataDir, isFirmwareLockActive, stopService, getWindow, setQuitting,
-    setInstallingUpdate, callFetchJsonHttps, loadAutoUpdater,
+    WINDOWS, MAC, PACKAGED, FAKE, SHOTS, dataDir, isFirmwareLockActive, isFirmwareBusy, stopService,
+    getWindow, setQuitting, setInstallingUpdate, onUpdateStatusChange, onUpdateProgressChange,
+    onInstallFailed, callFetchJsonHttps, loadAutoUpdater,
   } = deps;
+  const os = require("os");
 
   /** @type {UpdateInfo | null} */
   let updateCache = null;
@@ -167,6 +234,7 @@ function createUpdater(deps) {
   let CancellationTokenCtor = null;
   /** @type {{ cancel: () => void, cancelled?: boolean } | null} */
   let activeCancellationToken = null;
+  let installHandoffActive = false;
   /** @type {UpdateProgress} */
   const updateJob = {
     active: false,
@@ -180,6 +248,12 @@ function createUpdater(deps) {
     message: "",
   };
 
+  const CACHE_TTL_MS = 10 * 60 * 1000;
+
+  function checkFirmwareBusy() {
+    return !!(isFirmwareLockActive() || (isFirmwareBusy && isFirmwareBusy()));
+  }
+
   /** @returns {UpdateProgress} */
   function snapshotUpdateJob() {
     return { ...updateJob };
@@ -188,8 +262,21 @@ function createUpdater(deps) {
   /** @param {Partial<UpdateProgress>} patch */
   function emitUpdateProgress(patch) {
     Object.assign(updateJob, patch);
+    const snap = snapshotUpdateJob();
+    if (onUpdateProgressChange) {
+      try { onUpdateProgressChange(snap); } catch { /* ignore */ }
+    }
     const win = getWindow();
-    if (win && !win.isDestroyed()) win.webContents.send("update-progress", snapshotUpdateJob());
+    if (win && !win.isDestroyed()) win.webContents.send("update-progress", snap);
+  }
+
+  /** @param {UpdateInfo} info */
+  function publishUpdateStatus(info) {
+    if (onUpdateStatusChange) {
+      try { onUpdateStatusChange(info); } catch { /* ignore */ }
+    }
+    const win = getWindow();
+    if (win && !win.isDestroyed()) win.webContents.send("update-status", info);
   }
 
   /** @param {string} level @param {unknown} message */
@@ -218,16 +305,34 @@ function createUpdater(deps) {
     debug: (/** @type {unknown} */ msg) => appendUpdaterLog("DEBUG", msg),
   };
 
-  function clearPreviewCache() {
-    try {
-      const dir = path.join(dataDir(), "previews");
-      if (!fs.existsSync(dir)) return;
-      for (const name of fs.readdirSync(dir)) {
-        if (name.endsWith(".png")) {
-          try { fs.unlinkSync(path.join(dir, name)); } catch { /* ignore */ }
-        }
+  function previewCacheDirs() {
+    const dirs = new Set();
+    dirs.add(path.join(dataDir(), "previews"));
+    const env = (processObj && processObj.env) || process.env;
+    if (!env.NEOS75_HOME) {
+      if (MAC) {
+        dirs.add(path.join(os.homedir(), "Library", "Caches", "neos75screen", "previews"));
+      } else if (WINDOWS) {
+        const local = env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+        dirs.add(path.join(local, "neos75screen", "previews"));
+      } else {
+        dirs.add(path.join(os.homedir(), ".cache", "neos75screen", "previews"));
       }
-    } catch { /* ignore */ }
+    }
+    return [...dirs];
+  }
+
+  function clearPreviewCache() {
+    for (const dir of previewCacheDirs()) {
+      try {
+        if (!fs.existsSync(dir)) continue;
+        for (const name of fs.readdirSync(dir)) {
+          if (name.endsWith(".png")) {
+            try { fs.unlinkSync(path.join(dir, name)); } catch { /* ignore */ }
+          }
+        }
+      } catch { /* ignore */ }
+    }
   }
 
   function isElectronUpdaterSupported() {
@@ -290,6 +395,21 @@ function createUpdater(deps) {
     });
     au.on("error", (/** @type {any} */ err) => {
       appendUpdaterLog("ERROR", err);
+      if (installHandoffActive) {
+        installHandoffActive = false;
+        if (setInstallingUpdate) setInstallingUpdate(false);
+        setQuitting(false);
+        const msg = formatUpdaterError(err);
+        emitUpdateProgress({
+          active: false,
+          state: "error",
+          bytesPerSecond: 0,
+          message: `启动安装程序失败：${msg}`,
+        });
+        if (onInstallFailed) {
+          try { onInstallFailed(err); } catch { /* ignore */ }
+        }
+      }
     });
 
     configuredUpdater = au;
@@ -495,13 +615,13 @@ function createUpdater(deps) {
   }
 
   /**
-   * @param {{ force?: boolean }} [opts]
+   * @param {{ force?: boolean, background?: boolean }} [opts]
    * @returns {Promise<UpdateInfo>}
    */
-  async function checkForUpdates({ force = false } = {}) {
+  async function checkForUpdates({ force = false, background = false } = {}) {
     const current = app.getVersion();
     if (SHOTS) return { current, latest: current, hasUpdate: false, canAutoUpdate: false, releaseUrl: RELEASES_PAGE, skipped: true };
-    if (!force && updateCache && updateCache.checkedAt && Date.now() - updateCache.checkedAt < 10 * 60 * 1000) return updateCache;
+    if (!force && updateCache && updateCache.checkedAt && Date.now() - updateCache.checkedAt < CACHE_TTL_MS) return updateCache;
     if (inFlightCheck) return inFlightCheck;
 
     inFlightCheck = (async () => {
@@ -513,8 +633,8 @@ function createUpdater(deps) {
           try {
             result = await checkViaElectronUpdater(current, au);
           } catch (err) {
-            if (isChannelFileNotFoundError(err)) {
-              appendUpdaterLog("WARN", "latest.yml missing in latest release; falling back to GitHub API detection");
+            if (isMetadataFallbackError(err)) {
+              appendUpdaterLog("WARN", `electron-updater metadata unavailable (${/** @type {any} */ (err)?.code || "fallback"}); falling back to GitHub API`);
               result = await checkViaGitHubApi(current);
             } else {
               throw err;
@@ -524,12 +644,16 @@ function createUpdater(deps) {
           result = await checkViaGitHubApi(current);
         }
         updateCache = result;
-        const win = getWindow();
-        if (win && !win.isDestroyed()) win.webContents.send("update-status", result);
+        publishUpdateStatus(result);
         return result;
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        appendUpdaterLog("ERROR", `checkForUpdates failed: ${msg}`);
+        const rawMsg = e instanceof Error ? (e.stack || e.message) : String(e);
+        const userMsg = formatUpdaterError(e);
+        appendUpdaterLog("ERROR", `checkForUpdates failed: ${rawMsg}`);
+        if (background && updateCache && !updateCache.error) {
+          // Keep previously detected update state intact across transient offline/sleep wake failures.
+          return updateCache;
+        }
         /** @type {UpdateInfo} */
         const result = {
           current,
@@ -544,10 +668,9 @@ function createUpdater(deps) {
           publishedAt: null,
           notes: "",
           checkedAt: Date.now(),
-          error: msg,
+          error: userMsg,
         };
-        const win = getWindow();
-        if (win && !win.isDestroyed()) win.webContents.send("update-status", result);
+        if (!background) publishUpdateStatus(result);
         return result;
       } finally {
         inFlightCheck = null;
@@ -562,15 +685,18 @@ function createUpdater(deps) {
     if (SHOTS || !PACKAGED || FAKE) return { ok: false, error: "开发或模拟模式下不执行覆盖升级，请使用正式安装版体验。" };
     if (!WINDOWS) return { ok: false, error: "macOS 版本未签名，暂不支持应用内自替换；请点击「下载新版本」手动安装 DMG。" };
     if (updateJob.active) return { ok: false, error: "更新任务正在进行中。" };
-    if (isFirmwareLockActive()) {
+    if (checkFirmwareBusy()) {
       return { ok: false, error: "正在刷写屏幕固件或处于 20 秒重启静默保护期，请等待完成后再更新应用。" };
     }
     const au = getElectronUpdater();
     if (!au) return { ok: false, error: "自动更新组件未就绪，请点击「浏览器下载」手动安装。" };
 
-    const info = (updateCache && updateCache.hasUpdate && updateCache.autoUpdateKind === "electron-updater")
-      ? updateCache
-      : await checkForUpdates({ force: true });
+    const freshCache = updateCache
+      && updateCache.hasUpdate
+      && updateCache.autoUpdateKind === "electron-updater"
+      && updateCache.checkedAt
+      && (Date.now() - updateCache.checkedAt < CACHE_TTL_MS);
+    const info = freshCache ? updateCache : await checkForUpdates({ force: true });
     if (!info || info.error) return { ok: false, error: (info && info.error) || "检查更新失败" };
     if (!info.hasUpdate) return { ok: false, error: "当前已是最新版本。" };
     if (!info.canAutoUpdate || info.autoUpdateKind !== "electron-updater") {
@@ -598,7 +724,7 @@ function createUpdater(deps) {
     try {
       await au.downloadUpdate(token);
       activeCancellationToken = null;
-      if (isFirmwareLockActive()) {
+      if (checkFirmwareBusy()) {
         throw new Error("检测到屏幕固件刷写正在进行，已推迟安装更新。");
       }
       emitUpdateProgress({
@@ -612,16 +738,21 @@ function createUpdater(deps) {
       if (setInstallingUpdate) setInstallingUpdate(true);
       setQuitting(true);
       await stopService({ force: true });
+      installHandoffActive = true;
       au.quitAndInstall(true, true);
+      if (!installHandoffActive) {
+        return { ok: false, error: updateJob.message || "启动安装程序失败，请改用浏览器下载安装。" };
+      }
       return { ok: true, installing: true, version: info.latest || undefined };
     } catch (e) {
+      installHandoffActive = false;
       activeCancellationToken = null;
       if (setInstallingUpdate) setInstallingUpdate(false);
       setQuitting(false);
       const err = /** @type {any} */ (e);
       const cancelled = !!(token.cancelled || (err && (err.cancelled || err.canceled || err.name === "CancellationError")));
-      const msg = cancelled ? "已取消更新下载" : String((err && err.message) || err);
-      appendUpdaterLog(cancelled ? "INFO" : "ERROR", `startInAppUpdate ${cancelled ? "cancelled" : "failed"}: ${msg}`);
+      const msg = cancelled ? "已取消更新下载" : formatUpdaterError(err);
+      appendUpdaterLog(cancelled ? "INFO" : "ERROR", `startInAppUpdate ${cancelled ? "cancelled" : "failed"}: ${err instanceof Error ? (err.stack || err.message) : String(err)}`);
       emitUpdateProgress({
         active: false,
         state: cancelled ? "cancelled" : "error",
@@ -673,4 +804,5 @@ module.exports = {
   isAllowedReleaseUrl,
   canonicalReleaseUrl,
   normalizeReleaseNotes,
+  formatUpdaterError,
 };

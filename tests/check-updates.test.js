@@ -53,11 +53,12 @@ function createFakeAutoUpdater() {
   return { autoUpdater, CancellationToken: FakeCancellationToken, calls };
 }
 
-function loadMain({ version = "1.6.1", isPackaged = false, platform = "win32", arch = "x64", httpsGet = null, fakeUpdater = null, env = {} } = {}) {
+function loadMain({ version = "1.6.1", isPackaged = false, platform = "win32", arch = "x64", httpsGet = null, fakeUpdater = null, env = {}, argv = [] } = {}) {
   const appDir = path.join(__dirname, "../app");
   const handlers = new Map();
   const appListeners = new Map();
   const exited = [];
+  const trayState = { tooltip: "", menu: [] };
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "neos75-upd-test-"));
   const electron = {
     app: {
@@ -72,11 +73,22 @@ function loadMain({ version = "1.6.1", isPackaged = false, platform = "win32", a
       quit() {},
       exit: code => exited.push(code),
     },
+    Menu: {
+      buildFromTemplate: items => items,
+    },
+    Tray: class FakeTray {
+      setToolTip(t) { trayState.tooltip = t; }
+      setContextMenu(m) { trayState.menu = m; }
+      on() {}
+    },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     nativeTheme: { shouldUseDarkColors: true, on() {} },
     net: null,
   };
   const httpsMod = httpsGet ? { ...require("node:https"), get: httpsGet } : require("node:https");
+  const baseEnv = Object.prototype.hasOwnProperty.call(env, "NEOS75_HOME")
+    ? { ...env }
+    : { NEOS75_HOME: path.join(tempRoot, "home"), ...env };
   const context = vm.createContext({
     __dirname: appDir,
     URL,
@@ -92,8 +104,8 @@ function loadMain({ version = "1.6.1", isPackaged = false, platform = "win32", a
       pid: process.pid,
       resourcesPath: path.join(tempRoot, "resources"),
       execPath: platform === "win32" ? path.join(tempRoot, "app", "Neos75Screen.exe") : path.join(tempRoot, "Neos75Screen.app/Contents/MacOS/Neos75Screen"),
-      argv: [],
-      env: { NEOS75_HOME: path.join(tempRoot, "home"), ...env },
+      argv: ["Neos75Screen.exe", ...argv],
+      env: baseEnv,
       kill: process.kill.bind(process),
     },
     require: name => {
@@ -108,7 +120,7 @@ function loadMain({ version = "1.6.1", isPackaged = false, platform = "win32", a
     context.__fakeUpdater = fakeUpdater;
     vm.runInContext("loadAutoUpdaterOverride = () => __fakeUpdater", context);
   }
-  return { context, handlers, appListeners, exited, tempRoot };
+  return { context, handlers, appListeners, exited, trayState, tempRoot };
 }
 
 test("packaged Windows uses electron-updater for checkForUpdates and sanitizes HTML release notes", async () => {
@@ -382,17 +394,190 @@ test("package config, renderer DOM IDs, and preload bridge match electron-update
     assert.match(html, new RegExp(`id="${id}"`), `missing #${id} in renderer/index.html`);
   }
 
-  for (const method of ["checkUpdates", "openUpdateLink", "installUpdate", "cancelUpdate", "onUpdateStatus", "onUpdateProgress"]) {
+  for (const method of ["checkUpdates", "openUpdateLink", "installUpdate", "cancelUpdate", "onUpdateStatus", "onUpdateProgress", "onOpenUpdateView"]) {
     assert.match(preload, new RegExp(`\\b${method}\\s*:`), `missing window.neos.${method} in preload.js`);
   }
+  assert.match(html, /id="s-update-status"[^>]*role="status"/);
+  assert.match(html, /id="s-update-bar"[^>]*aria-label=/);
 
   assert.ok(pkg.dependencies && pkg.dependencies["electron-updater"], "electron-updater must be in app/package.json dependencies");
   assert.equal(pkg.build?.win?.verifyUpdateCodeSignature, false, "unsigned Windows NSIS must set win.verifyUpdateCodeSignature=false");
   assert.ok(Array.isArray(pkg.build?.publish) && pkg.build.publish[0]?.provider === "github", "build.publish must declare GitHub provider");
   assert.ok(Array.isArray(pkg.build?.files) && pkg.build.files.includes("main/**/*"), "build.files must include main/**/*");
   assert.equal(typeof require(path.join(appDir, "main", "updater")).createUpdater, "function");
+  assert.equal(typeof require(path.join(appDir, "main", "updater")).formatUpdaterError, "function");
   assert.equal(typeof require(path.join(appDir, "main", "flasher")).createFlasher, "function");
   const eu = require(path.join(appDir, "node_modules", "electron-updater"));
   assert.equal(typeof eu.NsisUpdater, "function");
   assert.equal(typeof eu.CancellationToken, "function");
+});
+
+test("formatUpdaterError maps technical/network failures to clean single-line Chinese messages", () => {
+  const { formatUpdaterError } = require(path.join(__dirname, "../app/main/updater"));
+  assert.match(formatUpdaterError(new Error("net::ERR_CONNECTION_TIMED_OUT\n    at ClientRequest.<anonymous> (x.js:1:1)")), /超时/);
+  assert.match(formatUpdaterError(new Error("net::ERR_NAME_NOT_RESOLVED")), /无法连接 GitHub/);
+  assert.match(formatUpdaterError(Object.assign(new Error("sha512 checksum mismatch"), { code: "ERR_CHECKSUM_MISMATCH" })), /SHA-512 校验失败/);
+  assert.match(formatUpdaterError(Object.assign(new Error("not signed by the application owner"), { code: "ERR_UPDATER_INVALID_SIGNATURE" })), /签名校验未通过/);
+  assert.match(formatUpdaterError(Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" })), /磁盘空间不足/);
+  assert.match(formatUpdaterError(new Error("HTTP 403")), /403/);
+  const stripped = formatUpdaterError(new Error("Custom boom\n    at foo (a.js:10:2)\n    at bar (b.js:20:3)"));
+  assert.equal(stripped, "Custom boom");
+  assert.doesNotMatch(stripped, /\n/);
+});
+
+test("background check failure preserves cached update badge and tray menu, and missing app-update.yml falls back to GitHub API", async () => {
+  const fake = createFakeAutoUpdater();
+  let mode = "ok";
+  fake.autoUpdater._checkHandler = async () => {
+    if (mode === "ok") {
+      return {
+        isUpdateAvailable: true,
+        updateInfo: {
+          version: "1.8.0",
+          tag: "v1.8.0",
+          files: [{ url: "Neos75Screen-Setup-1.8.0.exe", size: 200000 }],
+        },
+      };
+    }
+    if (mode === "offline") {
+      throw new Error("net::ERR_INTERNET_DISCONNECTED\n    at net.js:1:1");
+    }
+    const enoent = new Error("ENOENT: no such file or directory, open 'app-update.yml'");
+    enoent.code = "ENOENT";
+    throw enoent;
+  };
+  const { context, handlers, trayState, tempRoot } = loadMain({
+    version: "1.6.1",
+    isPackaged: true,
+    platform: "win32",
+    fakeUpdater: fake,
+    argv: ["--updated"],
+  });
+  try {
+    const statusEvents = [];
+    vm.runInContext("tray = new Tray(); win = __testWin", Object.assign(context, {
+      __testWin: {
+        isDestroyed: () => false,
+        webContents: { mainFrame: {}, send: (ch, data) => { if (ch === "update-status") statusEvents.push(data); } },
+      },
+    }));
+
+    // --updated flag surfaces justUpdated once
+    const firstInfo = await handlers.get("info")();
+    const secondInfo = await handlers.get("info")();
+    assert.equal(firstInfo.justUpdated, true);
+    assert.equal(secondInfo.justUpdated, false);
+
+    // Initial check succeeds -> tray shows new version
+    const found = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(found.hasUpdate, true);
+    assert.equal(found.latest, "1.8.0");
+    assert.ok(trayState.menu.some(item => item.label && item.label.includes("发现新版本 v1.8.0")));
+    assert.match(trayState.tooltip, /v1\.8\.0/);
+
+    // Subsequent background check fails offline -> cached update preserved, no error blasted to UI
+    const beforeCount = statusEvents.length;
+    mode = "offline";
+    const bgRes = await vm.runInContext("checkForUpdates({ force: true, background: true })", context);
+    assert.equal(bgRes.hasUpdate, true);
+    assert.equal(bgRes.latest, "1.8.0");
+    assert.equal(statusEvents.length, beforeCount, "background error must not overwrite UI badge");
+
+    // Manual check with missing app-update.yml falls back cleanly to GitHub Releases API
+    mode = "enoent";
+    context.release = {
+      tag_name: "v1.8.1",
+      html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.8.1",
+      body: "* Fallback without app-update.yml",
+      assets: [{
+        name: "Neos75Screen-Setup-1.8.1.exe",
+        browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.1/Neos75Screen-Setup-1.8.1.exe",
+        size: 205000000,
+      }],
+    };
+    vm.runInContext("fetchJsonHttps = async () => release", context);
+    const fb = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(fb.error, null);
+    assert.equal(fb.engine, "github-api");
+    assert.equal(fb.latest, "1.8.1");
+    assert.equal(fb.canAutoUpdate, false);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("quitAndInstall failure recovers state & restarts service, clears LOCALAPPDATA previews, and blocks firmware-start while updating", async () => {
+  const fake = createFakeAutoUpdater();
+  fake.autoUpdater._checkHandler = async () => ({
+    isUpdateAvailable: true,
+    updateInfo: {
+      version: "1.9.0",
+      tag: "v1.9.0",
+      files: [{ url: "Neos75Screen-Setup-1.9.0.exe", size: 50000 }],
+    },
+  });
+  let releaseDownload;
+  fake.autoUpdater._downloadHandler = () => new Promise(resolve => {
+    releaseDownload = () => {
+      fake.autoUpdater.emit("update-downloaded", { version: "1.9.0" });
+      resolve(["Neos75Screen-Setup-1.9.0.exe"]);
+    };
+  });
+  // Simulate NsisUpdater emitting an error inside quitAndInstall (e.g. AV EACCES / missing file)
+  fake.autoUpdater.quitAndInstall = () => {
+    const err = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    fake.autoUpdater.emit("error", err);
+  };
+
+  const tempLocal = fs.mkdtempSync(path.join(os.tmpdir(), "neos75-local-cache-"));
+  const { context, handlers, tempRoot } = loadMain({
+    version: "1.6.1",
+    isPackaged: true,
+    platform: "win32",
+    fakeUpdater: fake,
+    env: {
+      NEOS75_HOME: "",
+      APPDATA: path.join(tempLocal, "roaming"),
+      LOCALAPPDATA: path.join(tempLocal, "local"),
+    },
+  });
+  try {
+    const localPreviews = path.join(tempLocal, "local", "neos75screen", "previews");
+    fs.mkdirSync(localPreviews, { recursive: true });
+    fs.writeFileSync(path.join(localPreviews, "old_thumb.png"), "png", "utf8");
+
+    const mainFrame = {};
+    const progressEvents = [];
+    let recoverHits = 0;
+    vm.runInContext("win = __testWin; ensureService = async () => { __recoverHits(); return { port: 1, token: 't', pid: 1, spawned: true }; }", Object.assign(context, {
+      __recoverHits: () => { recoverHits += 1; },
+      __testWin: {
+        isDestroyed: () => false,
+        webContents: { mainFrame, send: (ch, data) => { if (ch === "update-progress") progressEvents.push(data); } },
+      },
+    }));
+
+    const pending = handlers.get("install-update")({ senderFrame: mainFrame });
+    for (let i = 0; i < 30 && !releaseDownload; i++) await new Promise(r => setTimeout(r, 10));
+
+    // Mutual exclusion: firmware-start must be refused while update download is active
+    const fwBlocked = await handlers.get("firmware-start")({ senderFrame: mainFrame }, { action: "patch" });
+    assert.equal(fwBlocked.ok, false);
+    assert.match(fwBlocked.error, /正在下载或安装应用更新/);
+
+    // Complete download -> quitAndInstall fails -> state resets, LOCALAPPDATA previews cleared, service recovers
+    releaseDownload();
+    const res = await pending;
+    assert.equal(res.ok, false);
+    assert.match(res.error, /启动安装程序失败/);
+    assert.equal(vm.runInContext("installingUpdate", context), false);
+    assert.equal(vm.runInContext("quitting", context), false);
+    assert.equal(progressEvents.at(-1).active, false);
+    assert.equal(progressEvents.at(-1).state, "error");
+    assert.equal(recoverHits, 1, "service must recover if quitAndInstall fails after stopping neos75d");
+    assert.equal(fs.existsSync(path.join(localPreviews, "old_thumb.png")), false, "LOCALAPPDATA preview cache must be cleared");
+  } finally {
+    fs.rmSync(tempLocal, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 });

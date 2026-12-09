@@ -196,6 +196,7 @@ interface AppInfo {
   customDir: string;
   autostartSupported: boolean;
   shots: boolean;
+  justUpdated?: boolean;
   updateInfo: UpdateInfo | null;
   updateProgress: UpdateProgress;
 }
@@ -218,6 +219,7 @@ interface NeosBridge {
   cancelUpdate: () => Promise<ActionResult>;
   onUpdateStatus: (cb: (info: UpdateInfo) => void) => void;
   onUpdateProgress: (cb: (prog: UpdateProgress) => void) => void;
+  onOpenUpdateView: (cb: () => void) => void;
   firmwareStatus: () => Promise<FirmwareProbe>;
   firmwareStart: (opts: FirmwareStartOptions) => Promise<ActionResult>;
   firmwareReply: (id: string, action: string) => Promise<ActionResult>;

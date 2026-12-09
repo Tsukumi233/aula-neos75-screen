@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -342,11 +343,25 @@ def cmd_log(args: argparse.Namespace) -> None:
 
 # --- writing and managing custom pages -------------------------------------------------------------------
 
+def _effective_custom_dir(api: Client | None) -> Path:
+    """Prefer explicit NEOS75_CUSTOM; otherwise follow the running service's custom_dir if reachable."""
+    if os.environ.get("NEOS75_CUSTOM") or api is None:
+        return library.CUSTOM_DIR
+    try:
+        raw = api.get("/api/status").get("paths", {}).get("custom_dir")
+        if isinstance(raw, str) and raw:
+            return Path(raw)
+    except Exception:  # noqa: BLE001
+        pass
+    return library.CUSTOM_DIR
+
+
 def cmd_new(args: argparse.Namespace) -> None:
     from .check import new_page
+    folder = Path(args.folder) if args.folder else _effective_custom_dir(_client(required=False))
     try:
         path = new_page(args.name, args.title or args.name, args.description or "",
-                        Path(args.folder) if args.folder else None, args.force,
+                        folder, args.force,
                         layout=args.layout, fps=args.fps, audio=args.audio)
     except ValueError as exc:
         raise CliError(str(exc), EXIT_USAGE) from exc
@@ -363,9 +378,14 @@ def cmd_check(args: argparse.Namespace) -> None:
             raise CliError(f"--data must be valid JSON: {exc}", EXIT_USAGE) from exc
         if not isinstance(overrides, dict):
             raise CliError("--data must be a JSON object", EXIT_USAGE)
+    api = _client(required=False)
+    extra_dirs = list(Settings(**api.get("/api/settings")).dirs) if api is not None else list(Settings.load().dirs)
+    custom_dir = _effective_custom_dir(api)
+    if custom_dir != library.CUSTOM_DIR and custom_dir not in extra_dirs:
+        extra_dirs.insert(0, custom_dir)
     try:
         report = check(args.entry, Path(args.output) if args.output else None, label=args.label,
-                       dirs=Settings.load().dirs, sample_overrides=overrides)
+                       dirs=extra_dirs, sample_overrides=overrides)
     except ValueError as exc:
         raise CliError(str(exc), EXIT_USAGE) from exc
     text = [f"{'OK' if report['ok'] else '有问题'}  {report['path']}"]
@@ -379,10 +399,10 @@ def cmd_check(args: argparse.Namespace) -> None:
         raise SystemExit(EXIT_ERROR)
 
 
-def _custom_paths(settings: Settings) -> dict:
+def _custom_paths(settings: Settings, custom_dir: Path | None = None) -> dict:
     return {
         "root": str(library.ROOT),
-        "custom_dir": str(library.CUSTOM_DIR),
+        "custom_dir": str(custom_dir or library.CUSTOM_DIR),
         "neos_dir": str(library.ROOT / "design" / "neos"),
         "widgets_dir": str(library.ROOT / "design" / "widgets"),
         "official_dir": str(library.ROOT / "design" / "official" / "jpg"),
@@ -394,7 +414,7 @@ def _custom_paths(settings: Settings) -> dict:
 def cmd_custom_dir(args: argparse.Namespace) -> None:
     api = _client(required=False)
     settings = Settings(**api.get("/api/settings")) if api is not None else Settings.load()
-    info = _custom_paths(settings)
+    info = _custom_paths(settings, _effective_custom_dir(api))
     text = "\n".join(f"{k:14} {json.dumps(v, ensure_ascii=False) if isinstance(v, list) else v}"
                      for k, v in info.items())
     _out(args, info, text)
@@ -403,13 +423,14 @@ def cmd_custom_dir(args: argparse.Namespace) -> None:
 def cmd_custom_list(args: argparse.Namespace) -> None:
     api = _client(required=False)
     settings = Settings(**api.get("/api/settings")) if api is not None else Settings.load()
+    custom_dir = _effective_custom_dir(api)
     items = api.get("/api/widgets") if api is not None else catalog.widgets(settings.dirs)
     custom = [w for w in items if w["group"] in ("custom", "extra")]
-    data = {"custom_dir": str(library.CUSTOM_DIR), "extra_dirs": list(settings.extra_dirs), "pages": custom}
+    data = {"custom_dir": str(custom_dir), "extra_dirs": list(settings.extra_dirs), "pages": custom}
     if custom:
         text = "\n".join(f"{w['name']:20} {w['title']}  [{w['group']}]  {w['path']}" for w in custom)
     else:
-        text = f"还没有自定义页面（目录：{library.CUSTOM_DIR}）"
+        text = f"还没有自定义页面（目录：{custom_dir}）"
     _out(args, data, text)
 
 
@@ -427,7 +448,7 @@ def cmd_custom_delete(args: argparse.Namespace) -> None:
     if in_cycle and not remaining:
         raise CliError(f"{stem!r} is the only page in the knob cycle; add another page before deleting it", EXIT_USAGE)
     try:
-        removed_path = delete_page(stem)
+        removed_path = delete_page(stem, folder=_effective_custom_dir(api))
     except ValueError as exc:
         raise CliError(str(exc), EXIT_USAGE) from exc
     if in_cycle:

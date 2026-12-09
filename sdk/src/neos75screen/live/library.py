@@ -24,8 +24,9 @@ from .. import constants as c
 # installed desktop app sets NEOS75_ROOT to its resources folder, which carries a copy of the pages.
 ROOT = Path(os.environ.get("NEOS75_ROOT") or Path(__file__).resolve().parents[4])
 # Your own pages (new pages written by you or an agent). They sit next to `design/neos` so `../neos/neos.css`,
-# `../widgets/data.js` and the artwork resolve the same way; the installed app points NEOS75_CUSTOM at the
-# repository's `design/custom` it was built from, so pages written there show up without a rebuild.
+# `../widgets/data.js` and the artwork resolve the same way; the installed app sets NEOS75_CUSTOM to
+# `<dataDir>/design/custom` (with sibling links to `resources/design/{neos,widgets,official,vendor}`) so
+# upgrades and reinstalls never wipe user pages.
 CUSTOM_DIR = Path(os.environ.get("NEOS75_CUSTOM") or ROOT / "design" / "custom")
 # Néos pages, the classic set, then your own pages
 LIBRARY_DIRS = [ROOT / "design" / "neos", ROOT / "design" / "widgets", CUSTOM_DIR]

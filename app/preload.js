@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld("neos", {
   cancelUpdate: () => ipcRenderer.invoke("cancel-update"),
   onUpdateStatus: cb => ipcRenderer.on("update-status", (_e, info) => cb(info)),
   onUpdateProgress: cb => ipcRenderer.on("update-progress", (_e, prog) => cb(prog)),
+  onOpenUpdateView: cb => ipcRenderer.on("open-update-view", () => cb()),
   firmwareStatus: () => ipcRenderer.invoke("firmware-status"),
   firmwareStart: opts => ipcRenderer.invoke("firmware-start", opts),
   firmwareReply: (id, action) => ipcRenderer.invoke("firmware-reply", { id, action }),

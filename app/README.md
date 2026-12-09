@@ -103,7 +103,8 @@ sdk\.venv\Scripts\python tools\build_app.py
 安装版的行为：
 
 - 装到 `%LOCALAPPDATA%\Programs\Neos75Screen`（可改目录），开始菜单和桌面快捷方式，「应用和功能」里可以
-  卸载。设置、页面选择和日志仍在 `%APPDATA%\neos75screen`，卸载时保留，和开发版共用。
+  卸载。设置、页面选择、日志与自定义 HTML 页面（`%APPDATA%\neos75screen\design\custom`）保存在数据目录，
+  升级或卸载时均保留（从旧版升级时会自动无损迁移原安装目录里的自定义页面）。
 - 页面用系统的 Chrome 渲染，没有 Chrome 就用 Edge（Windows 自带）。服务与 `neos75ctl check` 直接用 DevTools
   协议控制这个后台浏览器（`sdk/src/neos75screen/live/cdp.py`，连接用 websocket-client），无需 Playwright，
   安装版也可完整运行离线页面自检。
@@ -121,9 +122,9 @@ sdk\.venv\Scripts\python tools\build_app.py
 已覆盖屏幕页面、自定义 HTML 页面全流程（新建/编辑热重载/CDP 自检/预览/删除）、电脑端旋钮动作以及 VIA/Vial
 键盘全部配置（改键、固件旋钮、灯光、系统性能、宏、高级键、标签与备份还原）。
 
-左栏「给智能体 → 复制提示词」始终使用当前运行软件的**真实路径**（安装版固定指向安装目录内的
-`resources/skill/SKILL.md`、`reference.md`、`API.md`、`resources/design/custom` 与自带 Python；开发版指向仓库内的
-`.claude/skills/neos75-screen/SKILL.md` 与 `sdk/.venv`），复制到剪贴板粘贴给智能体即可。
+左栏「给智能体 → 复制提示词」始终使用当前运行软件的**真实路径**（安装版指向安装目录内的
+`resources/skill/SKILL.md`、`reference.md`、`API.md` 与自带 Python，自定义页面目录指向数据目录中的
+`design/custom`；开发版指向仓库内的 `.claude/skills/neos75-screen/SKILL.md` 与 `sdk/.venv`），复制到剪贴板粘贴给智能体即可。
 
 ```bash
 sdk/.venv/Scripts/neos75ctl status --json

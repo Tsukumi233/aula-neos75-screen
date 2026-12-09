@@ -434,7 +434,7 @@ function renderLibrary() {
     return card;
   });
   if (!cards.length) {
-    const empty = el("div", "dim", S.filter === "custom" ? "还没有自己的页面。让智能体用 neos75ctl new 创建一个，或把 .html 放进 design/custom。" : "没有页面");
+    const empty = el("div", "dim", S.filter === "custom" ? `还没有自己的页面。让智能体用 neos75ctl new 创建一个，或把 .html 放进 ${S.info?.customDir || "design/custom"}。` : "没有页面");
     cards.push(empty);
   }
   $("#library").replaceChildren(...cards);
@@ -635,7 +635,9 @@ function renderUpdateState(info) {
     dl.classList.toggle("ghost", canAuto);
     dl.classList.toggle("hidden", !u.downloadUrl || busy);
     rn.classList.remove("hidden");
-    const summary = (u.notes || "").split(/\r?\n/).filter(l => l.trim().startsWith("- ")).slice(0, 4).join("\n");
+    const rawLines = (u.notes || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const bulletLines = rawLines.filter(l => /^[-*•]\s+/.test(l));
+    const summary = (bulletLines.length ? bulletLines : rawLines).slice(0, 4).join("\n");
     if (summary) { notes.textContent = summary; notes.classList.remove("hidden"); }
     else notes.classList.add("hidden");
   } else {
@@ -659,8 +661,10 @@ function renderUpdateProgress(prog) {
   const showBar = p.active || p.state === "error" || p.state === "cancelled";
   wrap.classList.toggle("hidden", !showBar);
   const pct = Math.max(0, Math.min(100, Number(p.percent) || 0));
-  fill.style.width = `${pct}%`;
-  bar.setAttribute("aria-valuenow", String(pct));
+  const indeterminate = p.state === "downloading" && !(p.total > 0);
+  fill.style.width = `${indeterminate ? 0 : pct}%`;
+  if (indeterminate) bar.removeAttribute("aria-valuenow");
+  else bar.setAttribute("aria-valuenow", String(pct));
   if (p.state === "downloading") {
     const sizeDetail = p.total > 0
       ? `${formatBytesMb(p.transferred)} / ${formatBytesMb(p.total)}`
@@ -1388,6 +1392,9 @@ function wire() {
   $("#s-auto-check-updates").onchange = async e => {
     S.appSettings = await window.neos.setAppSettings({ autoCheckUpdates: e.target.checked });
     toast(S.appSettings.autoCheckUpdates ? "已开启自动检查新版本" : "已关闭自动检查新版本（仍可手动检查）");
+    if (S.appSettings.autoCheckUpdates && !S.updateInfo) {
+      runUpdateCheck({ force: false, quiet: true }).catch(() => {});
+    }
   };
   $("#tb-update").onclick = () => jumpToUpdateSection();
   $("#s-run").onchange = e => saveSetting({ run_on_start: e.target.checked });
@@ -1410,6 +1417,7 @@ function wire() {
   $("#s-release-notes").onclick = () => window.neos.openUpdateLink("release");
   if (window.neos.onUpdateStatus) window.neos.onUpdateStatus(info => renderUpdateState(info));
   if (window.neos.onUpdateProgress) window.neos.onUpdateProgress(prog => renderUpdateProgress(prog));
+  if (window.neos.onOpenUpdateView) window.neos.onOpenUpdateView(() => jumpToUpdateSection());
   $("#btn-goto-firmware").onclick = () => showView("firmware");
   $("#fw-btn-refresh").onclick = () => refreshFirmwareStatus();
   $("#fw-btn-patch").onclick = () => startFirmware("patch");
@@ -1508,6 +1516,7 @@ window.__shots = {
   wire();
   if (S.info.updateInfo) renderUpdateState(S.info.updateInfo);
   if (S.info.updateProgress) renderUpdateProgress(S.info.updateProgress);
+  if (S.info.justUpdated && S.info.version) toast(`已自动更新至 v${S.info.version}`);
   if (!S.info.service) { toast("服务没有启动（见数据文件夹里的 neos75d.log）", true); return; }
   S.base = `http://127.0.0.1:${S.info.service.port}`;
   S.token = S.info.service.token;

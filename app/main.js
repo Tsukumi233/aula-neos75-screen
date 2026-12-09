@@ -1,7 +1,7 @@
 // Neos75 屏幕 — desktop app (Electron main process).
 // Finds or starts the screen service (neos75d, Python SDK in ../sdk), opens the window, keeps a tray icon.
-// Installed (tools/build_app.py): the service runs on the bundled Python in resources/python, and the pages
-// come from resources/design (NEOS75_ROOT).
+// Installed (tools/build_app.py): the service runs on the bundled Python in resources/python, built-in pages
+// come from resources/design (NEOS75_ROOT), and user custom pages live in <dataDir>/design/custom (NEOS75_CUSTOM).
 // Flags: --fake (service with the fake screen), --hidden (start in the tray; used for autostart),
 //        --shots=DIR (take GUI screenshots into DIR and quit).
 const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, shell, clipboard, nativeTheme, net } = require("electron");
@@ -13,6 +13,7 @@ const { pathToFileURL } = require("url");
 const { spawn, execFileSync } = require("child_process");
 const { createFlasher } = require(path.join(__dirname, "main", "flasher"));
 const { createUpdater } = require(path.join(__dirname, "main", "updater"));
+const { ensurePackagedCustomDir } = require(path.join(__dirname, "main", "custom-dir"));
 
 const MAC = process.platform === "darwin";
 const WINDOWS = process.platform === "win32";
@@ -22,6 +23,8 @@ const ARGS = process.argv.slice(1);
 const FAKE = ARGS.includes("--fake") || process.env.NEOS75_FAKE === "1";
 const HIDDEN = ARGS.includes("--hidden") || (MAC && PACKAGED && app.getLoginItemSettings().wasOpenedAtLogin);
 const QUIT = ARGS.includes("--quit");      // ask the running app to quit (the installer, before replacing files)
+const UPDATED = ARGS.includes("--updated"); // launched right after an automatic NSIS upgrade
+let pendingUpdatedNotice = UPDATED;
 const SHOTS = (ARGS.find(a => a.startsWith("--shots=")) || "").slice(8) || null;
 const ART = path.join(ROOT, "design", "official", "jpg");
 
@@ -138,7 +141,7 @@ function pythonPath() {
 
 function resolveCustomDir() {
   if (process.env.NEOS75_CUSTOM) return process.env.NEOS75_CUSTOM;
-  if (PACKAGED && MAC) return macCustomDir();
+  if (PACKAGED) return packagedCustomDir();
   return path.join(ROOT, "design", "custom");
 }
 
@@ -171,7 +174,7 @@ function agentPrompt() {
     `- 自定义屏幕页面目录：${customDir}`,
   ];
   if (PACKAGED) {
-    const vars = MAC ? `NEOS75_ROOT=${ROOT} 且 NEOS75_CUSTOM=${customDir}` : `NEOS75_ROOT=${ROOT}`;
+    const vars = `NEOS75_ROOT=${ROOT} 且 NEOS75_CUSTOM=${customDir}`;
     env.push(`- 这是安装版：运行 CLI 命令前设置环境变量 ${vars}；\`neos75ctl check\` 已直接基于系统 Chrome/Edge CDP 运行，无需 Playwright。`);
   }
   return [
@@ -180,22 +183,10 @@ function agentPrompt() {
   ].join("\n");
 }
 
-// Keep user-authored HTML outside the signed app. Its ../neos and ../widgets links continue
-// to resolve after the user moves or updates the app.
-function macCustomDir() {
-  const design = path.join(dataDir(), "design");
-  const bundled = path.join(ROOT, "design");
-  const custom = path.join(design, "custom");
-  fs.mkdirSync(design, { recursive: true });
-  for (const name of ["neos", "widgets", "official", "vendor"]) {
-    const link = path.join(design, name), target = path.join(bundled, name);
-    const existing = fs.lstatSync(link, { throwIfNoEntry: false });
-    if (existing?.isSymbolicLink() && fs.readlinkSync(link) !== target) fs.unlinkSync(link);
-    else if (existing) continue;
-    fs.symlinkSync(target, link);
-  }
-  fs.cpSync(path.join(bundled, "custom"), custom, { recursive: true, force: false });
-  return custom;
+// Keep user-authored HTML outside the install folder (under <dataDir>/design/custom) so upgrades
+// and reinstalls never wipe user pages; sibling links keep ../neos, ../widgets, ../official, ../vendor working.
+function packagedCustomDir() {
+  return ensurePackagedCustomDir({ dataDir: dataDir(), resourcesRoot: ROOT, platform: process.platform, fs, path });
 }
 
 function serviceEnv() {
@@ -208,7 +199,7 @@ function serviceEnv() {
     if (MAC) env.PYTHONNOUSERSITE = "1";
     delete env.PYTHONHOME;
     delete env.PYTHONPATH;
-    if (MAC) env.NEOS75_CUSTOM ||= macCustomDir();
+    env.NEOS75_CUSTOM ||= packagedCustomDir();
   }
   return env;
 }
@@ -330,12 +321,27 @@ var fetchJsonHttps;
 /** @type {(() => { autoUpdater: any, CancellationToken: any }) | undefined} */
 var loadAutoUpdaterOverride;
 
+function recoverServiceAfterFailedUpdate() {
+  if (quitting || SHOTS) return;
+  const next = ensureService().then(s => {
+    service = s;
+    if (win && !win.isDestroyed()) win.webContents.send("service-restarted", { service: s, code: 0 });
+    return s;
+  });
+  serviceReady = next;
+  next.catch(() => {});
+}
+
 const updater = createUpdater({
   app, fs, path, https, net, processObj: process,
   WINDOWS, MAC, PACKAGED, FAKE, SHOTS, dataDir, isFirmwareLockActive, stopService,
+  isFirmwareBusy: () => !!(flasherState.active || isFirmwareLockActive()),
   getWindow: () => win,
   setQuitting: val => { quitting = val; },
   setInstallingUpdate: val => { installingUpdate = val; },
+  onUpdateStatusChange: () => refreshTrayMenu(),
+  onUpdateProgressChange: () => refreshTrayMenu(),
+  onInstallFailed: () => recoverServiceAfterFailedUpdate(),
   callFetchJsonHttps: (url, timeoutMs, redirects) => fetchJsonHttps(url, timeoutMs, redirects),
   loadAutoUpdater: () => (loadAutoUpdaterOverride ? loadAutoUpdaterOverride() : require("electron-updater")),
 });
@@ -358,7 +364,7 @@ function syncAutoUpdateSchedule() {
   }
   if (SHOTS || !readAppSettings().autoCheckUpdates) return;
   autoUpdateTimer = setInterval(() => {
-    if (readAppSettings().autoCheckUpdates) checkForUpdates({ force: false }).catch(() => {});
+    if (readAppSettings().autoCheckUpdates) checkForUpdates({ force: false, background: true }).catch(() => {});
   }, AUTO_UPDATE_INTERVAL_MS);
   if (typeof autoUpdateTimer.unref === "function") autoUpdateTimer.unref();
 }
@@ -410,18 +416,51 @@ function createWindow() {
 
 function showWindow() { if (!win) createWindow(); if (win) { win.show(); win.focus(); } }
 
-function createTray() {
-  tray = new Tray(iconImage(MAC ? 18 : 32));
-  tray.setToolTip(FAKE ? "Neos75 屏幕（模拟设备，未连接键盘）" : "Neos75 屏幕");
-  const menu = () => Menu.buildFromTemplate([
-    { label: "打开 Neos75 屏幕", click: showWindow },
+function openUpdateView() {
+  const created = !win;
+  showWindow();
+  if (!win || win.isDestroyed()) return;
+  if (created || win.webContents.isLoading()) {
+    win.webContents.once("did-finish-load", () => {
+      if (win && !win.isDestroyed()) win.webContents.send("open-update-view");
+    });
+  } else {
+    win.webContents.send("open-update-view");
+  }
+}
+
+function refreshTrayMenu() {
+  if (!tray) return;
+  const u = getUpdateCache();
+  const p = snapshotUpdateJob();
+  const baseTip = FAKE ? "Neos75 屏幕（模拟设备，未连接键盘）" : "Neos75 屏幕";
+  /** @type {import("electron").MenuItemConstructorOptions[]} */
+  const items = [{ label: "打开 Neos75 屏幕", click: showWindow }];
+  if (p && p.active) {
+    const label = p.state === "downloading"
+      ? `正在下载更新（${p.total > 0 ? `${Math.round(p.percent || 0)}%` : "…"}）`
+      : "正在安装更新…";
+    items.push({ label, click: openUpdateView });
+    tray.setToolTip(`${baseTip} · ${label}`);
+  } else if (u && u.hasUpdate && u.latest) {
+    items.push({ label: `发现新版本 v${u.latest}（查看更新）`, click: openUpdateView });
+    tray.setToolTip(`${baseTip} · 发现新版本 v${u.latest}`);
+  } else {
+    tray.setToolTip(baseTip);
+  }
+  items.push(
     { type: "separator" },
     { label: "开始显示", click: () => { if (!flasherState.active && service) request(service.port, "POST", "/api/runner/start", service.token).catch(() => {}); } },
     { label: "停止显示（释放设备）", click: () => { if (!flasherState.active && service) request(service.port, "POST", "/api/runner/stop", service.token).catch(() => {}); } },
     { type: "separator" },
     { label: "退出", click: () => { quitting = true; app.quit(); } },
-  ]);
-  tray.setContextMenu(menu());
+  );
+  tray.setContextMenu(Menu.buildFromTemplate(items));
+}
+
+function createTray() {
+  tray = new Tray(iconImage(MAC ? 18 : 32));
+  refreshTrayMenu();
   if (!MAC) tray.on("click", showWindow);
 }
 
@@ -434,9 +473,11 @@ function isMainWindowFrame(e) {
 ipcMain.handle("info", async () => {
   if (!service && serviceReady) { try { await serviceReady; } catch { /* reported in main */ } }
   const { skillFile, apiDoc, customDir } = resolveSkillPaths();
+  const justUpdated = pendingUpdatedNotice;
+  pendingUpdatedNotice = false;
   return { service, fakeRequested: FAKE, root: ROOT, art: fs.existsSync(ART) ? pathToFileURL(ART).href : null,
            version: app.getVersion(), dataDir: dataDir(), skillFile, apiDoc, customDir,
-           autostartSupported: !MAC || PACKAGED, shots: !!SHOTS, updateInfo: getUpdateCache(),
+           autostartSupported: !MAC || PACKAGED, shots: !!SHOTS, justUpdated, updateInfo: getUpdateCache(),
            updateProgress: snapshotUpdateJob() };
 });
 ipcMain.handle("check-updates", (_e, opts) => checkForUpdates(opts || {}));
@@ -452,7 +493,11 @@ ipcMain.handle("open-update-link", (e, kind) => {
   return shell.openExternal(target);
 });
 ipcMain.handle("firmware-status", e => (isMainWindowFrame(e) ? probeFirmwareStatus() : { supported: false }));
-ipcMain.handle("firmware-start", (e, opts) => (isMainWindowFrame(e) ? startFirmwareJob(opts || {}) : { ok: false, error: "未授权的调用来源" }));
+ipcMain.handle("firmware-start", (e, opts) => {
+  if (!isMainWindowFrame(e)) return { ok: false, error: "未授权的调用来源" };
+  if (snapshotUpdateJob().active) return { ok: false, error: "正在下载或安装应用更新，请等待完成或取消后再刷写屏幕固件。" };
+  return startFirmwareJob(opts || {});
+});
 ipcMain.handle("firmware-reply", (e, { id, action } = {}) => (isMainWindowFrame(e) ? replyFirmwarePrompt(id, action) : { ok: false }));
 ipcMain.handle("firmware-cancel", e => (isMainWindowFrame(e) ? cancelFirmwareJob() : { ok: false }));
 ipcMain.handle("open-zadig", e => (isMainWindowFrame(e) ? openZadigTool() : { ok: false, error: "未授权的调用来源" }));
@@ -598,7 +643,7 @@ if (!app.requestSingleInstanceLock()) {
     if (WINDOWS && !SHOTS) { try { adoptDevAutostart(); } catch { /* keep the old entry */ } }
     if (!SHOTS && readAppSettings().autoCheckUpdates) {
       setTimeout(() => {
-        if (readAppSettings().autoCheckUpdates) checkForUpdates({ force: false }).catch(() => {});
+        if (readAppSettings().autoCheckUpdates) checkForUpdates({ force: false, background: true }).catch(() => {});
       }, 3000);
       syncAutoUpdateSchedule();
     }

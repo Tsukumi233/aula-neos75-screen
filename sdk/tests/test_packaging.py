@@ -179,3 +179,68 @@ def test_the_browser_ends_with_a_killed_service():
     except psutil.TimeoutExpired:
         browser.kill()
         pytest.fail("the browser outlived the killed service")
+
+
+def test_build_app_verifies_electron_updater_manifests(tmp_path):
+    """tools/build_app.py rejects unsigned publisherName, bad SHA-512/size, or corrupt .blockmap."""
+    import base64
+    import gzip
+    import hashlib
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("build_app_mod", library.ROOT / "tools" / "build_app.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    dist = tmp_path / "dist"
+    res = dist / "win-unpacked" / "resources"
+    res.mkdir(parents=True)
+    version = "1.7.0"
+    exe = dist / f"Neos75Screen-Setup-{version}.exe"
+    payload = b"MZ-fake-installer-payload" * 100
+    exe.write_bytes(payload)
+    sha512 = base64.b64encode(hashlib.sha512(payload).digest()).decode("ascii")
+
+    valid_cfg = (
+        "owner: Tsukumi233\n"
+        "repo: aula-neos75-screen\n"
+        "releaseType: release\n"
+        "provider: github\n"
+        "updaterCacheDirName: neos75-screen-app-updater\n"
+    )
+    valid_latest = (
+        f"version: {version}\n"
+        "files:\n"
+        f"  - url: {exe.name}\n"
+        f"    sha512: {sha512}\n"
+        f"    size: {len(payload)}\n"
+        f"path: {exe.name}\n"
+        f"sha512: {sha512}\n"
+        "releaseDate: '2026-12-10T00:00:00.000Z'\n"
+    )
+    bm = dist / f"{exe.name}.blockmap"
+    bm.write_bytes(gzip.compress(json.dumps({"version": "2", "files": [{"name": "file", "offset": 0, "sizes": [10]}]}).encode("utf-8")))
+    (res / "app-update.yml").write_text(valid_cfg, encoding="utf-8")
+    (dist / "latest.yml").write_text(valid_latest, encoding="utf-8")
+
+    # Happy path passes
+    mod.verify_updater_artifacts(dist, res, version)
+
+    # Reject publisherName on unsigned Windows build
+    (res / "app-update.yml").write_text(valid_cfg + "publisherName:\n  - Someone\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="publisherName"):
+        mod.verify_updater_artifacts(dist, res, version)
+    (res / "app-update.yml").write_text(valid_cfg, encoding="utf-8")
+
+    # Reject SHA-512 mismatch
+    (dist / "latest.yml").write_text(valid_latest.replace(sha512, "AAAA"), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="sha512 mismatch"):
+        mod.verify_updater_artifacts(dist, res, version)
+    (dist / "latest.yml").write_text(valid_latest, encoding="utf-8")
+
+    # Reject corrupt blockmap
+    bm.write_bytes(b"not-gzip")
+    with pytest.raises(RuntimeError, match="blockmap"):
+        mod.verify_updater_artifacts(dist, res, version)

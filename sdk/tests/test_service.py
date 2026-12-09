@@ -964,3 +964,35 @@ def test_runner_hot_reloads_edited_html_file(tmp_path: Path) -> None:
     runner._file_check_at -= 5.0
     assert runner._reload_edited_tabs({widget: tab}) is True
     assert reloads == ["hot"] and runner._fps[widget] == 10.0 and widget in runner._audio
+
+
+def test_cli_follows_running_service_custom_dir_when_env_unset(home: Path, tmp_path: Path,
+                                                               monkeypatch: pytest.MonkeyPatch,
+                                                               capsys: pytest.CaptureFixture) -> None:
+    service_custom = tmp_path / "appdata_custom"
+    service_custom.mkdir()
+    monkeypatch.delenv("NEOS75_CUSTOM", raising=False)
+
+    class FakeClient:
+        def get(self, path: str):
+            if path == "/api/status":
+                return {"paths": {"custom_dir": str(service_custom)}}
+            if path == "/api/settings":
+                return {"run_on_start": True, "interval": 1.0, "quality": 88, "extra_dirs": []}
+            if path == "/api/widgets":
+                return []
+            if path == "/api/pages":
+                return []
+            raise AssertionError(path)
+
+    monkeypatch.setattr(ctl, "_client", lambda required=True: FakeClient())
+    code, info = run_cli(capsys, "custom", "dir")
+    assert code == 0 and info["custom_dir"] == str(service_custom)
+
+    code, created = run_cli(capsys, "new", "from_service_dir", "--title", "服务目录页")
+    assert code == 0 and Path(created["path"]) == service_custom / "from_service_dir.html"
+    assert (service_custom / "from_service_dir.html").is_file()
+
+    code, deleted = run_cli(capsys, "custom", "delete", "from_service_dir")
+    assert code == 0 and Path(deleted["deleted"]) == (service_custom / "from_service_dir.html").resolve()
+    assert not (service_custom / "from_service_dir.html").exists()

@@ -22,12 +22,15 @@ Usage: sdk\\.venv\\Scripts\\python tools\\build_app.py [--stage-only | --smoke-o
 from __future__ import annotations
 
 import argparse
+import base64
 import configparser
 import datetime as dt
+import gzip
 import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -468,6 +471,69 @@ def smoke(resources: Path = RES) -> None:
             _smoke_flasher_clean_env(exe, resources, env, sandbox)
 
 
+def _yaml_scalar(text: str, key: str) -> str | None:
+    m = re.search(rf"(?m)^{re.escape(key)}:\s*(.+?)\s*$", text)
+    if not m:
+        return None
+    val = m.group(1).strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        return val[1:-1]
+    return val
+
+
+def verify_updater_artifacts(dist_dir: Path, unpacked_resources: Path, version: str) -> None:
+    """Validate app-update.yml, latest.yml (version/path/SHA-512/size), and .blockmap gzip JSON."""
+    app_update_yml = unpacked_resources / "app-update.yml"
+    if not app_update_yml.is_file():
+        raise RuntimeError(f"missing electron-updater config in bundle: {app_update_yml}")
+    cfg = app_update_yml.read_text(encoding="utf-8")
+    for key, expected in (("provider", "github"), ("owner", "Tsukumi233"), ("repo", "aula-neos75-screen")):
+        got = _yaml_scalar(cfg, key)
+        if got != expected:
+            raise RuntimeError(f"{app_update_yml} has {key}={got!r}, expected {expected!r}")
+    if not _yaml_scalar(cfg, "updaterCacheDirName"):
+        raise RuntimeError(f"{app_update_yml} missing updaterCacheDirName")
+    if re.search(r"(?m)^publisherName\s*:", cfg):
+        raise RuntimeError(f"{app_update_yml} must not declare publisherName for unsigned Windows builds")
+
+    exe_name = f"Neos75Screen-Setup-{version}.exe"
+    exe = dist_dir / exe_name
+    if not exe.is_file():
+        raise RuntimeError(f"no installer at {exe}")
+
+    latest_yml = dist_dir / "latest.yml"
+    if not latest_yml.is_file():
+        raise RuntimeError(f"missing electron-updater release artifact: {latest_yml}")
+    manifest = latest_yml.read_text(encoding="utf-8")
+    if _yaml_scalar(manifest, "version") != version:
+        raise RuntimeError(f"{latest_yml} version={_yaml_scalar(manifest, 'version')!r}, expected {version!r}")
+    if _yaml_scalar(manifest, "path") != exe_name:
+        raise RuntimeError(f"{latest_yml} path={_yaml_scalar(manifest, 'path')!r}, expected {exe_name!r}")
+
+    digest = hashlib.sha512()
+    with exe.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    actual_sha512 = base64.b64encode(digest.digest()).decode("ascii")
+    manifest_sha512 = _yaml_scalar(manifest, "sha512")
+    if manifest_sha512 != actual_sha512:
+        raise RuntimeError(f"{latest_yml} sha512 mismatch for {exe_name}")
+    actual_size = exe.stat().st_size
+    size_match = re.search(r"(?m)^\s+size:\s*(\d+)\s*$", manifest)
+    if not size_match or int(size_match.group(1)) != actual_size:
+        raise RuntimeError(f"{latest_yml} size mismatch for {exe_name} (actual {actual_size})")
+
+    blockmap = dist_dir / f"{exe_name}.blockmap"
+    if not blockmap.is_file():
+        raise RuntimeError(f"missing electron-updater release artifact: {blockmap}")
+    try:
+        bm_data = json.loads(gzip.decompress(blockmap.read_bytes()).decode("utf-8"))
+    except Exception as exc:
+        raise RuntimeError(f"invalid gzip/JSON blockmap {blockmap}: {exc}") from exc
+    if not isinstance(bm_data, dict) or not bm_data.get("files"):
+        raise RuntimeError(f"blockmap {blockmap} missing files table")
+
+
 def installer(version: str) -> Path:
     step("Installer (electron-builder)")
     npm = shutil.which("npm.cmd") or shutil.which("npm")
@@ -485,16 +551,12 @@ def installer(version: str) -> Path:
         return dmg
     run([npm, "run", "dist"], cwd=APP)
     smoke(APP / "dist/win-unpacked/resources")
-    app_update_yml = APP / "dist/win-unpacked/resources/app-update.yml"
-    if not app_update_yml.is_file():
-        sys.exit(f"missing electron-updater config in bundle: {app_update_yml}")
-    out = APP / "dist" / f"Neos75Screen-Setup-{version}.exe"
-    if not out.is_file():
-        sys.exit(f"no installer at {out}")
-    for extra in (APP / "dist" / "latest.yml", APP / "dist" / f"Neos75Screen-Setup-{version}.exe.blockmap"):
-        if not extra.is_file():
-            sys.exit(f"missing electron-updater release artifact: {extra}")
-    return out
+    try:
+        verify_updater_artifacts(APP / "dist", APP / "dist/win-unpacked/resources", version)
+    except RuntimeError as exc:
+        sys.exit(str(exc))
+    print("   ok: app-update.yml, latest.yml (SHA-512 & size) and .blockmap verified", flush=True)
+    return APP / "dist" / f"Neos75Screen-Setup-{version}.exe"
 
 
 def main() -> None:
