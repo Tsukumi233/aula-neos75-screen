@@ -228,6 +228,16 @@ def _toolchain_ready(tc_dir: Path) -> bool:
     ))
 
 
+def bundled_zadig_path() -> Path | None:
+    """Return the bundled offline Zadig executable path when present, else None."""
+    override = os.environ.get('NEOS75_ZADIG')
+    if override:
+        p = Path(override).expanduser().resolve()
+        return p if p.is_file() else None
+    candidate = REPO / 'tools' / 'zadig-2.9.exe'
+    return candidate if candidate.is_file() else None
+
+
 def _acquire_win_mutex(name: str, timeout_ms: int = 15 * 60 * 1000):  # noqa: ANN202
     if sys.platform != 'win32':
         return None
@@ -324,6 +334,74 @@ def _safe_extract_zip(zf: zipfile.ZipFile, dest_dir: Path) -> None:
             _emit_progress('extract', idx * 100.0 / total, f'正在解压编译工具链（{idx}/{total}）…')
 
 
+def _toolchain_file_op(operation: str, source: Path, destination: Path | None = None, *,
+                       cancellable: bool = True) -> None:
+    """Delete a cache file or rename a staged path, allowing transient Windows sharing conflicts."""
+    delays = (0.1, 0.25, 0.5)
+    for attempt in range(len(delays) + 1):
+        try:
+            if destination is None:
+                source.unlink(missing_ok=True)
+            else:
+                source.replace(destination)
+            return
+        except OSError as exc:
+            busy = (isinstance(exc, PermissionError) or getattr(exc, 'winerror', None) in (5, 32)
+                    or exc.errno in (errno.EACCES, errno.EBUSY))
+            if not busy or attempt == len(delays):
+                paths = str(source) if destination is None else f'{source} → {destination}'
+                hint = '。文件或目录可能被安全软件或其他进程占用，请检查占用和访问权限。' if busy else ''
+                raise RuntimeError(f'{operation}失败（{paths}）：{exc}{hint}') from exc
+            time.sleep(delays[attempt])
+            if cancellable:
+                _check_cancelled()
+
+
+def _download_toolchain(zip_path: Path) -> None:
+    req = urllib.request.Request(ARM_GCC_URL, headers={'User-Agent': 'Neos75Screen-Flasher/1.3'})
+    h = hashlib.sha256()
+    downloaded = 0
+    last_emit = 0.0
+    part_path = None
+    try:
+        try:
+            with (urllib.request.urlopen(req, timeout=60) as resp,
+                  tempfile.NamedTemporaryFile(dir=zip_path.parent, prefix='arm_gcc_', suffix='.part',
+                                              delete=False) as out_f):
+                part_path = Path(out_f.name)
+                total_bytes = int(resp.headers.get('Content-Length') or 0)
+                while chunk := resp.read(256 * 1024):
+                    _check_cancelled()
+                    out_f.write(chunk)
+                    h.update(chunk)
+                    downloaded += len(chunk)
+                    now = time.monotonic()
+                    if now - last_emit >= 0.2 or (total_bytes and downloaded >= total_bytes):
+                        last_emit = now
+                        mb_done = downloaded / (1024 * 1024)
+                        if total_bytes > 0:
+                            mb_tot = total_bytes / (1024 * 1024)
+                            pct = downloaded * 100.0 / total_bytes
+                            _emit_progress('download', pct, f'正在下载官方 Arm 编译工具链：{mb_done:.1f} / {mb_tot:.1f} MB')
+                        else:
+                            _emit_progress('download', 50.0, f'正在下载官方 Arm 编译工具链：{mb_done:.1f} MB')
+        except CancelledByUser:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f'下载 Arm 编译工具链失败：{exc}') from exc
+        actual = h.hexdigest()
+        if actual != ARM_GCC_SHA256:
+            raise ValueError(f'Arm 工具链 SHA-256 校验失败：{actual} != {ARM_GCC_SHA256}')
+        _toolchain_file_op('发布工具链 ZIP 缓存', part_path, zip_path)
+    except BaseException:
+        if part_path is not None:
+            try:
+                part_path.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                print(f'  清理下载临时文件失败（{part_path}）：{cleanup_error}', flush=True)
+        raise
+
+
 def ensure_toolchain_ready() -> Path:
     """Ensure Arm GNU 14.3.Rel1 toolchain exists at `make_patch.toolchain_dir()`, downloading & SHA-256
     verifying it automatically on first use (Windows only)."""
@@ -351,42 +429,11 @@ def ensure_toolchain_ready() -> Path:
             if h.hexdigest().lower() == ARM_GCC_SHA256:
                 need_download = False
             else:
-                zip_path.unlink(missing_ok=True)
+                _toolchain_file_op('删除无效工具链缓存', zip_path)
 
         if need_download:
             print('  首次刷写需要下载官方 Arm GNU Toolchain 14.3.Rel1（约 250 MB，下载后永久缓存）…', flush=True)
-            fd, part_name = tempfile.mkstemp(dir=tmp_parent, prefix='arm_gcc_', suffix='.part')
-            part_path = Path(part_name)
-            try:
-                req = urllib.request.Request(ARM_GCC_URL, headers={'User-Agent': 'Neos75Screen-Flasher/1.3'})
-                h = hashlib.sha256()
-                downloaded = 0
-                last_emit = 0.0
-                with urllib.request.urlopen(req, timeout=60) as resp, os.fdopen(fd, 'wb') as out_f:
-                    total_bytes = int(resp.headers.get('Content-Length') or 0)
-                    while chunk := resp.read(256 * 1024):
-                        _check_cancelled()
-                        out_f.write(chunk)
-                        h.update(chunk)
-                        downloaded += len(chunk)
-                        now = time.monotonic()
-                        if now - last_emit >= 0.2 or (total_bytes and downloaded >= total_bytes):
-                            last_emit = now
-                            mb_done = downloaded / (1024 * 1024)
-                            if total_bytes > 0:
-                                mb_tot = total_bytes / (1024 * 1024)
-                                pct = downloaded * 100.0 / total_bytes
-                                _emit_progress('download', pct, f'正在下载官方 Arm 编译工具链：{mb_done:.1f} / {mb_tot:.1f} MB')
-                            else:
-                                _emit_progress('download', 50.0, f'正在下载官方 Arm 编译工具链：{mb_done:.1f} MB')
-                actual = h.hexdigest().lower()
-                if actual != ARM_GCC_SHA256:
-                    part_path.unlink(missing_ok=True)
-                    raise ValueError(f'Arm 工具链 SHA-256 校验失败：{actual} != {ARM_GCC_SHA256}')
-                part_path.replace(zip_path)
-            except BaseException:
-                part_path.unlink(missing_ok=True)
-                raise
+            _download_toolchain(zip_path)
 
         print('  SHA-256 校验通过，正在解压 Arm GNU 工具链…', flush=True)
         extract_dir = Path(tempfile.mkdtemp(dir=tmp_parent, prefix='gcc_extract_'))
@@ -401,18 +448,29 @@ def ensure_toolchain_ready() -> Path:
                 if not nested:
                     raise RuntimeError('解压 Arm 工具链后未找到完整的 bin/arm-none-eabi-{gcc,nm,objcopy}.exe')
                 stage_root = nested[0]
-            if tc_dir.exists():
-                tc_dir.replace(old_backup)
+            had_old = tc_dir.exists()
+            if had_old:
+                _toolchain_file_op('备份原工具链目录', tc_dir, old_backup)
             try:
-                stage_root.replace(tc_dir)
-            except BaseException:
-                if old_backup.exists() and not tc_dir.exists():
-                    old_backup.replace(tc_dir)
+                _toolchain_file_op('安装新工具链目录', stage_root, tc_dir)
+                gcc = make_patch.compiler()
+            except BaseException as install_error:
+                if had_old:
+                    try:
+                        if tc_dir.exists():
+                            raise RuntimeError(f'回滚目标已存在：{tc_dir}')
+                        # Finish restoring the original directory even if cancellation is pending.
+                        _toolchain_file_op('恢复原工具链目录', old_backup, tc_dir, cancellable=False)
+                    except Exception as rollback_error:
+                        raise RuntimeError(
+                            f'{install_error}\n{rollback_error}\n原工具链备份保留在：{old_backup}'
+                        ) from rollback_error
                 raise
-            shutil.rmtree(old_backup, ignore_errors=True)
+            if had_old:
+                shutil.rmtree(old_backup, ignore_errors=True)
+            return gcc
         finally:
             shutil.rmtree(extract_dir, ignore_errors=True)
-        return make_patch.compiler()
     finally:
         _release_win_mutex(mutex)
 
@@ -469,6 +527,8 @@ def discover_backups(default_dir: Path) -> list[dict]:
 def run_probe_json(backup_dir: Path) -> int:
     """Fast, non-destructive read-only status probe for the desktop UI."""
     tc_dir = make_patch.toolchain_dir()
+    prebuilt_ready = make_patch.prebuilt_ready()
+    zadig_path = bundled_zadig_path()
     dfu_present = False
     dfu_error = None
     if sys.platform == 'win32':
@@ -481,6 +541,9 @@ def run_probe_json(backup_dir: Path) -> int:
         'platform': sys.platform,
         'supported': sys.platform == 'win32',
         'supports_backup_free_restore': True,
+        'prebuilt_ready': prebuilt_ready,
+        'patch_engine': 'prebuilt' if prebuilt_ready else 'toolchain',
+        'zadig_bundled': zadig_path is not None,
         'toolchain_dir': str(tc_dir),
         'toolchain_ready': _toolchain_ready(tc_dir),
         'default_backup_dir': str(backup_dir),
@@ -1143,6 +1206,7 @@ def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
     abort immediately and always close the claimed session handle cleanly.
     """
     import usb.core
+    post_zadig_retries = 0
     while True:
         deadline = time.monotonic() + wait_s
         backend, dev = None, None
@@ -1162,35 +1226,65 @@ def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
                     f'DFU 设备存在但无法打开（设备正忙或已断开，非驱动问题）：{exc}\n'
                     '请确认 Aula Hub 与其他刷机工具已完全关闭，或重新插拔键盘 USB 线后重试。'
                 ) from exc
+            if post_zadig_retries > 0:
+                post_zadig_retries -= 1
+                time.sleep(0.8)
+                _check_cancelled()
+                continue
+            has_bundled_zadig = bundled_zadig_path() is not None
             if _GUI is not None:
+                prompt_msg = (
+                    '键盘屏幕已进入 DFU 刷机模式，但 Windows 尚未给该接口绑定 WinUSB 驱动'
+                    '（仅首次需要，不影响键盘正常打字，刷完退出 DFU 后会自动恢复；已内置离线 Zadig，无需联网下载）。'
+                    if has_bundled_zadig else
+                    '键盘屏幕已进入 DFU 刷机模式，但 Windows 尚未给该接口绑定 WinUSB 驱动'
+                    '（仅首次需要，不影响键盘正常打字，刷完退出 DFU 后会自动恢复）。'
+                )
+                steps = (
+                    [
+                        '点击下方「打开内置驱动工具（Zadig）」（已预选 WinUSB 与显示全部设备，无需联网下载）',
+                        '在顶部下拉框选择 "UBEST DFU Screen Firmware Update"（USB ID: 5542 1000）',
+                        '点击下方 Replace Driver / Install Driver；安装成功后 Zadig 会自动关闭并自动继续刷写',
+                    ]
+                    if has_bundled_zadig else
+                    [
+                        '点击下方「打开 Zadig 官网」下载并运行 Zadig（免费开源小工具）',
+                        '在顶部菜单勾选 Options → List All Devices',
+                        '下拉列表选择 "UBEST DFU Screen Firmware Update"（USB ID: 5542 1000）',
+                        '右侧目标驱动选 WinUSB，点击 Replace Driver / Install Driver，完成后点下方「已安装，继续重试」',
+                    ]
+                )
                 action = _GUI.prompt(
                     'zadig',
                     '首次刷机：请为 DFU 设备安装 WinUSB 驱动',
-                    '键盘屏幕已进入 DFU 刷机模式，但 Windows 尚未给该接口绑定 WinUSB 驱动（仅首次需要，不影响键盘正常打字，刷完退出 DFU 后会自动恢复）。',
+                    prompt_msg,
                     details={
                         'error': str(exc),
                         'usb_id': '5542 1000',
                         'device_name': 'UBEST DFU Screen Firmware Update',
-                        'steps': [
-                            '点击下方「打开 Zadig 官网」下载并运行 Zadig（免费开源小工具）',
-                            '在顶部菜单勾选 Options → List All Devices',
-                            '下拉列表选择 "UBEST DFU Screen Firmware Update"（USB ID: 5542 1000）',
-                            '右侧目标驱动选 WinUSB，点击 Replace Driver / Install Driver，完成后点下方「已安装，继续重试」',
-                        ],
+                        'bundled': has_bundled_zadig,
+                        'steps': steps,
                     },
                 )
                 if action != 'continue':
                     raise RuntimeError('用户取消（未绑定 WinUSB 驱动）') from exc
+                post_zadig_retries = 3
                 continue
             print(f'\n  检测到 DFU 设备，但暂时无法打开 USB 接口（通常是首次刷机未绑定 WinUSB 驱动）：{exc}', flush=True)
             print('  请按以下步骤一次性安装 WinUSB 驱动（不影响键盘正常打字，屏幕退出 DFU 后会自动恢复 HID）：', flush=True)
-            print('    1. 下载并打开 Zadig（https://zadig.akeo.ie/）', flush=True)
-            print('    2. 顶部菜单勾选 Options -> List All Devices', flush=True)
-            print('    3. 下拉列表选择 "UBEST DFU Screen Firmware Update"（USB ID: 5542 1000）', flush=True)
-            print('    4. 右侧目标驱动选 WinUSB，点击 Replace Driver / Install Driver', flush=True)
+            if has_bundled_zadig:
+                print(f'    1. 运行内置 Zadig：{bundled_zadig_path()}（已预选显示全部设备与 WinUSB）', flush=True)
+                print('    2. 下拉列表选择 "UBEST DFU Screen Firmware Update"（USB ID: 5542 1000）', flush=True)
+                print('    3. 点击 Replace Driver / Install Driver', flush=True)
+            else:
+                print('    1. 下载并打开 Zadig（https://zadig.akeo.ie/）', flush=True)
+                print('    2. 顶部菜单勾选 Options -> List All Devices', flush=True)
+                print('    3. 下拉列表选择 "UBEST DFU Screen Firmware Update"（USB ID: 5542 1000）', flush=True)
+                print('    4. 右侧目标驱动选 WinUSB，点击 Replace Driver / Install Driver', flush=True)
             ans = input('  安装完成后按回车重试（输入 q 退出）：').strip().lower()
             if ans == 'q':
                 raise RuntimeError('用户取消（未绑定 WinUSB 驱动）') from exc
+            post_zadig_retries = 3
             continue
         try:
             session.validate()
@@ -1429,9 +1523,12 @@ def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
         return 0
     target, padded = make_patch.check_input(data)
     print(f'识别到受支持的原厂固件：{target.name}（{target.build_string}）')
-    make_patch.compiler()
     outdir = (REPO / 'firmware' / 'build' / 'auto_dryrun' / target.name).resolve()
-    image, meta = make_patch.build(padded, 'release', outdir)
+    if not allow_unapproved and make_patch.prebuilt_ready():
+        image, meta = make_patch.apply_prebuilt(padded, outdir)
+    else:
+        make_patch.compiler()
+        image, meta = make_patch.build(padded, 'release', outdir)
     actual_sha = digest(image)
     if not allow_unapproved and actual_sha != target.approved_release_sha256:
         raise ValueError(
@@ -1515,20 +1612,28 @@ def main(argv: list[str] | None = None) -> int:
                            allow_unapproved=args.allow_unapproved_build)
 
         total_steps = 5 if args.restore else 6
-        step(1, total_steps, '检查桌面服务、冲突程序与编译工具链' if not args.restore else '检查桌面服务与冲突程序')
-        # Prepare/check Arm GCC toolchain BEFORE touching USB/HID so we never enter DFU and fail at compile time.
+        use_prebuilt = (not args.restore) and (not args.allow_unapproved_build) and make_patch.prebuilt_ready()
+        step1_title = (
+            '检查桌面服务与冲突程序' if args.restore
+            else ('检查桌面服务、冲突程序与内置补丁' if use_prebuilt else '检查桌面服务、冲突程序与编译工具链')
+        )
+        step(1, total_steps, step1_title)
+        # Prepare/check patch engine (prebuilt runtime or Arm GCC) BEFORE touching USB/HID so we never enter DFU and fail later.
         if not args.restore:
-            if _GUI is not None:
+            if use_prebuilt:
+                print('  已检测到内置预编译固件补丁（支持出厂版 & Aula Hub 云端版，免下载编译工具链）。', flush=True)
+            elif _GUI is not None:
                 ensure_toolchain_ready()
             else:
                 make_patch.compiler()
 
         ensure_aula_hub_closed()
         _check_cancelled()
-        svc_client, svc_was_running = pause_service()
-        flash_lock = _acquire_flash_lock()
+        flash_lock = None
         reboot_silence_until = 0.0
+        svc_client, svc_was_running = pause_service()
         try:
+            flash_lock = _acquire_flash_lock()
             _check_cancelled()
             step(2, total_steps, '探测键盘屏幕状态（HID / DFU）')
             _, dfu_dev = find_dfu_device()
@@ -1629,7 +1734,7 @@ def main(argv: list[str] | None = None) -> int:
                     _GUI.done('restore', msg, info=info, **details)
                 return 0
 
-            step(4, total_steps, '自动识别固件版本并编译对应补丁')
+            step(4, total_steps, '自动识别固件版本并生成校验补丁' if use_prebuilt else '自动识别固件版本并编译对应补丁')
             target, stock_app, device_is_stock = resolve_stock_source(
                 device_app, bootloader, args.backup,
                 allow_unregistered_patch=args.allow_unregistered_patch,
@@ -1649,24 +1754,37 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     print(f'  已核验现有原厂备份完整匹配当前设备（保留不动）：{active_backup_dir}', flush=True)
             else:
-                print(f'  当前设备为基于 {active_backup_dir} 原厂备份的已登记补丁，将原地编译最新 Release 补丁升级。', flush=True)
+                print(
+                    f'  当前设备为基于 {active_backup_dir} 原厂备份的已登记补丁，'
+                    + ('将使用内置 Release 补丁原地升级。' if use_prebuilt else '将原地编译最新 Release 补丁升级。'),
+                    flush=True,
+                )
 
             confirmed_stock_sha = digest(stock_app)
             build_dir = run_dir / 'build'
-            image, meta = make_patch.build(stock_app, 'release', build_dir)
+            if use_prebuilt:
+                image, meta = make_patch.apply_prebuilt(stock_app, build_dir)
+            else:
+                image, meta = make_patch.build(stock_app, 'release', build_dir)
             actual_sha = digest(image)
             if not args.allow_unapproved_build and actual_sha != target.approved_release_sha256:
                 raise ValueError(
-                    f'本地编译产物 SHA-256（{actual_sha}）与 {target.name} 的已验收发布摘要'
+                    f'生成补丁产物 SHA-256（{actual_sha}）与 {target.name} 的已验收发布摘要'
                     f'（{target.approved_release_sha256}）不一致，已拒绝刷写。\n'
-                    '请检查仓库源码与 Arm GNU 14.3.Rel1 工具链是否被修改；'
+                    '请检查安装文件完整性（或仓库源码与 Arm GNU 14.3.Rel1 工具链是否被修改）；'
                     '若确为开发者自编译测试，请显式附加 `--allow-unapproved-build`。'
                 )
             plan = dfu_flash.Plan(image)
-            print(f"  编译并核验通过：{meta['target']} release  SHA-256={actual_sha[:16]}… "
+            build_label = '内置补丁核验通过' if use_prebuilt else '编译并核验通过'
+            print(f"  {build_label}：{meta['target']} release  SHA-256={actual_sha[:16]}… "
                   f"({len(image)} 字节，擦写 0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X})", flush=True)
+            confirm_text = (
+                '已完整备份原厂固件并完成内置 Release 补丁生成与 SHA-256 核验。确认将补丁写入屏幕 App 区（不动 Bootloader 与 Config）？'
+                if use_prebuilt else
+                '已完整备份原厂固件并完成 Release 补丁编译校验。确认将补丁写入屏幕 App 区（不动 Bootloader 与 Config）？'
+            )
             if not confirm_before_write(
-                '已完整备份原厂固件并完成 Release 补丁编译校验。确认将补丁写入屏幕 App 区（不动 Bootloader 与 Config）？',
+                confirm_text,
                 args.yes,
                 details={
                     'mode': 'patch',

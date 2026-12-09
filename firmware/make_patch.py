@@ -277,12 +277,244 @@ def toolchain_dir() -> Path:
     return Path(override).expanduser().resolve() if override else (ROOT / 'toolchain')
 
 
+def prebuilt_dir() -> Path:
+    override = os.environ.get('NEOS75_PREBUILT')
+    return Path(override).expanduser().resolve() if override else (ROOT.parent / 'prebuilt')
+
+
 def compiler():
     path = toolchain_dir() / 'bin/arm-none-eabi-gcc.exe'
     require(path.is_file(), f'Extract official Arm GNU 14.3.Rel1 toolchain under {toolchain_dir()}')
     for tool in ('arm-none-eabi-nm.exe', 'arm-none-eabi-objcopy.exe'):
         require((path.parent / tool).is_file(), f'Incomplete Arm GNU toolchain: missing {tool}')
     return path
+
+
+def _expected_patch_slots(target: Target) -> list[tuple[str, int, str]]:
+    slots: list[tuple[str, int, str]] = [
+        (name, address, expected) for name, address, expected, *_ in target.hooks
+    ]
+    slots.append(('init_table', target.init_table[0], target.init_table[1]))
+    slots.extend((name, address, expected) for name, address, expected, _ in target.calls)
+    return slots
+
+
+def _compute_patch_entries(target: Target, symbols: dict[str, int]) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    for name, address, expected, fn_name, _ in target.hooks:
+        new = branch(address, symbols[fn_name])
+        require(len(bytes.fromhex(expected)) == len(new), 'Hook cannot move existing addresses')
+        entries.append(dict(name=name, address=f'0x{address:08x}', original=expected, new=new.hex()))
+    init_new = struct.pack('<I', symbols['rt_init'] | 1)
+    entries.append(dict(name='init_table', address=f'0x{target.init_table[0]:08x}',
+                        original=target.init_table[1], new=init_new.hex()))
+    for name, address, expected, fn_name in target.calls:
+        new = branch(address, symbols[fn_name], True)
+        require(len(bytes.fromhex(expected)) == len(new), 'Hook cannot move existing addresses')
+        entries.append(dict(name=name, address=f'0x{address:08x}', original=expected, new=new.hex()))
+    return entries
+
+
+def _compile_runtime_artifacts(target: Target, variant: str, workdir: Path) -> tuple[bytes, dict[str, int], bytes, bytes, Path | None]:
+    require(variant in ('dev', 'release'), 'Unknown variant')
+    gcc = compiler()
+    tmp_root = Path(os.environ['NEOS75_WORK_TMP']).expanduser().resolve() if os.environ.get('NEOS75_WORK_TMP') else (workdir / 'tmp')
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, TEMP=str(tmp_root), TMP=str(tmp_root), SOURCE_DATE_EPOCH='0')
+    _write_target_header(target, workdir)
+    # Generate trampoline symbols before linking; all code is after the suffix.
+    asm = ['.syntax unified', '.thumb', '.section .text.trampolines,"ax",%progbits', '.balign 4']
+    for _, address, expected, _, symbol in target.hooks:
+        asm += [f'.global {symbol}', '.thumb_func', f'{symbol}:',
+                '.byte ' + ','.join('0x'+expected[i:i+2] for i in range(0, len(expected), 2)),
+                'ldr.w pc, 1f', '.balign 4', f'1: .word 0x{address+5:x}']
+    tramp = workdir / 'trampolines.S'
+    tramp.write_text('\n'.join(asm)+'\n', encoding='ascii')
+    elf = workdir / f'rt_{variant}.elf'
+    map_file = workdir / f'rt_{variant}.map'
+    command = [str(gcc), '-mcpu=cortex-m3', '-mthumb', '-Os', '-g0', '-ffreestanding',
+               '-fno-builtin', '-fno-common', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+               '-fno-stack-protector', '-fstack-usage', '-Wall', '-Wextra', '-Werror',
+               '-I', str(workdir),
+               '-nostdlib', '-Wl,--build-id=none', '-Wl,-T,runtime.ld',
+               '-Wl,-Map,'+str(map_file),
+               '-o', str(elf), 'runtime.c', str(tramp)]
+    if variant == 'release':
+        command.insert(1, '-DRELEASE=1')
+    subprocess.run(command, cwd=ROOT, env=env, check=True, capture_output=True)
+    raw_symbols = subprocess.check_output([str(gcc.parent/'arm-none-eabi-nm.exe'), '-n', str(elf)], text=True)
+    symbols = {parts[2]: int(parts[0], 16) for line in raw_symbols.splitlines()
+               if len(parts := line.split()) == 3 and parts[1].upper() in ('T', 'B', 'R')}
+    binary = workdir / f'rt_{variant}_code.bin'
+    subprocess.run([str(gcc.parent/'arm-none-eabi-objcopy.exe'), '-O', 'binary',
+                    '-j', '.text', str(elf), str(binary)], check=True, capture_output=True)
+    code = binary.read_bytes()
+    require(CODE + len(code) <= 0x7f000, 'Patch exceeds app region')
+    su_file = workdir / f'rt_{variant}.elf-runtime.su'
+    return code, symbols, elf.read_bytes(), map_file.read_bytes(), (su_file if su_file.is_file() else None)
+
+
+def compile_runtime(target: Target, variant: str = 'release', outdir: Path | None = None) -> tuple[bytes, dict[str, int], list[dict[str, str]], dict]:
+    """Compile the pure open-source runtime & patch table for `target` without touching any stock firmware."""
+    require(variant in ('dev', 'release'), 'Unknown variant')
+    if outdir is not None:
+        outdir = Path(outdir).resolve()
+        outdir.mkdir(parents=True, exist_ok=True)
+    parent = outdir if outdir is not None else None
+    with tempfile.TemporaryDirectory(dir=parent, prefix=f'.work_{target.name}_{variant}_') as tmp_str:
+        code, symbols, _, _, _ = _compile_runtime_artifacts(target, variant, Path(tmp_str))
+    patches = _compute_patch_entries(target, symbols)
+    manifest = {
+        'format': 1,
+        'variant': variant,
+        'target': target.name,
+        'build_string': target.build_string,
+        'proto_version': 2,
+        'patch_version': 3,
+        'input_sha256': target.sha256,
+        'approved_release_sha256': target.approved_release_sha256,
+        'code_addr': f'0x{CODE:08x}',
+        'code_bytes': len(code),
+        'code_sha256': digest(code),
+        'symbols': {k: f'0x{v:08x}' for k, v in symbols.items()},
+        'patches': patches,
+    }
+    if outdir is not None:
+        _atomic_write(outdir / f'rt_{variant}_code.bin', code)
+        _atomic_write(outdir / 'manifest.json', (json.dumps(manifest, indent=2) + '\n').encode('utf-8'))
+    return code, symbols, patches, manifest
+
+
+def load_prebuilt(target: Target, base_dir: Path | None = None) -> tuple[bytes, list[dict[str, str]], dict] | None:
+    """Load and strictly validate a prebuilt pure-open-source release runtime for `target`.
+
+    Returns None when no prebuilt manifest exists for `target`; raises ValueError if files exist
+    but fail integrity or schema checks.
+    """
+    tdir = (Path(base_dir).expanduser().resolve() if base_dir is not None else prebuilt_dir()) / target.name
+    manifest_path = tdir / 'manifest.json'
+    code_path = tdir / 'rt_release_code.bin'
+    if not manifest_path.is_file():
+        return None
+    require(code_path.is_file(), f'Prebuilt runtime binary missing for {target.name}: {code_path}')
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f'Invalid prebuilt manifest for {target.name}: {exc}') from exc
+    require(isinstance(manifest, dict), f'Invalid prebuilt manifest structure for {target.name}')
+    require(manifest.get('format') == 1, f'Unsupported prebuilt manifest format for {target.name}')
+    require(manifest.get('variant') == 'release', f'Prebuilt manifest is not a release build for {target.name}')
+    require(manifest.get('target') == target.name, f'Prebuilt target mismatch: {manifest.get("target")} != {target.name}')
+    require(manifest.get('build_string') == target.build_string, f'Prebuilt build string mismatch for {target.name}')
+    require(manifest.get('input_sha256') == target.sha256, f'Prebuilt input SHA-256 mismatch for {target.name}')
+    require(manifest.get('approved_release_sha256') == target.approved_release_sha256,
+            f'Prebuilt approved SHA-256 mismatch for {target.name}')
+    require(int(str(manifest.get('code_addr', '0')), 16) == CODE, f'Prebuilt code_addr mismatch for {target.name}')
+    code = code_path.read_bytes()
+    require(len(code) == manifest.get('code_bytes') and CODE + len(code) <= 0x7f000,
+            f'Prebuilt runtime size mismatch for {target.name}')
+    require(digest(code) == manifest.get('code_sha256'), f'Prebuilt runtime SHA-256 mismatch for {target.name}')
+    raw_patches = manifest.get('patches')
+    expected_slots = _expected_patch_slots(target)
+    require(isinstance(raw_patches, list) and len(raw_patches) == len(expected_slots),
+            f'Prebuilt patch slot count mismatch for {target.name}')
+    validated_patches: list[dict[str, str]] = []
+    for entry, (exp_name, exp_addr, exp_orig) in zip(raw_patches, expected_slots):
+        require(isinstance(entry, dict), f'Invalid patch entry in prebuilt manifest for {target.name}')
+        require(entry.get('name') == exp_name, f'Prebuilt patch name mismatch: {entry.get("name")} != {exp_name}')
+        require(int(str(entry.get('address', '0')), 16) == exp_addr,
+                f'Prebuilt patch address mismatch for {exp_name}')
+        require(str(entry.get('original', '')).lower() == exp_orig.lower(),
+                f'Prebuilt original bytes mismatch for {exp_name}')
+        new_hex = str(entry.get('new', '')).lower()
+        new_bytes = bytes.fromhex(new_hex)
+        require(len(new_bytes) == len(bytes.fromhex(exp_orig)), f'Prebuilt patch width mismatch for {exp_name}')
+        validated_patches.append(dict(name=exp_name, address=f'0x{exp_addr:08x}', original=exp_orig, new=new_hex))
+    return code, validated_patches, manifest
+
+
+def prebuilt_ready(base_dir: Path | None = None) -> bool:
+    """Return True iff every supported target has a complete, valid prebuilt release runtime."""
+    try:
+        return all(load_prebuilt(t, base_dir) is not None for t in TARGETS)
+    except ValueError:
+        return False
+
+
+def build_prebuilt_bundle(dest_dir: Path, variant: str = 'release') -> list[dict]:
+    """Compile and validate prebuilt pure open-source runtimes for all supported targets."""
+    require(variant == 'release', 'Prebuilt bundle only supports release variant')
+    dest_dir = Path(dest_dir).resolve()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    manifests: list[dict] = []
+    for target in TARGETS:
+        code, _, _, manifest = compile_runtime(target, variant, dest_dir / target.name)
+        expected_code_len = target.known_patch_images[0][0] - (CODE - BASE)
+        require(len(code) == expected_code_len,
+                f'Prebuilt runtime length mismatch for {target.name}: {len(code)} != {expected_code_len}')
+        loaded = load_prebuilt(target, dest_dir)
+        require(loaded is not None, f'Failed to verify prebuilt bundle for {target.name}')
+        manifests.append(manifest)
+    return manifests
+
+
+def _publish_patch_outputs(outdir: Path, target: Target, variant: str, padded: bytes, image: bytes,
+                           code: bytes, changes: list[dict[str, str]], symbols: dict[str, str],
+                           *, source: str = 'gcc') -> dict:
+    outdir = Path(outdir).resolve()
+    outdir.mkdir(parents=True, exist_ok=True)
+    _atomic_write(outdir / f'rt_{variant}_code.bin', code)
+    product = outdir / f'neos75_rt_{variant}.bin'
+    _atomic_write(product, image)
+    diff_lines = ['address\toffset\toriginal\tpatched\n']
+    for offset, new in enumerate(image):
+        if padded[offset] != new:
+            diff_lines.append(f'{BASE+offset:08X}\t{offset:06X}\t{padded[offset]:02X}\t{new:02X}\n')
+    _atomic_write(outdir / f'neos75_rt_{variant}.diff.tsv', ''.join(diff_lines).encode('ascii'))
+    metadata = dict(variant=variant, target=target.name, build_string=target.build_string,
+                    proto_version=2, patch_version=3, source=source,
+                    sha256=digest(image), input_sha256=target.sha256, bytes=len(image),
+                    appended_start=f'0x{CODE:08x}', appended_bytes=len(code), hooks=changes,
+                    addrs={k: f'0x{v:08x}' for k, v in target.addrs.items()},
+                    symbols=symbols,
+                    qualification='OFFLINE EXPERIMENTAL; NOT HARDWARE VALIDATED')
+    _atomic_write(outdir / f'neos75_rt_{variant}.json', (json.dumps(metadata, indent=2)+'\n').encode('utf-8'))
+    _atomic_write(outdir / f'neos75_rt_{variant}.sha256', f'{digest(image)}  {product.name}\n'.encode('ascii'))
+    return metadata
+
+
+def apply_prebuilt(data: bytes, outdir: Path | None = None, *, base_dir: Path | None = None) -> tuple[bytes, dict]:
+    """Apply a prebuilt pure-open-source release runtime to verified stock firmware without Arm GCC."""
+    target, padded = check_input(data)
+    loaded = load_prebuilt(target, base_dir)
+    require(loaded is not None, f'未找到 {target.name} 的内置预编译补丁包')
+    code, patches, manifest = loaded
+    image = bytearray(padded[:CODE-BASE] + code)
+    for entry in patches:
+        address = int(entry['address'], 16)
+        expected = bytes.fromhex(entry['original'])
+        new = bytes.fromhex(entry['new'])
+        check_bytes(image, address, expected, entry['name'])
+        require(len(expected) == len(new), 'Hook cannot move existing addresses')
+        image[address-BASE:address-BASE+len(new)] = new
+    product_bytes = bytes(image)
+    actual_sha = digest(product_bytes)
+    require(actual_sha == target.approved_release_sha256,
+            f'内置预编译补丁生成摘要（{actual_sha}）与 {target.name} 的已验收发布摘要'
+            f'（{target.approved_release_sha256}）不一致')
+    symbols = {str(k): str(v) for k, v in (manifest.get('symbols') or {}).items()}
+    if outdir is not None:
+        metadata = _publish_patch_outputs(outdir, target, 'release', padded, product_bytes,
+                                          code, patches, symbols, source='prebuilt')
+    else:
+        metadata = dict(variant='release', target=target.name, build_string=target.build_string,
+                        proto_version=2, patch_version=3, source='prebuilt',
+                        sha256=actual_sha, input_sha256=target.sha256, bytes=len(product_bytes),
+                        appended_start=f'0x{CODE:08x}', appended_bytes=len(code), hooks=patches,
+                        addrs={k: f'0x{v:08x}' for k, v in target.addrs.items()},
+                        symbols=symbols,
+                        qualification='OFFLINE EXPERIMENTAL; NOT HARDWARE VALIDATED')
+    return product_bytes, metadata
 
 
 def _write_target_header(target: Target, workdir: Path) -> Path:
@@ -311,80 +543,28 @@ def build(data, variant, outdir):
     require(variant in ('dev', 'release'), 'Unknown variant')
     outdir = Path(outdir).resolve()
     outdir.mkdir(parents=True, exist_ok=True)
-    gcc = compiler()
     with tempfile.TemporaryDirectory(dir=outdir, prefix=f'.work_{target.name}_{variant}_') as tmp_str:
         workdir = Path(tmp_str)
-        tmp_root = Path(os.environ['NEOS75_WORK_TMP']).expanduser().resolve() if os.environ.get('NEOS75_WORK_TMP') else (workdir / 'tmp')
-        tmp_root.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, TEMP=str(tmp_root), TMP=str(tmp_root), SOURCE_DATE_EPOCH='0')
-        _write_target_header(target, workdir)
-        # Generate trampoline symbols before linking; all code is after the suffix.
-        asm = ['.syntax unified', '.thumb', '.section .text.trampolines,"ax",%progbits', '.balign 4']
-        for _, address, expected, _, symbol in target.hooks:
-            asm += [f'.global {symbol}', '.thumb_func', f'{symbol}:',
-                    '.byte ' + ','.join('0x'+expected[i:i+2] for i in range(0, len(expected), 2)),
-                    'ldr.w pc, 1f', '.balign 4', f'1: .word 0x{address+5:x}']
-        tramp = workdir / 'trampolines.S'
-        tramp.write_text('\n'.join(asm)+'\n', encoding='ascii')
-        elf = workdir / f'rt_{variant}.elf'
-        map_file = workdir / f'rt_{variant}.map'
-        command = [str(gcc), '-mcpu=cortex-m3', '-mthumb', '-Os', '-g0', '-ffreestanding',
-                   '-fno-builtin', '-fno-common', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
-                   '-fno-stack-protector', '-fstack-usage', '-Wall', '-Wextra', '-Werror',
-                   '-I', str(workdir),
-                   '-nostdlib', '-Wl,--build-id=none', '-Wl,-T,runtime.ld',
-                   '-Wl,-Map,'+str(map_file),
-                   '-o', str(elf), 'runtime.c', str(tramp)]
-        if variant == 'release':
-            command.insert(1, '-DRELEASE=1')
-        subprocess.run(command, cwd=ROOT, env=env, check=True, capture_output=True)
-        raw_symbols = subprocess.check_output([str(gcc.parent/'arm-none-eabi-nm.exe'), '-n', str(elf)], text=True)
-        symbols = {parts[2]: int(parts[0], 16) for line in raw_symbols.splitlines()
-                   if len(parts := line.split()) == 3 and parts[1].upper() in ('T', 'B', 'R')}
-        binary = workdir / f'rt_{variant}_code.bin'
-        subprocess.run([str(gcc.parent/'arm-none-eabi-objcopy.exe'), '-O', 'binary',
-                        '-j', '.text', str(elf), str(binary)], check=True, capture_output=True)
-        code = binary.read_bytes()
-        require(CODE + len(code) <= 0x7f000, 'Patch exceeds app region')
+        code, symbols, elf_bytes, map_bytes, su_file = _compile_runtime_artifacts(target, variant, workdir)
         image = bytearray(padded[:CODE-BASE] + code)
-        changes = []
-
-        def patch(name, address, expected, new):
-            check_bytes(image, address, expected, name)
+        changes = _compute_patch_entries(target, symbols)
+        for entry in changes:
+            address = int(entry['address'], 16)
+            expected = bytes.fromhex(entry['original'])
+            new = bytes.fromhex(entry['new'])
+            check_bytes(image, address, expected, entry['name'])
             require(len(expected) == len(new), 'Hook cannot move existing addresses')
             image[address-BASE:address-BASE+len(new)] = new
-            changes.append(dict(name=name, address=f'0x{address:08x}', original=expected.hex(), new=new.hex()))
-
-        for name, address, expected, fn_name, _ in target.hooks:
-            patch(name, address, bytes.fromhex(expected), branch(address, symbols[fn_name]))
-        patch('init_table', target.init_table[0], bytes.fromhex(target.init_table[1]),
-              struct.pack('<I', symbols['rt_init'] | 1))
-        for name, address, expected, fn_name in target.calls:
-            patch(name, address, bytes.fromhex(expected), branch(address, symbols[fn_name], True))
 
         # Publish artifacts only after all validations succeed (including GCC .su stack report).
-        _atomic_write(outdir / f'rt_{variant}.elf', elf.read_bytes())
-        _atomic_write(outdir / f'rt_{variant}.map', map_file.read_bytes())
-        su_file = workdir / f'rt_{variant}.elf-runtime.su'
-        if su_file.is_file():
+        _atomic_write(outdir / f'rt_{variant}.elf', elf_bytes)
+        _atomic_write(outdir / f'rt_{variant}.map', map_bytes)
+        if su_file is not None and su_file.is_file():
             _atomic_write(outdir / su_file.name, su_file.read_bytes())
-        _atomic_write(outdir / f'rt_{variant}_code.bin', code)
-        product = outdir / f'neos75_rt_{variant}.bin'
-        _atomic_write(product, bytes(image))
-        diff_lines = ['address\toffset\toriginal\tpatched\n']
-        for offset, new in enumerate(image):
-            if padded[offset] != new:
-                diff_lines.append(f'{BASE+offset:08X}\t{offset:06X}\t{padded[offset]:02X}\t{new:02X}\n')
-        _atomic_write(outdir / f'neos75_rt_{variant}.diff.tsv', ''.join(diff_lines).encode('ascii'))
-        metadata = dict(variant=variant, target=target.name, build_string=target.build_string,
-                        proto_version=2, patch_version=3,
-                        sha256=digest(image), input_sha256=target.sha256, bytes=len(image),
-                        appended_start=f'0x{CODE:08x}', appended_bytes=len(code), hooks=changes,
-                        addrs={k: f'0x{v:08x}' for k, v in target.addrs.items()},
-                        symbols={k: f'0x{v:08x}' for k, v in symbols.items()},
-                        qualification='OFFLINE EXPERIMENTAL; NOT HARDWARE VALIDATED')
-        _atomic_write(outdir / f'neos75_rt_{variant}.json', (json.dumps(metadata, indent=2)+'\n').encode('utf-8'))
-        _atomic_write(outdir / f'neos75_rt_{variant}.sha256', f'{digest(image)}  {product.name}\n'.encode('ascii'))
+        metadata = _publish_patch_outputs(
+            outdir, target, variant, padded, bytes(image), code, changes,
+            {k: f'0x{v:08x}' for k, v in symbols.items()}, source='gcc',
+        )
     return bytes(image), metadata
 
 
@@ -393,7 +573,17 @@ def main():
     p.add_argument('--input', type=Path, default=BACKUP)
     p.add_argument('--output', type=Path, default=ROOT/'build')
     p.add_argument('--variant', choices=['dev', 'release', 'both'], default='both')
+    p.add_argument('--build-prebuilt', type=Path,
+                   help='Compile pure open-source release runtimes for all supported targets into DIR (no stock dump needed)')
     args = p.parse_args()
+    if args.build_prebuilt is not None:
+        try:
+            manifests = build_prebuilt_bundle(args.build_prebuilt)
+        except subprocess.CalledProcessError as e:
+            raise SystemExit(e.stderr.decode() if isinstance(e.stderr, bytes) else e.stderr) from e
+        for m in manifests:
+            print(f"prebuilt {m['target']}: {m['code_bytes']} bytes, code_sha256={m['code_sha256']}")
+        return
     data = args.input.read_bytes()
     target, padded = check_input(data)
     print(f'target: {target.name} ({target.build_string})')

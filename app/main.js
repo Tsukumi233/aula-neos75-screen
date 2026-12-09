@@ -1011,6 +1011,7 @@ function cancelInAppUpdate() {
 
 // --- built-in screen firmware flasher (Windows) ----------------------------------------------------------
 const ZADIG_URL = "https://zadig.akeo.ie/";
+let zadigProc = null;
 
 function isMainWindowFrame(e) {
   return !!(win && !win.isDestroyed() && e && e.senderFrame === win.webContents.mainFrame);
@@ -1026,8 +1027,14 @@ function resolveFlasherPaths() {
   const toolchain = !PACKAGED && fs.existsSync(path.join(repoTc, "bin", "arm-none-eabi-gcc.exe"))
     ? repoTc
     : path.join(dataDir(), "toolchain");
+  const prebuilt = PACKAGED
+    ? path.join(ROOT, "flasher", "prebuilt")
+    : path.join(ROOT, "firmware", "prebuilt");
+  const zadig = PACKAGED
+    ? path.join(ROOT, "flasher", "tools", "zadig-2.9.exe")
+    : path.join(ROOT, "tools", "zadig-2.9.exe");
   const workTmp = path.join(dataDir(), "flasher_tmp");
-  return { script, py, toolchain, workTmp };
+  return { script, py, toolchain, prebuilt, zadig, workTmp };
 }
 
 function flasherEnv(paths) {
@@ -1038,6 +1045,8 @@ function flasherEnv(paths) {
     PYTHONUTF8: "1",
     NEOS75_TOOLCHAIN: paths.toolchain,
     NEOS75_WORK_TMP: paths.workTmp,
+    ...(fs.existsSync(paths.prebuilt) ? { NEOS75_PREBUILT: paths.prebuilt } : {}),
+    ...(fs.existsSync(paths.zadig) ? { NEOS75_ZADIG: paths.zadig } : {}),
     ...(PACKAGED ? { NEOS75_ROOT: ROOT } : {}),
   };
 }
@@ -1080,6 +1089,9 @@ function probeFirmwareStatus() {
   if (!WINDOWS || !fs.existsSync(paths.script) || SHOTS) {
     return Promise.resolve({
       ...makeBase(),
+      prebuilt_ready: false,
+      patch_engine: "toolchain",
+      zadig_bundled: false,
       toolchain_ready: false,
       backups: [],
       dfu_present: false,
@@ -1268,6 +1280,59 @@ function cancelFirmwareJob() {
   }
 }
 
+function openZadigTool() {
+  const paths = resolveFlasherPaths();
+  if (!WINDOWS || !fs.existsSync(paths.zadig)) {
+    return Promise.resolve(shell.openExternal(ZADIG_URL)).then(() => ({ ok: true, bundled: false }));
+  }
+  if (zadigProc) {
+    return Promise.resolve({
+      ok: false,
+      bundled: true,
+      busy: true,
+      error: "内置驱动工具（Zadig）已在运行，请在弹出的窗口中完成 WinUSB 安装。",
+    });
+  }
+  const psScript = [
+    "try {",
+    "  Start-Process -FilePath $env:NEOS75_ZADIG_EXE -WorkingDirectory $env:NEOS75_ZADIG_DIR -Wait -ErrorAction Stop",
+    "  exit 0",
+    "} catch {",
+    "  if ($_.Exception.InnerException -and $_.Exception.InnerException.NativeErrorCode -eq 1223) { exit 1223 }",
+    "  [Console]::Error.WriteLine($_.Exception.Message)",
+    "  exit 1",
+    "}",
+  ].join("\n");
+  return new Promise(resolve => {
+    const proc = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript], {
+      windowsHide: true,
+      env: {
+        ...process.env,
+        NEOS75_ZADIG_EXE: paths.zadig,
+        NEOS75_ZADIG_DIR: path.dirname(paths.zadig),
+      },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    zadigProc = proc;
+    let err = "";
+    if (proc.stderr) proc.stderr.on("data", d => { err += d.toString("utf8"); });
+    proc.on("error", e => {
+      if (zadigProc === proc) zadigProc = null;
+      resolve({ ok: false, bundled: true, error: `无法启动内置 Zadig：${e.message || e}` });
+    });
+    proc.on("exit", code => {
+      if (zadigProc === proc) zadigProc = null;
+      if (code === 0) {
+        resolve({ ok: true, bundled: true, exited: true });
+      } else if (code === 1223) {
+        resolve({ ok: false, bundled: true, canceled: true, error: "已取消管理员授权，可重新点击打开内置驱动工具。" });
+      } else {
+        resolve({ ok: false, bundled: true, error: (err.trim() || `内置 Zadig 启动失败（code ${code}）`).slice(0, 300) });
+      }
+    });
+  });
+}
+
 // --- IPC -------------------------------------------------------------------------------------------------
 ipcMain.handle("info", async () => {
   if (!service && serviceReady) { try { await serviceReady; } catch { /* reported in main */ } }
@@ -1292,7 +1357,7 @@ ipcMain.handle("firmware-status", e => (isMainWindowFrame(e) ? probeFirmwareStat
 ipcMain.handle("firmware-start", (e, opts) => (isMainWindowFrame(e) ? startFirmwareJob(opts || {}) : { ok: false, error: "未授权的调用来源" }));
 ipcMain.handle("firmware-reply", (e, { id, action } = {}) => (isMainWindowFrame(e) ? replyFirmwarePrompt(id, action) : { ok: false }));
 ipcMain.handle("firmware-cancel", e => (isMainWindowFrame(e) ? cancelFirmwareJob() : { ok: false }));
-ipcMain.handle("open-zadig", e => (isMainWindowFrame(e) ? shell.openExternal(ZADIG_URL) : false));
+ipcMain.handle("open-zadig", e => (isMainWindowFrame(e) ? openZadigTool() : { ok: false, error: "未授权的调用来源" }));
 ipcMain.handle("pick-image", async () => {
   const r = await dialog.showOpenDialog(win, { title: "选择图片", properties: ["openFile"],
     filters: [{ name: "图片", extensions: ["jpg", "jpeg", "png", "webp", "gif", "svg", "bmp"] }] });

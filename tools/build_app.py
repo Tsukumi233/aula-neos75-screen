@@ -17,18 +17,22 @@ desktop shortcuts and an uninstaller; settings in %APPDATA%\\neos75screen are ke
 
 The built installer bundles the official artwork unpacked locally (app/dist stays out of git).
 
-Usage: sdk\\.venv\\Scripts\\python tools\\build_app.py [--stage-only]
+Usage: sdk\\.venv\\Scripts\\python tools\\build_app.py [--stage-only | --smoke-only [DIR]]
 """
 from __future__ import annotations
 
 import argparse
+import configparser
 import datetime as dt
+import hashlib
 import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -60,6 +64,24 @@ FLASHER_FILES = (
     ("tools/flash.py", "flasher/tools/flash.py"),
     ("tools/enter_dfu.py", "flasher/tools/enter_dfu.py"),
     ("tools/patch_screen.py", "flasher/tools/patch_screen.py"),
+)
+ZADIG_FILENAME = "zadig-2.9.exe"
+ZADIG_URL = "https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe"
+ZADIG_SHA256 = "4ecaa95df3da3621486a043aef8b3050b8bafe7c901402871e816229ef82039b"
+ZADIG_INI = (
+    "# Pre-configured by Neos75Screen for offline DFU WinUSB driver setup\n"
+    "[general]\n"
+    "  advanced_mode = false\n"
+    "  exit_on_success = true\n"
+    "  log_level = 1\n"
+    "\n"
+    "[device]\n"
+    "  list_all = true\n"
+    "  include_hubs = false\n"
+    "  trim_whitespaces = true\n"
+    "\n"
+    "[driver]\n"
+    "  default_driver = 0\n"
 )
 
 
@@ -139,10 +161,45 @@ def site_packages() -> None:
         shutil.rmtree(egg, ignore_errors=True)
 
 
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def _download_verified(url: str, dest: Path, expected_sha256: str) -> None:
+    if dest.is_file():
+        if _file_sha256(dest) == expected_sha256:
+            return
+        dest.unlink(missing_ok=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    print("   download", url, flush=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "Neos75Screen-Builder"})
+    tmp_path: Path | None = None
+    try:
+        h = hashlib.sha256()
+        with (urllib.request.urlopen(req, timeout=60) as resp,
+              tempfile.NamedTemporaryFile(dir=dest.parent, prefix=f"{dest.stem}_", suffix=".part", delete=False) as out_f):
+            tmp_path = Path(out_f.name)
+            while chunk := resp.read(256 * 1024):
+                out_f.write(chunk)
+                h.update(chunk)
+        actual = h.hexdigest().lower()
+        if actual != expected_sha256:
+            raise ValueError(f"SHA-256 mismatch for {dest.name}: {actual} != {expected_sha256}")
+        tmp_path.replace(dest)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def flasher_bundle() -> None:
     if MAC:
         return
-    step("Built-in screen firmware flasher")
+    step("Built-in screen firmware flasher (prebuilt patches + offline Zadig)")
     for rel_src, rel_dst in FLASHER_FILES:
         src = ROOT / rel_src
         if not src.is_file():
@@ -150,6 +207,26 @@ def flasher_bundle() -> None:
         dst = RES / rel_dst
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
+
+    tc_override = os.environ.get("NEOS75_TOOLCHAIN")
+    tc_dir = Path(tc_override).expanduser().resolve() if tc_override else (ROOT / "firmware" / "toolchain")
+    if not (tc_dir / "bin" / "arm-none-eabi-gcc.exe").is_file():
+        sys.exit(
+            f"Arm GNU toolchain not found under {tc_dir}: required at build time to compile the "
+            "pure open-source prebuilt runtime patches (set NEOS75_TOOLCHAIN or install into firmware/toolchain)."
+        )
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
+    env["NEOS75_TOOLCHAIN"] = str(tc_dir)
+    prebuilt_out = RES / "flasher" / "prebuilt"
+    run([RES / "python" / "python.exe", "-B", RES / "flasher" / "firmware" / "make_patch.py",
+         "--build-prebuilt", prebuilt_out], env=env)
+
+    zadig_cache = CACHE / ZADIG_FILENAME
+    _download_verified(ZADIG_URL, zadig_cache, ZADIG_SHA256)
+    tools_dst = RES / "flasher" / "tools"
+    tools_dst.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(zadig_cache, tools_dst / ZADIG_FILENAME)
+    (tools_dst / "zadig.ini").write_text(ZADIG_INI, encoding="utf-8", newline="\r\n")
 
 
 def design() -> None:
@@ -198,23 +275,197 @@ def icon() -> None:
     img.save(BUILD / "icon.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
 
 
-def smoke(resources: Path = RES) -> None:
-    step("Check bundled fonts and Python")
-    run([sys.executable, ROOT / "tools/sync_fonts.py", "--verify", resources / "design/vendor"])
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "NEOS75_CUSTOM")}
+def _clean_smoke_env(resources: Path, sandbox: Path) -> dict[str, str]:
+    """Build an isolated, clean-machine environment (empty home/appdata/backup, no toolchain, blocked external proxy)."""
+    drop = {
+        "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV",
+        "NEOS75_CUSTOM", "NEOS75_HOME", "NEOS75_BACKUP",
+        "NEOS75_TOOLCHAIN", "NEOS75_PREBUILT", "NEOS75_ZADIG", "NEOS75_WORK_TMP",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+        "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    }
+    env = {k: v for k, v in os.environ.items() if k not in drop}
+    home = sandbox / "home"
+    appdata = sandbox / "appdata"
+    local_appdata = sandbox / "localappdata"
+    backup = sandbox / "backup"
+    for d in (home, appdata, local_appdata, backup):
+        d.mkdir(parents=True, exist_ok=True)
     env["NEOS75_ROOT"] = str(resources)
+    env["NEOS75_HOME"] = str(home)
+    env["NEOS75_BACKUP"] = str(backup)
+    env["NEOS75_TOOLCHAIN"] = str(sandbox / "no_toolchain")
+    env["APPDATA"] = str(appdata)
+    env["LOCALAPPDATA"] = str(local_appdata)
+    env["HTTP_PROXY"] = "http://127.0.0.1:1"
+    env["HTTPS_PROXY"] = "http://127.0.0.1:1"
+    env["NO_PROXY"] = "127.0.0.1,localhost"
+    return env
+
+
+def _smoke_service_clean_env(exe: Path, env: dict[str, str], sandbox: Path) -> None:
+    """Start the bundled neos75d in --fake mode against an empty NEOS75_HOME, verify HTTP API, and shut down cleanly."""
+    svc_json = Path(env["NEOS75_HOME"]) / "service.json"
+    cmd = [str(exe), *(["-I"] if MAC else []), "-B", "-m", "neos75screen.service",
+           "--port", "0", "--fake", "--no-run", "--no-preview"]
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.monotonic() + 15.0
+        info = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                out, err = proc.communicate(timeout=5)
+                raise RuntimeError(f"bundled neos75d exited early ({proc.returncode}):\n{out}\n{err}")
+            if svc_json.is_file():
+                try:
+                    info = json.loads(svc_json.read_text(encoding="utf-8"))
+                    if info.get("port") and info.get("token"):
+                        break
+                except (OSError, ValueError):
+                    pass
+            time.sleep(0.15)
+        if not info:
+            raise RuntimeError(f"bundled neos75d did not publish {svc_json} within 15 s")
+        base = f"http://127.0.0.1:{info['port']}"
+        headers = {"X-Neos75-Token": info["token"]}
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(urllib.request.Request(f"{base}/api/health"), timeout=5) as r:
+            health = json.loads(r.read().decode("utf-8"))
+            assert health.get("ok") is True and health.get("fake") is True, health
+        with opener.open(urllib.request.Request(f"{base}/api/status", headers=headers), timeout=5) as r:
+            status = json.loads(r.read().decode("utf-8"))
+            assert status.get("service", {}).get("fake") is True, status
+        with opener.open(urllib.request.Request(f"{base}/api/pages", headers=headers), timeout=5) as r:
+            pages = json.loads(r.read().decode("utf-8"))
+            assert isinstance(pages, list) and len(pages) >= 1 and all(p.get("known") for p in pages), pages
+        with opener.open(urllib.request.Request(f"{base}/api/widgets", headers=headers), timeout=5) as r:
+            widgets = json.loads(r.read().decode("utf-8"))
+            assert isinstance(widgets, list) and len(widgets) >= 10, f"unexpected widgets: {widgets}"
+        with opener.open(urllib.request.Request(f"{base}/api/shutdown", method="POST", headers=headers), timeout=5) as r:
+            assert r.status == 200
+        rc = proc.wait(timeout=10)
+        assert rc == 0, f"bundled neos75d shutdown exited with {rc}"
+        print(f"   ok: clean-env neos75d startup/API/shutdown ({len(widgets)} widgets, port {info['port']})", flush=True)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+def _smoke_flasher_clean_env(exe: Path, resources: Path, env: dict[str, str], sandbox: Path) -> None:
+    """Verify packaged flasher in a clean, offline environment (no toolchain, no backup, blocked network, zero USB)."""
+    probe = resources / "flasher" / "tools" / "patch_screen.py"
+    out = subprocess.check_output([str(exe), "-B", str(probe), "--probe-json"], env=env, text=True)
+    info = json.loads(out.strip())
+    assert info.get("supported") is True, f"flasher unsupported in bundle: {info}"
+    assert info.get("supports_backup_free_restore") is True, info
+    assert info.get("prebuilt_ready") is True, f"prebuilt patches not ready in bundle: {info}"
+    assert info.get("patch_engine") == "prebuilt", f"unexpected patch engine: {info}"
+    assert info.get("toolchain_ready") is False, f"clean env unexpectedly saw toolchain: {info}"
+    assert info.get("zadig_bundled") is True, f"bundled Zadig missing in bundle: {info}"
+    assert info.get("backups") == [], f"clean env unexpectedly saw backups: {info}"
+
+    zadig_exe = resources / "flasher" / "tools" / ZADIG_FILENAME
+    zadig_ini = resources / "flasher" / "tools" / "zadig.ini"
+    assert zadig_ini.is_file(), f"missing {zadig_ini}"
+    assert _file_sha256(zadig_exe) == ZADIG_SHA256, f"Zadig SHA-256 mismatch at {zadig_exe}"
+    cfg = configparser.ConfigParser()
+    cfg.read(zadig_ini, encoding="utf-8")
+    assert cfg.getboolean("general", "exit_on_success") is True
+    assert cfg.getboolean("device", "list_all") is True
+    assert cfg.getint("driver", "default_driver") == 0
+    print("   ok: clean-env probe, prebuilt manifest & offline Zadig 2.9 verified", flush=True)
+
+    # Run real Step 1 in clean offline env (USB/HID stubbed so attached hardware is NEVER touched).
+    clean_step1_code = r"""
+import io, json, os, sys
+from pathlib import Path
+
+tools_dir = Path(os.environ["NEOS75_ROOT"]) / "flasher" / "tools"
+sys.path.insert(0, str(tools_dir))
+import patch_screen
+
+def reject(*a, **kw):
+    raise AssertionError("clean-env smoke test must never touch real USB/HID")
+
+patch_screen.find_dfu_device = lambda: (None, None)
+patch_screen.probe_hid_screen = lambda: None
+patch_screen.enter_dfu_via_hid = reject
+patch_screen.open_dfu_with_driver_help = reject
+patch_screen._aula_hub_running = lambda: False
+
+# A) Normal all-in-one packaged mode: Step 1 uses prebuilt offline (no download, no .toolchain_tmp), reaches Step 2.
+buf_ok = io.StringIO()
+old_out, old_in = sys.stdout, sys.stdin
+sys.stdout, sys.stdin = buf_ok, io.StringIO()
+try:
+    rc_ok = patch_screen.main(["--gui-json", "--backup", os.environ["NEOS75_BACKUP"]])
+finally:
+    sys.stdout, sys.stdin = old_out, old_in
+evts_ok = [json.loads(ln) for ln in buf_ok.getvalue().splitlines() if ln.strip()]
+steps_ok = [(e["step"], e["title"]) for e in evts_ok if e.get("type") == "step"]
+assert rc_ok == 1, f"expected no-keyboard stop at step 2, got rc={rc_ok} evts={evts_ok}"
+assert steps_ok[:2] == [(1, "检查桌面服务、冲突程序与内置补丁"), (2, "探测键盘屏幕状态（HID / DFU）")], steps_ok
+assert evts_ok[-1]["type"] == "error" and "未检测到 Neos75 键盘屏幕" in evts_ok[-1]["message"], evts_ok[-1]
+home = Path(os.environ["NEOS75_HOME"])
+assert not (home / "flashing.lock").exists(), "flashing.lock leaked after exit"
+assert not (Path(os.environ["NEOS75_TOOLCHAIN"]).parent / ".toolchain_tmp").exists(), "unexpected toolchain download dir"
+
+# B) Fallback download-failure regression check (empty prebuilt + blocked proxy): never mask error with WinError 32.
+empty_pre = home / "empty_prebuilt"
+empty_pre.mkdir(parents=True, exist_ok=True)
+os.environ["NEOS75_PREBUILT"] = str(empty_pre)
+buf_fb = io.StringIO()
+sys.stdout, sys.stdin = buf_fb, io.StringIO()
+try:
+    rc_fb = patch_screen.main(["--gui-json", "--backup", os.environ["NEOS75_BACKUP"]])
+finally:
+    sys.stdout, sys.stdin = old_out, old_in
+evts_fb = [json.loads(ln) for ln in buf_fb.getvalue().splitlines() if ln.strip()]
+assert rc_fb == 1 and evts_fb[-1]["type"] == "error", evts_fb
+err_msg = evts_fb[-1]["message"]
+assert "下载 Arm 编译工具链失败" in err_msg, err_msg
+assert "WinError 32" not in err_msg and "另一个程序正在使用" not in err_msg, err_msg
+tmp_tc = Path(os.environ["NEOS75_TOOLCHAIN"]).parent / ".toolchain_tmp"
+assert not list(tmp_tc.glob("*.part")) if tmp_tc.exists() else True, f"leftover .part files in {tmp_tc}"
+print("   ok: clean-env Step 1 offline prebuilt & blocked-network regression verified")
+"""
+    subprocess.run([str(exe), "-B", "-c", clean_step1_code], env=env, check=True)
+
+    stock_app = (Path(os.environ["NEOS75_BACKUP"]).expanduser()
+                 if os.environ.get("NEOS75_BACKUP") else Path.home() / "Tools" / "aula_neos75_backup") / "app_8000_7F000.bin"
+    if stock_app.is_file():
+        run([exe, "-B", "-c",
+             "import sys; from pathlib import Path; "
+             f"sys.path.insert(0, {str(resources / 'flasher' / 'firmware')!r}); "
+             "import make_patch; "
+             f"img, meta = make_patch.apply_prebuilt(Path({str(stock_app)!r}).read_bytes()); "
+             "print('   ok: offline prebuilt apply ->', meta['target'], meta['sha256'][:16])"],
+            env=env)
+
+
+def smoke(resources: Path = RES) -> None:
+    step(f"Clean-environment smoke check ({resources})")
+    run([sys.executable, ROOT / "tools/sync_fonts.py", "--verify", resources / "design/vendor"])
     if MAC:
         imports = "neos75screen.service.server, neos75screen.live.runner, hid, qmk_via_api, PIL.Image, psutil, numpy"
         exe = resources / "python/bin/python3"
     else:
         imports = IMPORTS
         exe = resources / "python/python.exe"
-    run([exe, *(["-I"] if MAC else []), "-B", "-c",
-         f"import {imports}; from neos75screen.live import library; "
-         "n = len(library.widgets()); assert n >= 10, n; print('   ok:', n, 'pages')"], env=env)
-    if not MAC:
-        probe = resources / "flasher" / "tools" / "patch_screen.py"
-        run([exe, "-B", probe, "--probe-json"], env=env)
+    with tempfile.TemporaryDirectory(prefix="neos75_clean_smoke_") as tmp_dir:
+        sandbox = Path(tmp_dir)
+        env = _clean_smoke_env(resources, sandbox)
+        run([exe, *(["-I"] if MAC else []), "-B", "-c",
+             f"import {imports}; from neos75screen.live import library; "
+             "n = len(library.widgets()); assert n >= 10, n; print('   ok:', n, 'pages')"], env=env)
+        _smoke_service_clean_env(exe, env, sandbox)
+        if not MAC:
+            _smoke_flasher_clean_env(exe, resources, env, sandbox)
 
 
 def installer(version: str) -> Path:
@@ -243,9 +494,22 @@ def installer(version: str) -> Path:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--stage-only", action="store_true", help="prepare app/build/resources, no installer")
+    ap.add_argument("--smoke-only", nargs="?", const="", metavar="DIR",
+                    help="run only the clean-environment smoke check on DIR (default: win-unpacked/resources or build/resources)")
     args = ap.parse_args()
     if sys.platform not in ("win32", "darwin"):
         sys.exit("build the installer on Windows or Apple Silicon macOS")
+    if args.smoke_only is not None:
+        if args.smoke_only:
+            target_res = Path(args.smoke_only).expanduser().resolve()
+        else:
+            unpacked = APP / "dist/win-unpacked/resources"
+            target_res = unpacked if (not MAC and unpacked.is_dir()) else RES
+        if not target_res.is_dir():
+            sys.exit(f"resources directory not found: {target_res}")
+        smoke(target_res)
+        print("\nCLEAN SMOKE: PASS")
+        return
     if not VENV_PY.is_file():
         sys.exit(f"development Python not found at {VENV_PY}")
     app_version = json.loads((APP / "package.json").read_text(encoding="utf-8"))["version"]

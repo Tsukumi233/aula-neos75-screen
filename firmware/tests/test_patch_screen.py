@@ -1,6 +1,7 @@
 """Offline tests for dual-target firmware support, flash safety boundaries, and tools/patch_screen.py."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -10,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zipfile
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -24,6 +26,8 @@ import flash as dfu_flash  # noqa: E402
 import make_patch as patch  # noqa: E402
 import patch_screen  # noqa: E402
 from emulator import Machine  # noqa: E402
+
+_REAL_OPEN_DFU_WITH_DRIVER_HELP = patch_screen.open_dfu_with_driver_help
 
 
 def _factory_boot_and_app() -> tuple[bytes, bytes, bytes]:
@@ -159,6 +163,18 @@ def test_pause_service_aborts_when_live_service_is_unresponsive(tmp_path: Path, 
     with pytest.raises(RuntimeError, match=f'PID {pid}'):
         patch_screen.pause_service()
     discover.assert_called_once_with(timeout=20.0)
+
+
+def test_flash_lock_failure_resumes_paused_service(tmp_path, monkeypatch):
+    client = object()
+    resume = Mock()
+    monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (client, True))
+    monkeypatch.setattr(patch_screen, '_acquire_flash_lock', Mock(side_effect=PermissionError('lock denied')))
+    monkeypatch.setattr(patch_screen, 'resume_service', resume)
+    with pytest.raises(PermissionError, match='lock denied'):
+        patch_screen.main(['--restore', '--backup', str(tmp_path)])
+    resume.assert_called_once_with(client, True)
 
 
 def test_resolve_stock_source_strict_patch_integrity_and_bootloader_binding(tmp_path: Path):
@@ -357,7 +373,6 @@ def test_rollback_identity_and_driver_error_classification():
             {'serial': 'UB32', 'bus': 1, 'ports': None, 'address': 7},
         )
     # Tight driver open error classification: generic I/O / EIO containing 'open' must NOT trigger Zadig.
-    import errno
     eio = OSError(errno.EIO, 'failed to open stream: input/output error')
     assert patch_screen._is_driver_open_error(eio) is False
     assert patch_screen._is_driver_open_error(OSError('generic pipe error')) is False
@@ -486,7 +501,8 @@ def test_cloud_target_build_and_hook_entry_execution_if_present(tmp_path: Path):
     assert m.state().confirmed == 1 and 0x2df34 in m.calls
 
 
-def test_patch_screen_cli_guards_and_dry_run():
+def test_patch_screen_cli_guards_and_dry_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(patch_screen, 'REPO', tmp_path)  # Keep offline build outputs out of the repository.
     with pytest.raises(SystemExit) as exc_info:
         patch_screen.main(['--input', str(patch.BACKUP)])
     assert exc_info.value.code == 2
@@ -750,7 +766,7 @@ def run_firmware_job(tmp_path, monkeypatch):
         events = [json.loads(line) for line in output.getvalue().splitlines()]
         assert resumes == [20 if writes else 0]
         assert memory[:patch.BASE] == boot and memory[dfu_flash.LIMIT:] == config
-        return SimpleNamespace(rc=rc, terminal=events[-1], prompts=[e for e in events if e['type'] == 'prompt'],
+        return SimpleNamespace(rc=rc, terminal=events[-1], events=events, prompts=[e for e in events if e['type'] == 'prompt'],
                                writes=writes, app=bytes(memory[patch.BASE:dfu_flash.LIMIT]), probes=probes,
                                stock=stock, backup=backup)
     return run
@@ -923,8 +939,6 @@ def test_gui_bridge_jsonl_framing_and_prompt_roundtrip():
 
 
 def test_safe_extract_zip_rejects_path_traversal(tmp_path: Path):
-    import zipfile
-
     zpath = tmp_path / 'evil.zip'
     with zipfile.ZipFile(zpath, 'w') as zf:
         zf.writestr('../escape.txt', 'boom')
@@ -941,4 +955,349 @@ def test_toolchain_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv('NEOS75_TOOLCHAIN', str(fake_tc))
     assert patch.toolchain_dir() == fake_tc.resolve()
     assert patch.compiler() == (fake_tc / 'bin' / 'arm-none-eabi-gcc.exe').resolve()
+
+
+@pytest.fixture
+def toolchain_dir(tmp_path, monkeypatch):
+    directory = tmp_path / 'toolchain'
+    monkeypatch.setenv('NEOS75_TOOLCHAIN', str(directory))
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    monkeypatch.setattr(patch_screen, '_acquire_win_mutex', lambda name: None)
+    monkeypatch.setattr(patch_screen.urllib.request, 'urlopen', lambda *a, **kw: pytest.fail('unexpected network'))
+    return directory
+
+
+def test_gui_toolchain_connection_failure_preserves_reason_and_leaves_no_part(toolchain_dir, monkeypatch):
+    output = io.StringIO()
+    monkeypatch.setattr(sys, 'stdout', output)
+    monkeypatch.setattr(sys, 'stdin', io.StringIO())
+    monkeypatch.setattr(patch_screen.urllib.request, 'urlopen', Mock(side_effect=TimeoutError('proxy timed out')))
+    monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: pytest.fail('unexpected next step'))
+
+    assert patch_screen.main(['--gui-json']) == 1
+    event = json.loads(output.getvalue().splitlines()[-1])
+    assert event['type'] == 'error' and '下载' in event['message'] and 'proxy timed out' in event['message']
+    assert 'WinError 32' not in event['message']
+    assert not list(toolchain_dir.parent.rglob('*.part'))
+
+
+@pytest.mark.parametrize('failure', ['interrupted', 'cancelled', 'bad_hash', 'cleanup_denied'])
+def test_partial_download_cleanup_preserves_primary_failure(toolchain_dir, monkeypatch, failure):
+    response = io.BytesIO(b'partial')
+    response.headers = {}
+    monkeypatch.setattr(patch_screen.urllib.request, 'urlopen', Mock(return_value=response))
+    if failure in ('interrupted', 'cleanup_denied'):
+        monkeypatch.setattr(response, 'read', Mock(side_effect=[b'partial', ConnectionResetError('connection reset')]))
+        expected, reason = RuntimeError, '下载.*connection reset'
+    elif failure == 'cancelled':
+        expected, reason = patch_screen.CancelledByUser, 'cancelled'
+        monkeypatch.setattr(patch_screen, '_check_cancelled', Mock(side_effect=expected(reason)))
+    else:
+        expected, reason = ValueError, 'SHA-256 校验失败'
+
+    if failure == 'cleanup_denied':
+        monkeypatch.setattr(Path, 'unlink', Mock(side_effect=PermissionError('cleanup denied')))
+    with pytest.raises(expected, match=reason):
+        patch_screen.ensure_toolchain_ready()
+    assert response.closed and not toolchain_dir.exists()
+    parts = list(toolchain_dir.parent.rglob('*.part'))
+    if failure == 'cleanup_denied':
+        part, = parts
+        assert part.read_bytes() == b'partial'
+    else:
+        assert not parts
+
+
+def test_toolchain_retries_bad_cache_delete_zip_publish_and_backup(toolchain_dir, monkeypatch):
+    cache = toolchain_dir.parent / '.toolchain_tmp'
+    cache.mkdir()
+    archive = cache / 'arm-gnu-toolchain-14.3.rel1.zip'
+    archive.write_bytes(b'bad cache')
+    toolchain_dir.mkdir()
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, 'w') as zf:
+        for name in ('gcc', 'nm', 'objcopy'):
+            zf.writestr(f'bin/arm-none-eabi-{name}.exe', name.encode())
+    response = io.BytesIO(payload.getvalue())
+    response.headers = {}
+    monkeypatch.setattr(patch_screen, 'ARM_GCC_SHA256', patch_screen.digest(payload.getvalue()))
+    monkeypatch.setattr(patch_screen.urllib.request, 'urlopen', Mock(return_value=response))
+    monkeypatch.setattr(patch_screen.time, 'sleep', lambda seconds: None)
+
+    original_unlink, original_replace = Path.unlink, Path.replace
+    attempts = {'delete': 0, 'publish': 0, 'backup': 0}
+
+    def busy_unlink(source, **kwargs):
+        if source == archive:
+            attempts['delete'] += 1
+            if attempts['delete'] == 1:
+                raise OSError(errno.EBUSY, 'cache busy')
+        return original_unlink(source, **kwargs)
+
+    def busy_replace(source, destination):
+        if destination == archive or source == toolchain_dir:
+            op = 'publish' if destination == archive else 'backup'
+            attempts[op] += 1
+            if attempts[op] == 1:
+                raise PermissionError(errno.EACCES, 'access denied')
+        return original_replace(source, destination)
+
+    monkeypatch.setattr(Path, 'unlink', busy_unlink)
+    monkeypatch.setattr(Path, 'replace', busy_replace)
+    assert patch_screen.ensure_toolchain_ready().read_bytes() == b'gcc'
+    assert attempts == {'delete': 2, 'publish': 2, 'backup': 2}
+    assert list(cache.iterdir()) == [archive] and archive.read_bytes() == payload.getvalue()
+
+
+@pytest.mark.parametrize('failure', ['transient', 'persistent', 'rollback_blocked', 'cancelled'])
+def test_toolchain_replace_retries_and_protects_previous_install(toolchain_dir, monkeypatch, failure):
+    cache = toolchain_dir.parent / '.toolchain_tmp'
+    cache.mkdir()
+    archive = cache / 'arm-gnu-toolchain-14.3.rel1.zip'
+    with zipfile.ZipFile(archive, 'w') as zf:
+        for name in ('gcc', 'nm', 'objcopy'):
+            zf.writestr(f'arm/bin/arm-none-eabi-{name}.exe', b'new')
+    monkeypatch.setattr(patch_screen, 'ARM_GCC_SHA256', patch_screen.digest(archive.read_bytes()))
+    toolchain_dir.mkdir()
+    (toolchain_dir / 'old-file').write_bytes(b'original')
+    publish, restore = [], []
+    original_replace = Path.replace
+
+    def locked_replace(source, destination):
+        if destination == toolchain_dir:
+            if source.name == 'arm':
+                publish.append(source)
+                if failure != 'transient' or len(publish) == 1:
+                    raise OSError(errno.EACCES, 'sharing violation', str(source), 32)
+            else:
+                restore.append(source)
+                if failure == 'rollback_blocked' or len(restore) == 1:
+                    raise PermissionError('backup busy')
+        return original_replace(source, destination)
+
+    def check_cancelled():
+        if failure == 'cancelled' and publish:
+            raise patch_screen.CancelledByUser('cancelled')
+
+    monkeypatch.setattr(Path, 'replace', locked_replace)
+    monkeypatch.setattr(patch_screen.time, 'sleep', lambda seconds: None)
+    monkeypatch.setattr(patch_screen, '_check_cancelled', check_cancelled)
+    if failure == 'transient':
+        assert patch_screen.ensure_toolchain_ready().read_bytes() == b'new'
+        assert len(publish) == 2 and not restore
+    else:
+        expected = patch_screen.CancelledByUser if failure == 'cancelled' else RuntimeError
+        with pytest.raises(expected) as exc:
+            patch_screen.ensure_toolchain_ready()
+        if failure != 'cancelled':
+            assert 1 < len(publish) < 10
+            for detail in ('安装新工具链目录', str(publish[0]), str(toolchain_dir), 'sharing violation', '占用'):
+                assert detail in str(exc.value)
+        if failure == 'rollback_blocked':
+            backup, = cache.glob('toolchain_old_*')
+            for detail in ('恢复原工具链目录', 'backup busy', str(backup)):
+                assert detail in str(exc.value)
+            assert (backup / 'old-file').read_bytes() == b'original' and not toolchain_dir.exists()
+        else:
+            assert len(restore) == 2 and (toolchain_dir / 'old-file').read_bytes() == b'original'
+    assert not list(cache.glob('gcc_extract_*'))
+    if failure != 'rollback_blocked':
+        assert not list(cache.glob('toolchain_old_*'))
+
+
+def test_prebuilt_bundle_compiles_all_targets_and_applies_without_gcc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    prebuilt = tmp_path / 'prebuilt'
+    manifests = patch.build_prebuilt_bundle(prebuilt)
+    assert [m['target'] for m in manifests] == [t.name for t in patch.TARGETS]
+    assert patch.prebuilt_ready(prebuilt) is True
+    for t in patch.TARGETS:
+        code_path = prebuilt / t.name / 'rt_release_code.bin'
+        assert code_path.is_file() and 4000 < code_path.stat().st_size < 16000
+
+    # Applying prebuilt must work with zero Arm GCC access and produce byte-identical approved SHA-256.
+    _, factory_bytes, _ = _factory_boot_and_app()
+    monkeypatch.setenv('NEOS75_TOOLCHAIN', str(tmp_path / 'no_gcc'))
+    monkeypatch.setattr(patch, 'compiler', lambda: pytest.fail('prebuilt apply must not invoke Arm GCC'))
+    image, meta = patch.apply_prebuilt(factory_bytes, tmp_path / 'out', base_dir=prebuilt)
+    assert meta['source'] == 'prebuilt'
+    assert hashlib.sha256(image).hexdigest() == patch.TARGETS[0].approved_release_sha256
+    assert (tmp_path / 'out' / 'neos75_rt_release.bin').read_bytes() == image
+
+    # Tampering with a single byte of the prebuilt runtime must fail validation.
+    code_file = prebuilt / patch.TARGETS[0].name / 'rt_release_code.bin'
+    bad = bytearray(code_file.read_bytes())
+    bad[0] ^= 0xFF
+    code_file.write_bytes(bytes(bad))
+    assert patch.prebuilt_ready(prebuilt) is False
+    with pytest.raises(ValueError, match='SHA-256'):
+        patch.apply_prebuilt(factory_bytes, base_dir=prebuilt)
+
+
+def test_gui_patch_uses_prebuilt_without_downloading_toolchain(run_firmware_job, tmp_path: Path,
+                                                               monkeypatch: pytest.MonkeyPatch):
+    prebuilt = tmp_path / 'prebuilt'
+    patch.build_prebuilt_bundle(prebuilt)
+    monkeypatch.setenv('NEOS75_PREBUILT', str(prebuilt))
+    monkeypatch.setenv('NEOS75_TOOLCHAIN', str(tmp_path / 'no_gcc'))
+    monkeypatch.setattr(patch_screen, 'ensure_toolchain_ready',
+                        lambda: pytest.fail('prebuilt patch must skip toolchain download'))
+    monkeypatch.setattr(patch, 'compiler', lambda: pytest.fail('prebuilt patch must not require gcc'))
+    monkeypatch.setattr(patch, 'build', lambda *a, **kw: pytest.fail('prebuilt patch must not compile with gcc'))
+
+    r = run_firmware_job('stock', args=())
+    assert r.rc == 0 and r.terminal['mode'] == 'patch' and r.probes == [20]
+    image, = r.writes
+    assert hashlib.sha256(image).hexdigest() == patch.TARGETS[0].approved_release_sha256
+    step_titles = [e['title'] for e in r.events if e['type'] == 'step']
+    assert '内置补丁' in step_titles[0]
+
+
+def test_probe_json_reports_prebuilt_and_bundled_zadig(tmp_path: Path, capsys: pytest.CaptureFixture[str],
+                                                       monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, None))
+    monkeypatch.setattr(patch_screen, '_aula_hub_running', lambda: False)
+    prebuilt = tmp_path / 'prebuilt'
+    zadig = tmp_path / 'zadig-2.9.exe'
+    monkeypatch.setenv('NEOS75_PREBUILT', str(prebuilt))
+    monkeypatch.setenv('NEOS75_ZADIG', str(zadig))
+
+    assert patch_screen.main(['--probe-json', '--backup', str(tmp_path / 'bak')]) == 0
+    before = json.loads(capsys.readouterr().out)
+    assert before['prebuilt_ready'] is False
+    assert before['patch_engine'] == 'toolchain'
+    assert before['zadig_bundled'] is False
+
+    patch.build_prebuilt_bundle(prebuilt)
+    zadig.write_bytes(b'MZ-fake-zadig')
+    assert patch_screen.main(['--probe-json', '--backup', str(tmp_path / 'bak')]) == 0
+    after = json.loads(capsys.readouterr().out)
+    assert after['prebuilt_ready'] is True
+    assert after['patch_engine'] == 'prebuilt'
+    assert after['zadig_bundled'] is True
+
+
+def test_open_dfu_bundled_zadig_prompt_and_pnp_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    zadig = tmp_path / 'zadig-2.9.exe'
+    zadig.write_bytes(b'MZ-fake-zadig')
+    monkeypatch.setenv('NEOS75_ZADIG', str(zadig))
+    dev = SimpleNamespace(iSerialNumber=0)
+    monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: ('backend', dev))
+    monkeypatch.setattr(patch_screen.time, 'sleep', lambda s: None)
+
+    attempts = 0
+
+    class TransitionSession:
+        def __init__(self, backend, device, plan=None):
+            nonlocal attempts
+            attempts += 1
+            # 1st attempt: driver not bound -> show bundled Zadig prompt.
+            # 2nd attempt (immediately after Zadig exits): brief PnP transition -> auto-retry without re-prompting.
+            # 3rd attempt: WinUSB ready -> succeed!
+            if attempts in (1, 2):
+                raise NotImplementedError('Operation not supported or unimplemented on this platform')
+
+        def validate(self):
+            pass
+
+        def idle(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(dfu_flash, 'Session', TransitionSession)
+    prompts = []
+
+    class StubGui:
+        def check_cancelled(self):
+            pass
+
+        def prompt(self, kind, title, message, details=None):
+            prompts.append((kind, title, message, details))
+            return 'continue'
+
+    prev_gui = patch_screen._GUI
+    patch_screen._GUI = StubGui()
+    try:
+        backend, got_dev, session = _REAL_OPEN_DFU_WITH_DRIVER_HELP(wait_s=1.0)
+        assert backend == 'backend' and got_dev is dev and isinstance(session, TransitionSession)
+    finally:
+        patch_screen._GUI = prev_gui
+
+    assert attempts == 3
+    assert len(prompts) == 1
+    kind, _title, msg, details = prompts[0]
+    assert kind == 'zadig' and details['bundled'] is True
+    assert '离线 Zadig' in msg
+    assert any('打开内置驱动工具（Zadig）' in s for s in details['steps'])
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='requires Node for Electron IPC contract')
+def test_electron_open_zadig_ipc_uses_bundled_cwd_and_handles_uac_cancel():
+    script = r"""
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const path = require('node:path');
+const vm = require('node:vm');
+const handlers = new Map();
+const frame = {};
+const winStub = { isDestroyed: () => false, webContents: { mainFrame: frame, send() {} } };
+let bundledExists = true;
+const externalUrls = [];
+const spawns = [];
+function spawn(cmd, args, opts) {
+  const proc = Object.assign(new EventEmitter(), { stderr: new EventEmitter() });
+  spawns.push({ cmd, args: Array.from(args), env: opts.env, proc });
+  return proc;
+}
+const app = { requestSingleInstanceLock: () => false, quit() {} };
+const shell = { openExternal: url => { externalUrls.push(url); return Promise.resolve(); } };
+const fs = {
+  existsSync: p => (String(p).endsWith('zadig-2.9.exe') ? bundledExists : true),
+  mkdirSync() {},
+};
+const modules = {
+  electron: { app, shell, ipcMain: { handle: (k, f) => handlers.set(k, f) } },
+  fs,
+  child_process: { spawn },
+};
+const ctx = vm.createContext({
+  require: k => modules[k] || require(k),
+  __dirname: path.resolve('app'),
+  winStub,
+  process: { platform: 'win32', argv: [], env: { NEOS75_HOME: 'home' } },
+});
+vm.runInContext(require('node:fs').readFileSync('app/main.js', 'utf8') + '\nwin = winStub;', ctx);
+
+(async () => {
+  const openZadig = (senderFrame = frame) => handlers.get('open-zadig')({ senderFrame });
+  assert.equal((await openZadig({})).ok, false);
+
+  // Bundled launch sets working directory env var and blocks concurrent launches until exit.
+  const p1 = openZadig();
+  assert.equal(spawns.length, 1);
+  assert.equal(spawns[0].cmd, 'powershell.exe');
+  assert.equal(spawns[0].env.NEOS75_ZADIG_EXE, path.join(path.resolve('.'), 'tools', 'zadig-2.9.exe'));
+  assert.equal(spawns[0].env.NEOS75_ZADIG_DIR, path.join(path.resolve('.'), 'tools'));
+  const busy = await openZadig();
+  assert.equal(busy.ok, false);
+  assert.equal(busy.busy, true);
+  spawns[0].proc.emit('exit', 0);
+  assert.deepEqual({ ...(await p1) }, { ok: true, bundled: true, exited: true });
+
+  // UAC cancel (exit code 1223) returns canceled: true without auto-continuing.
+  const p2 = openZadig();
+  spawns[1].proc.emit('exit', 1223);
+  const r2 = await p2;
+  assert.equal(r2.ok, false);
+  assert.equal(r2.canceled, true);
+
+  // When bundled zadig is absent, fall back to opening official website.
+  bundledExists = false;
+  const r3 = await openZadig();
+  assert.deepEqual({ ...r3 }, { ok: true, bundled: false });
+  assert.deepEqual(externalUrls, ['https://zadig.akeo.ie/']);
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+    subprocess.run(['node', '-e', script], cwd=REPO, check=True)
 

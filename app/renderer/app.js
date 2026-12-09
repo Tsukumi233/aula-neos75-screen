@@ -749,6 +749,14 @@ const FW_STEP_NAMES_PATCH = [
   "安全写入与全量回读",
   "20 秒静默重启并验收",
 ];
+const FW_STEP_NAMES_PATCH_PREBUILT = [
+  "检查服务与内置补丁",
+  "探测屏幕并进入 DFU",
+  "全量只读备份原厂",
+  "识别固件并校验补丁",
+  "安全写入与全量回读",
+  "20 秒静默重启并验收",
+];
 const FW_STEP_NAMES_RESTORE = [
   "检查服务与冲突程序",
   "探测屏幕并进入 DFU",
@@ -920,7 +928,9 @@ function renderFirmwareView() {
     jobPanel.classList.add("hidden");
   } else {
     jobPanel.classList.remove("hidden");
-    const names = job.mode === "restore" ? FW_STEP_NAMES_RESTORE : FW_STEP_NAMES_PATCH;
+    const names = job.mode === "restore"
+      ? FW_STEP_NAMES_RESTORE
+      : ((probe && probe.prebuilt_ready) ? FW_STEP_NAMES_PATCH_PREBUILT : FW_STEP_NAMES_PATCH);
     $("#fw-job-title").textContent = job.title || (job.mode === "restore" ? "还原原厂固件" : "刷入实时屏幕固件");
     $("#fw-job-step").textContent = `${job.step || 0} / ${job.total || names.length}`;
 
@@ -976,11 +986,48 @@ function renderFirmwareView() {
       const actRow = el("div", "fw-prompt-actions");
       const mkBtn = (cls, text, fn) => { const b = el("button", cls, text); b.type = "button"; b.onclick = fn; return b; };
       if (pr.kind === "zadig") {
-        actRow.append(
-          mkBtn("pill", "打开 Zadig 官网", () => window.neos.openZadig()),
-          mkBtn("pill primary", "已安装 WinUSB，继续重试", () => replyFirmware("continue")),
-          mkBtn("pill ghost", "取消", () => replyFirmware("cancel")),
-        );
+        const bundled = !!det.bundled || !!(probe && probe.zadig_bundled);
+        if (bundled) {
+          const openBtn = mkBtn(
+            "pill primary",
+            S.zadigRunning ? "正在运行 Zadig…（安装完成后自动继续）" : "打开内置驱动工具（Zadig）",
+            async () => {
+              if (S.zadigRunning) return;
+              const promptId = pr.id;
+              S.zadigRunning = true;
+              renderFirmwareView();
+              try {
+                const res = await window.neos.openZadig();
+                if (res && res.ok && res.exited) {
+                  if (S.fwJob && S.fwJob.active && S.fwJob.prompt && S.fwJob.prompt.id === promptId) {
+                    S.zadigRunning = false;
+                    await replyFirmware("continue");
+                    return;
+                  }
+                } else if (res && res.error) {
+                  toast(res.error, !res.canceled);
+                }
+              } catch (e) {
+                toast(`无法启动内置 Zadig：${e.message || e}`, true);
+              } finally {
+                S.zadigRunning = false;
+                renderFirmwareView();
+              }
+            }
+          );
+          openBtn.disabled = !!S.zadigRunning;
+          actRow.append(
+            openBtn,
+            mkBtn("pill", "已安装 WinUSB，继续重试", () => replyFirmware("continue")),
+            mkBtn("pill ghost", "取消", () => replyFirmware("cancel")),
+          );
+        } else {
+          actRow.append(
+            mkBtn("pill", "打开 Zadig 官网", () => window.neos.openZadig()),
+            mkBtn("pill primary", "已安装 WinUSB，继续重试", () => replyFirmware("continue")),
+            mkBtn("pill ghost", "取消", () => replyFirmware("cancel")),
+          );
+        }
       } else if (pr.kind === "aula_hub") {
         actRow.append(
           mkBtn("pill primary", "我已退出 Aula Hub，继续", () => replyFirmware("continue")),
@@ -1041,9 +1088,16 @@ function renderFirmwareView() {
   if (envFacts) {
     envFacts.replaceChildren();
     const addE = (k, v) => envFacts.append(el("dt", null, k), el("dd", null, v));
-    addE("编译工具链", probe && probe.toolchain_ready
-      ? "已就绪（Arm GNU 14.3.Rel1）"
-      : "首次刷写时自动下载并校验 SHA-256（约 250 MB，永久缓存）");
+    if (probe && probe.prebuilt_ready) {
+      addE("固件补丁引擎", "已内置（免下载编译工具链，纯离线即刷）");
+    } else {
+      addE("编译工具链", probe && probe.toolchain_ready
+        ? "已就绪（Arm GNU 14.3.Rel1）"
+        : "首次刷写时自动下载并校验 SHA-256（约 250 MB，永久缓存）");
+    }
+    if (probe && probe.zadig_bundled) {
+      addE("DFU 驱动工具", "已内置离线 Zadig 2.9（已预选 WinUSB，首次刷机免下载）");
+    }
     addE("备份目录", (probe && probe.default_backup_dir) || "~/Tools/aula_neos75_backup");
     if (canBackupFreeRestore) {
       addE("免备份还原", "已支持（换电脑或删了备份也能从键盘闪存无损剥离并核验官方 SHA-256 还原）");

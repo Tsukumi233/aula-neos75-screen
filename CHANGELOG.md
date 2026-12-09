@@ -2,6 +2,21 @@
 
 本文件记录项目的关键版本变更。版本号以桌面应用 `app/package.json` 为准。
 
+## [1.6.0] - 2026-12-09
+
+### 刷机流程全程离线一站式整合（零额外下载）与第 1 步占用报错修复
+- **彻底告别首次刷机 250 MB 工具链下载（内置约 12 KB 纯开源预编译实时补丁）**：
+  - `firmware/make_patch.py` 新增 `compile_runtime()` / `build_prebuilt_bundle()` / `load_prebuilt()` / `apply_prebuilt()`，打包 Release 时仅预编译纯开源 `runtime.c + trampolines.S`（出厂版 `23:18:16` 与云端版 `20:47:09` 各 5,704 字节，含校验清单合计约 18 KB，**0 厂商原厂固件代码**）。
+  - 刷机时从设备读出原厂固件后直接纯 Python 毫秒级生成补丁并逐字节核验 `approved_release_sha256`（与现场 GCC 编译逐字节一致），无需下载/解压 250 MB Arm GNU Toolchain，彻底避免外网超时与杀软扫描锁文件；开发态与 `--allow-unapproved-build` 仍保留 Arm GCC 源码编译路径。
+- **内置官方 EV 签名离线 Zadig 2.9 + 预配置 `zadig.ini`（首次绑 WinUSB 免下载、自动继续）**：
+  - Windows 安装包内嵌经 SHA-256 校验的官方 EV 签名 `zadig-2.9.exe`（`pbatard/libwdi v1.5.1`）及预配置 `zadig.ini`（已默认开启 `list_all = true`、预选 `WinUSB`、安装成功自动退出）。
+  - 首次进入 DFU 缺 WinUSB 时，一键即可本地启动内置 Zadig；安装完成 Zadig 自动关闭后，软件自动重试短暂 PnP 切换并继续刷写（取消 UAC 不会误继续）。
+- **修复刷机第 1 步 `WinError 32` 假性“C 盘文件被占用”与下载清理边界**：
+  - 修复 `tools/patch_screen.py` 在工具链联网建连失败时 `mkstemp()` 文件句柄未关闭就被 `unlink()` 导致 Windows 报 `[WinError 32] 另一个程序正在使用此文件` 并掩盖原始网络错误的 Bug；补充 Windows 文件占用短暂退避重试与 `old_backup` 完整回滚保护。
+  - 将 `_acquire_flash_lock()` 纳入 `pause_service()` 之后的 `try/finally`，异常退出时确保 `neos75d` 自动恢复显示。
+- **新增发版前「干净离线环境」自动化冒烟验收**：
+  - `tools/build_app.py` 升级 `smoke()`（支持 `--smoke-only`），在隔离的空 `NEOS75_HOME` + 断网代理 + 无工具链沙盒里，对打包产物自动验收 `neos75d` 冷启动/API/优雅退出、内置预编译补丁与 Zadig 探测、刷机第 1 步离线通过及降级断网不触发 `WinError 32`。
+
 ## [1.5.0] - 2026-12-09
 
 ### 应用内一键自动下载升级并重启
