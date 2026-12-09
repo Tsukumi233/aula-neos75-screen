@@ -303,6 +303,7 @@ async function copyDiagnosticReport() {
   }
   const text = buildDiagnosticReport({
     info: S.info,
+    appSettings: S.appSettings,
     status: S.status,
     logs: S.logs,
     kbState: typeof KB !== "undefined" ? KB.state : null,
@@ -1124,19 +1125,49 @@ function jumpToUpdateSection() {
   updateHighlightTimer = setTimeout(() => sec.classList.remove("update-highlight"), 1800);
 }
 
+function currentUpdateChannel() {
+  const ch = (S.appSettings && S.appSettings.updateChannel) || (S.info && S.info.updateChannel);
+  return ch === "beta" ? "beta" : "stable";
+}
+
+function renderUpdateChannelControls() {
+  const wrap = $("#s-update-channel");
+  if (!wrap) return;
+  const ch = currentUpdateChannel();
+  const busy = !!(S.updateProgress && S.updateProgress.active);
+  for (const btn of $$("#s-update-channel button[data-channel]")) {
+    const active = btn.dataset.channel === ch;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-checked", String(active));
+    btn.disabled = busy;
+  }
+  const desc = $("#s-update-channel-desc");
+  if (desc) {
+    const autoHint = S.appSettings && S.appSettings.updateChannelAuto && ch === "beta"
+      ? "（当前因安装测试版自动跟随，升至正式版后将自动回归；也可在此手动固定）"
+      : "";
+    desc.textContent = `正式版稳定优先；测试版（Pre-release）可提前体验新功能并接收预发布修复，正式版发布后自动无缝升级${autoHint}`;
+  }
+}
+
 function renderUpdateState(info) {
-  if (info) S.updateInfo = info;
+  if (info !== undefined) S.updateInfo = info;
   const u = S.updateInfo;
   const p = S.updateProgress;
   const busy = !!(p && p.active);
   const ver = (u && u.current) || (S.info && S.info.version) || "—";
+  const currentIsPre = (u && typeof u.currentIsPrerelease === "boolean")
+    ? u.currentIsPrerelease
+    : !!(S.info && S.info.isPrerelease) || /-[0-9A-Za-z]/.test(String(ver));
+  const channel = (u && u.channel) || currentUpdateChannel();
   const hasUpdate = !!(u && u.hasUpdate);
+  const isPreUpdate = !!(u && u.isPrerelease);
   const badge = $("#nav-update-badge");
   if (badge) {
     badge.classList.toggle("hidden", !hasUpdate && !busy);
     if (busy && p.state === "downloading") badge.textContent = p.total > 0 ? `${Math.round(p.percent || 0)}%` : "下载中";
     else if (busy && (p.state === "verifying" || p.state === "installing")) badge.textContent = "更新中";
-    else if (hasUpdate && u.latest) badge.textContent = `v${u.latest}`;
+    else if (hasUpdate && u.latest) badge.textContent = isPreUpdate ? "测试" : `v${u.latest}`;
     else badge.textContent = "新";
   }
   const tbBtn = $("#tb-update"), tbTxt = $("#tb-update-text");
@@ -1149,18 +1180,24 @@ function renderUpdateState(info) {
       tbTxt.textContent = "正在安装更新…";
       tbBtn.title = "正在校验并安装更新";
     } else if (hasUpdate && u.latest) {
-      tbTxt.textContent = `发现新版本 v${u.latest}`;
-      tbBtn.title = `当前 v${ver}，检测到新版本 v${u.latest}，点击前往更新`;
+      const kind = isPreUpdate ? "测试版" : "新版本";
+      tbTxt.textContent = `发现${kind} v${u.latest}`;
+      tbBtn.title = `当前 v${ver}，检测到${kind} v${u.latest}，点击前往更新`;
     }
   }
+  renderUpdateChannelControls();
   const vEl = $("#s-version");
   if (!vEl) return;
   vEl.textContent = `v${ver}`;
+  const vCh = $("#s-version-channel");
+  if (vCh) vCh.classList.toggle("hidden", !currentIsPre);
   const st = $("#s-update-status"), chk = $("#s-check-update"), inst = $("#s-install-update");
   const cancelBtn = $("#s-cancel-update"), dl = $("#s-download-update"), rn = $("#s-release-notes"), notes = $("#s-update-notes");
   if (chk) chk.disabled = busy;
   if (!u) {
-    st.textContent = "点击检查 GitHub Releases 最新版本";
+    st.textContent = channel === "beta"
+      ? "当前为测试版通道，点击检查 GitHub Releases 最新测试版与正式版"
+      : "当前为正式版通道，点击检查 GitHub Releases 最新正式版";
     inst.classList.add("hidden"); cancelBtn.classList.add("hidden");
     dl.classList.add("hidden"); rn.classList.add("hidden"); notes.classList.add("hidden");
     return;
@@ -1173,11 +1210,13 @@ function renderUpdateState(info) {
   }
   if (u.hasUpdate) {
     const sizeHint = u.assetSize ? ` · ${formatBytesMb(u.assetSize)}` : "";
-    st.textContent = `发现新版本 v${u.latest}（当前 v${u.current}）${u.assetName ? ` · ${u.assetName}${sizeHint}` : ""}`;
+    const targetKind = isPreUpdate ? "测试版" : (currentIsPre ? "正式版" : "新版本");
+    st.textContent = `发现${targetKind} v${u.latest}（当前 v${u.current}）${u.assetName ? ` · ${u.assetName}${sizeHint}` : ""}`;
     const canAuto = !!u.canAutoUpdate;
+    inst.textContent = isPreUpdate ? "更新至测试版并重启" : (currentIsPre ? "升级至正式版并重启" : "一键更新并重启");
     inst.classList.toggle("hidden", !canAuto || busy);
     cancelBtn.classList.toggle("hidden", !(busy && p.state === "downloading"));
-    dl.textContent = canAuto ? "浏览器下载" : "下载新版本";
+    dl.textContent = canAuto ? "浏览器下载" : (isPreUpdate ? "下载测试版" : "下载新版本");
     dl.classList.toggle("primary", !canAuto);
     dl.classList.toggle("ghost", canAuto);
     dl.classList.toggle("hidden", !u.downloadUrl || busy);
@@ -1187,8 +1226,19 @@ function renderUpdateState(info) {
     const summary = (bulletLines.length ? bulletLines : rawLines).slice(0, 4).join("\n");
     if (summary) { notes.textContent = summary; notes.classList.remove("hidden"); }
     else notes.classList.add("hidden");
+  } else if (u.aheadOfStable) {
+    st.textContent = `当前运行测试版 v${u.current}（正式版通道最新为 v${u.latest}）；将在更高正式版发布后自动更新`;
+    inst.classList.add("hidden"); cancelBtn.classList.add("hidden");
+    dl.textContent = "浏览器下载正式版";
+    dl.classList.remove("primary");
+    dl.classList.add("ghost");
+    dl.classList.toggle("hidden", !u.downloadUrl || busy);
+    rn.classList.remove("hidden");
+    notes.classList.add("hidden");
   } else {
-    st.textContent = `已是最新版本（v${u.current}）`;
+    st.textContent = channel === "beta"
+      ? (currentIsPre ? `已是最新测试版（v${u.current}）` : `已是最新版本（v${u.current}，测试版通道暂无更新）`)
+      : `已是最新正式版（v${u.current}）`;
     inst.classList.add("hidden"); cancelBtn.classList.add("hidden");
     dl.classList.add("hidden"); rn.classList.remove("hidden"); notes.classList.add("hidden");
   }
@@ -1256,7 +1306,8 @@ async function runUpdateCheck({ force = false, quiet = false } = {}) {
     renderUpdateState(info);
     if (!quiet) {
       if (info.error) toast(`检查更新失败：${info.error}`, true);
-      else if (info.hasUpdate) toast(`发现新版本 v${info.latest}`);
+      else if (info.hasUpdate) toast(`发现${info.isPrerelease ? "测试版" : "新版本"} v${info.latest}`);
+      else if (info.aheadOfStable) toast(`当前测试版 v${info.current} 高于正式版 v${info.latest}，将在更高正式版发布后更新`);
       else toast(`当前已是最新版本 v${info.current}`);
     }
     return info;
@@ -1276,6 +1327,7 @@ async function openSettings() {
   $("#s-autostart").checked = S.info.autostartSupported && !!appSettings.autostart;
   $("#s-tray").checked = !!appSettings.closeToTray;
   $("#s-auto-check-updates").checked = appSettings.autoCheckUpdates !== false;
+  renderUpdateChannelControls();
   $("#s-run").checked = !!settings.run_on_start;
   $("#s-interval").value = settings.interval;
   $("#s-quality").value = settings.quality;
@@ -2120,6 +2172,20 @@ function wire() {
       runUpdateCheck({ force: false, quiet: true }).catch(() => {});
     }
   };
+  for (const btn of $$("#s-update-channel button[data-channel]")) {
+    btn.onclick = async () => {
+      if (S.updateProgress && S.updateProgress.active) return;
+      const ch = btn.dataset.channel === "beta" ? "beta" : "stable";
+      const prev = currentUpdateChannel();
+      const wasAuto = !!(S.appSettings && S.appSettings.updateChannelAuto);
+      if (ch === prev && !wasAuto) return;
+      S.appSettings = await window.neos.setAppSettings({ updateChannel: ch });
+      if (ch !== prev) renderUpdateState(null);
+      else renderUpdateChannelControls();
+      toast(ch === "beta" ? "已切换至测试版通道（Pre-release）" : "已切换至正式版通道");
+      runUpdateCheck({ force: true, quiet: false }).catch(() => {});
+    };
+  }
   $("#tb-update").onclick = () => jumpToUpdateSection();
   $("#s-run").onchange = e => saveSetting({ run_on_start: e.target.checked });
   $("#s-interval").onchange = e => saveSetting({ interval: Number(e.target.value) });

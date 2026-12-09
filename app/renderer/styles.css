@@ -626,6 +626,7 @@ button.pill:disabled { opacity: .45; cursor: default; }
 .card .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chip { height: 20px; padding: 0 8px; border-radius: 10px; border: 1px solid var(--line); font-size: 11px; line-height: 18px; color: var(--dim); background: var(--inset); }
 .chip.on { border-color: var(--accent-border); color: var(--accent-text); background: var(--accent-soft); }
+.chip.beta { border-color: var(--warn-border); color: var(--warn); background: var(--warn-bg); }
 .card .add { height: 26px; font-size: 12.5px; padding: 0 12px; }
 .loading { position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, .07) 50%, transparent 70%) #101216;
   background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }

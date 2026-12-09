@@ -12,7 +12,7 @@ const https = require("https");
 const { pathToFileURL } = require("url");
 const { spawn, execFileSync } = require("child_process");
 const { createFlasher } = require(path.join(__dirname, "main", "flasher"));
-const { createUpdater } = require(path.join(__dirname, "main", "updater"));
+const { createUpdater, isPrereleaseVersion, resolveUpdateChannel } = require(path.join(__dirname, "main", "updater"));
 const { ensurePackagedCustomDir } = require(path.join(__dirname, "main", "custom-dir"));
 
 const MAC = process.platform === "darwin";
@@ -85,23 +85,39 @@ function applyWindowTheme(pref) {
 }
 
 // --- app settings (window/tray/theme/update behaviour; the service has its own settings.json) ---------
-/** @returns {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean }} */
-function readAppSettings() {
-  /** @type {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean }} */
-  const defaults = { closeToTray: true, theme: "hades", autoCheckUpdates: true };
+function readSavedAppSettingsFile() {
   try {
     const parsed = JSON.parse(fs.readFileSync(appSettingsPath(), "utf8"));
-    return {
-      closeToTray: typeof parsed.closeToTray === "boolean" ? parsed.closeToTray : defaults.closeToTray,
-      theme: typeof parsed.theme === "string" ? parsed.theme : defaults.theme,
-      autoCheckUpdates: typeof parsed.autoCheckUpdates === "boolean" ? parsed.autoCheckUpdates : defaults.autoCheckUpdates,
-    };
-  } catch { return defaults; }
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch { return {}; }
 }
-/** @param {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean }} s */
+/** @returns {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel: UpdateChannel, updateChannelAuto: boolean }} */
+function readAppSettings() {
+  const defaults = { closeToTray: true, theme: /** @type {ThemePref} */ ("hades"), autoCheckUpdates: true };
+  const parsed = readSavedAppSettingsFile();
+  const hasExplicitChannel = parsed.updateChannel === "stable" || parsed.updateChannel === "beta";
+  const updateChannel = resolveUpdateChannel(hasExplicitChannel ? parsed.updateChannel : null, app.getVersion());
+  return {
+    closeToTray: typeof parsed.closeToTray === "boolean" ? parsed.closeToTray : defaults.closeToTray,
+    theme: typeof parsed.theme === "string" ? /** @type {ThemePref} */ (parsed.theme) : defaults.theme,
+    autoCheckUpdates: typeof parsed.autoCheckUpdates === "boolean" ? parsed.autoCheckUpdates : defaults.autoCheckUpdates,
+    updateChannel,
+    updateChannelAuto: !hasExplicitChannel,
+  };
+}
+/** @param {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel?: UpdateChannel }} s */
 function writeAppSettings(s) {
+  /** @type {Record<string, unknown>} */
+  const out = {
+    closeToTray: s.closeToTray,
+    theme: s.theme,
+    autoCheckUpdates: s.autoCheckUpdates,
+  };
+  if (s.updateChannel === "stable" || s.updateChannel === "beta") {
+    out.updateChannel = s.updateChannel;
+  }
   fs.mkdirSync(dataDir(), { recursive: true });
-  fs.writeFileSync(appSettingsPath(), JSON.stringify(s, null, 2));
+  fs.writeFileSync(appSettingsPath(), JSON.stringify(out, null, 2));
 }
 
 // --- service ---------------------------------------------------------------------------------------------
@@ -370,6 +386,7 @@ const updater = createUpdater({
   getWindow: () => win,
   setQuitting: val => { quitting = val; },
   setInstallingUpdate: val => { installingUpdate = val; },
+  getUpdateChannel: () => readAppSettings().updateChannel,
   onUpdateStatusChange: () => refreshTrayMenu(),
   onUpdateProgressChange: () => refreshTrayMenu(),
   onInstallFailed: () => recoverServiceAfterFailedUpdate(),
@@ -381,6 +398,7 @@ const {
   RELEASES_PAGE,
   canonicalReleaseUrl,
   getUpdateCache,
+  invalidateUpdateCache,
   snapshotUpdateJob,
   checkForUpdates,
   cancelInAppUpdate,
@@ -534,8 +552,9 @@ function refreshTrayMenu() {
     items.push({ label, click: openUpdateView });
     tray.setToolTip(`${baseTip} · ${label}`);
   } else if (u && u.hasUpdate && u.latest) {
-    items.push({ label: `发现新版本 v${u.latest}（查看更新）`, click: openUpdateView });
-    tray.setToolTip(`${baseTip} · 发现新版本 v${u.latest}`);
+    const kind = u.isPrerelease ? "测试版" : "新版本";
+    items.push({ label: `发现${kind} v${u.latest}（查看更新）`, click: openUpdateView });
+    tray.setToolTip(`${baseTip} · 发现${kind} v${u.latest}`);
   } else {
     tray.setToolTip(baseTip);
   }
@@ -567,7 +586,8 @@ ipcMain.handle("info", async () => {
   const justUpdated = pendingUpdatedNotice;
   pendingUpdatedNotice = false;
   return { service, fakeRequested: FAKE, root: ROOT, art: fs.existsSync(ART) ? pathToFileURL(ART).href : null,
-           version: app.getVersion(), dataDir: dataDir(), skillFile, apiDoc, customDir,
+           version: app.getVersion(), isPrerelease: isPrereleaseVersion(app.getVersion()),
+           updateChannel: readAppSettings().updateChannel, dataDir: dataDir(), skillFile, apiDoc, customDir,
            autostartSupported: !MAC || PACKAGED, shots: !!SHOTS, justUpdated, updateInfo: getUpdateCache(),
            updateProgress: snapshotUpdateJob() };
 });
@@ -675,22 +695,36 @@ ipcMain.handle("pick-folder", async () => {
 });
 ipcMain.handle("app-settings", () => ({ ...readAppSettings(), autostart: app.getLoginItemSettings({ args: ["--hidden"] }).openAtLogin }));
 ipcMain.handle("set-app-settings", (_e, changes) => {
-  const s = { ...readAppSettings() };
+  const prev = readAppSettings();
+  const raw = readSavedAppSettingsFile();
+  /** @type {UpdateChannel | undefined} */
+  let explicitChannel = (raw.updateChannel === "stable" || raw.updateChannel === "beta") ? raw.updateChannel : undefined;
+  let channelChanged = false;
+  const s = {
+    closeToTray: prev.closeToTray,
+    theme: prev.theme,
+    autoCheckUpdates: prev.autoCheckUpdates,
+  };
   if (typeof changes.closeToTray === "boolean") s.closeToTray = changes.closeToTray;
   if (typeof changes.autoCheckUpdates === "boolean") s.autoCheckUpdates = changes.autoCheckUpdates;
   if (typeof changes.theme === "string" && (changes.theme === "auto" || Object.prototype.hasOwnProperty.call(THEME_CHROME, changes.theme))) {
     s.theme = /** @type {ThemePref} */ (changes.theme);
     applyWindowTheme(s.theme);
   }
-  writeAppSettings(s);
+  if ((changes.updateChannel === "stable" || changes.updateChannel === "beta") && !snapshotUpdateJob().active) {
+    explicitChannel = changes.updateChannel;
+    channelChanged = prev.updateChannel !== changes.updateChannel;
+  }
+  writeAppSettings(explicitChannel ? { ...s, updateChannel: explicitChannel } : s);
   if (typeof changes.autoCheckUpdates === "boolean") syncAutoUpdateSchedule();
+  if (channelChanged) invalidateUpdateCache();
   if (typeof changes.autostart === "boolean" && !SHOTS) {
     // starts this app hidden in the tray at login; the app starts the service
     const exe = process.execPath, appArgs = app.isPackaged ? ["--hidden"] : [path.resolve(__dirname), "--hidden"];
     if (MAC && PACKAGED) app.setLoginItemSettings({ openAtLogin: changes.autostart });
     else if (!MAC) app.setLoginItemSettings({ openAtLogin: changes.autostart, path: exe, args: appArgs });
   }
-  return { ...s, autostart: app.getLoginItemSettings({ args: app.isPackaged ? ["--hidden"] : [path.resolve(__dirname), "--hidden"] }).openAtLogin };
+  return { ...readAppSettings(), autostart: app.getLoginItemSettings({ args: app.isPackaged ? ["--hidden"] : [path.resolve(__dirname), "--hidden"] }).openAtLogin };
 });
 ipcMain.handle("apply-theme-chrome", (_e, theme) => { applyWindowTheme(theme); });
 ipcMain.handle("show-item", (_e, p) => shell.showItemInFolder(p));

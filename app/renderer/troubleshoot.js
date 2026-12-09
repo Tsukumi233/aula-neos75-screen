@@ -491,17 +491,22 @@ function filterFaqItems(query, category = "all") {
 
 /**
  * Build a concise, copy-ready Chinese/plain-text diagnostic summary for bug reports.
- * @param {{ info?: any, status?: any, logs?: Array<{ time?: number, message?: string }>, kbError?: string | null, kbState?: any, platform?: string }} ctx
+ * @param {{ info?: any, appSettings?: any, status?: any, logs?: Array<{ time?: number, message?: string }>, kbError?: string | null, kbState?: any, platform?: string }} ctx
  */
 function buildDiagnosticReport(ctx) {
   const info = (ctx && ctx.info) || {};
+  const appSettings = (ctx && ctx.appSettings) || null;
   const st = (ctx && ctx.status) || {};
   const d = st.device || {};
   const r = st.runner || {};
   const diag = diagnoseScreenIssue(st);
+  const channel = (appSettings && appSettings.updateChannel) || info.updateChannel || null;
+  const channelLabel = channel === "beta"
+    ? `测试版${appSettings && appSettings.updateChannelAuto ? "（随安装包自动）" : ""}`
+    : (channel === "stable" ? "正式版" : null);
   const lines = [
     "=== Neos75 屏幕诊断信息 ===",
-    `应用版本: ${info.version || "unknown"}`,
+    `应用版本: ${info.version || "unknown"}${channelLabel ? ` | 更新通道: ${channelLabel}` : ""}`,
     `平台: ${ctx && ctx.platform ? ctx.platform : "unknown"}`,
     `模拟模式: ${st.service && st.service.fake ? "是 (--fake)" : "否"}`,
     `设备状态: ${d.state || "—"} | 型号: ${d.model || "—"} | 构建: ${d.build || "—"} | 实时协议: ${d.realtime === true ? "已解锁" : d.realtime === false ? "原厂固件(false)" : "未知"}`,

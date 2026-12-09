@@ -34,6 +34,13 @@ cd app && npm run shots       # GUI screenshots into app/screenshots
 # Installer -> app/dist/Neos75Screen-Setup-<version>.exe (bundles Python, the SDK and the pages)
 sdk/.venv/Scripts/python tools/build_app.py
 
+# Release & pre-release workflow (use -beta.N so electron-updater graduates cleanly to stable; publish previews by default)
+sdk/.venv/Scripts/python tools/release.py status
+sdk/.venv/Scripts/python tools/release.py bump beta --minor       # 1.7.5 -> 1.8.0-beta.1 (or next beta.N)
+sdk/.venv/Scripts/python tools/release.py bump promote            # 1.8.0-beta.N -> 1.8.0
+sdk/.venv/Scripts/python tools/release.py check --check-dist
+sdk/.venv/Scripts/python tools/release.py publish --execute       # enforces --prerelease for beta, --latest for stable; add --upload-only on 2nd OS
+
 # The running service (always --json for agents; exit 3 = service not running)
 sdk/.venv/Scripts/neos75ctl status --json
 ```

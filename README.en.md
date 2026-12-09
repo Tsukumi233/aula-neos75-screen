@@ -27,7 +27,7 @@ Download the latest installer from [**GitHub Releases**](https://github.com/Tsuk
   ```bash
   xattr -cr /Applications/Neos75Screen.app
   ```
-- **One-Click In-App Auto-Update**: The desktop app checks GitHub Releases quietly at startup and shows a badge on **Settings** when a new release is out. Click **One-Click Update & Restart** in **Settings** to stream-download the new release, verify its SHA-256 checksum, cleanly stop `neos75d`, silently upgrade in place, and relaunch into the new version automatically.
+- **One-Click In-App Auto-Update & Pre-release Channel**: The desktop app checks GitHub Releases quietly at startup and shows an update indicator when a newer release is out. Click **One-Click Update & Restart** in **Settings** to delta-download via `electron-updater` (`.blockmap`), verify SHA-512, cleanly stop `neos75d`, silently upgrade in place, and relaunch automatically. To try upcoming features or verify fixes early, switch **Settings → Update Channel** to **Beta (Pre-release)** (`vX.Y.Z-beta.N`); once the stable release ships, beta builds graduate seamlessly, and switching back to **Stable** never forces an unsafe downgrade.
 
 ### 2. Plug In & Configure Keyboard (Zero Risk, No Firmware Change Needed)
 

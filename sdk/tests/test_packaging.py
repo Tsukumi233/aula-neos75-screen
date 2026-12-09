@@ -244,6 +244,32 @@ def test_build_app_verifies_electron_updater_manifests(tmp_path):
     bm.write_bytes(b"not-gzip")
     with pytest.raises(RuntimeError, match="blockmap"):
         mod.verify_updater_artifacts(dist, res, version)
+    bm.write_bytes(gzip.compress(json.dumps({"version": "2", "files": [{"name": "file", "offset": 0, "sizes": [10]}]}).encode("utf-8")))
+
+    # Reject hardcoded channel in app-update.yml (breaks runtime stable/beta channel switching)
+    (res / "app-update.yml").write_text(valid_cfg + "channel: beta\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="channel"):
+        mod.verify_updater_artifacts(dist, res, version)
+    (res / "app-update.yml").write_text(valid_cfg, encoding="utf-8")
+
+    # Prerelease (-beta.1) requires matching beta.yml alongside latest.yml
+    beta_ver = "1.8.0-beta.1"
+    beta_exe = dist / f"Neos75Screen-Setup-{beta_ver}.exe"
+    beta_exe.write_bytes(payload)
+    (dist / f"{beta_exe.name}.blockmap").write_bytes(bm.read_bytes())
+    beta_latest = valid_latest.replace(version, beta_ver)
+    (dist / "latest.yml").write_text(beta_latest, encoding="utf-8")
+    with pytest.raises(RuntimeError, match="beta.yml"):
+        mod.verify_updater_artifacts(dist, res, beta_ver)
+    (dist / "beta.yml").write_text(beta_latest + "# tampered\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="differs"):
+        mod.verify_updater_artifacts(dist, res, beta_ver)
+    (dist / "beta.yml").write_text(beta_latest, encoding="utf-8")
+    mod.verify_updater_artifacts(dist, res, beta_ver)
+
+    # Reject unsupported prerelease prefix (-rc.1) incompatible with electron-updater GitHubProvider
+    with pytest.raises(RuntimeError, match="unsupported prerelease channel"):
+        mod.verify_updater_artifacts(dist, res, "1.8.0-rc.1")
 
 
 def test_build_app_verify_slim_bundle_rejects_heavy_deps(tmp_path):
@@ -275,3 +301,102 @@ def test_build_app_verify_slim_bundle_rejects_heavy_deps(tmp_path):
     (sp / "soundcard").mkdir()
     with pytest.raises(RuntimeError, match="soundcard"):
         mod.verify_slim_bundle(unpacked)
+
+
+def test_release_tool_version_bumps_lockfile_sync_and_gh_safeguards(tmp_path):
+    """tools/release.py handles beta/promote bumps, preserves CRLF without touching deps, and enforces --prerelease."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("release_mod", library.ROOT / "tools" / "release.py")
+    assert spec and spec.loader
+    rel = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rel)
+
+    # Version transitions
+    assert rel.compute_next_version("1.7.5", "beta") == "1.7.6-beta.1"
+    assert rel.compute_next_version("1.7.5", "beta", minor=True) == "1.8.0-beta.1"
+    assert rel.compute_next_version("1.7.5", "beta", major=True) == "2.0.0-beta.1"
+    assert rel.compute_next_version("1.8.0-beta.1", "beta") == "1.8.0-beta.2"
+    assert rel.compute_next_version("1.8.0-beta.2", "promote") == "1.8.0"
+    assert rel.compute_next_version("1.7.5", "patch") == "1.7.6"
+    assert rel.compute_next_version("1.7.5", "minor") == "1.8.0"
+    assert rel.compute_next_version("1.7.5", "v1.8.0-beta.1") == "1.8.0-beta.1"
+
+    with pytest.raises(ValueError, match="已是正式版"):
+        rel.compute_next_version("1.7.5", "promote")
+    with pytest.raises(ValueError, match="promote"):
+        rel.compute_next_version("1.8.0-beta.1", "patch")
+    with pytest.raises(ValueError, match="不支持的预发布通道前缀"):
+        rel.compute_next_version("1.7.5", "1.8.0-rc.1")
+
+    # Lockfile sync preserves CRLF and never mutates third-party package sharing the same version string
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    pkg_crlf = '{\r\n  "name": "neos75-screen-app",\r\n  "version": "1.7.5"\r\n}\r\n'
+    lock_crlf = (
+        '{\r\n'
+        '  "name": "neos75-screen-app",\r\n'
+        '  "version": "1.7.5",\r\n'
+        '  "lockfileVersion": 3,\r\n'
+        '  "packages": {\r\n'
+        '    "": {\r\n'
+        '      "name": "neos75-screen-app",\r\n'
+        '      "version": "1.7.5"\r\n'
+        '    },\r\n'
+        '    "node_modules/some-dep": {\r\n'
+        '      "version": "1.7.5"\r\n'
+        '    }\r\n'
+        '  }\r\n'
+        '}\r\n'
+    )
+    (app_dir / "package.json").write_bytes(pkg_crlf.encode("utf-8"))
+    (app_dir / "package-lock.json").write_bytes(lock_crlf.encode("utf-8"))
+
+    changed = rel.update_package_versions(app_dir, "1.8.0-beta.1")
+    assert len(changed) == 2
+    new_pkg_raw = (app_dir / "package.json").read_bytes()
+    new_lock_raw = (app_dir / "package-lock.json").read_bytes()
+    assert b"\r\n" in new_pkg_raw and new_pkg_raw.count(b"\r\n") == new_pkg_raw.count(b"\n")
+    assert b"\r\n" in new_lock_raw and new_lock_raw.count(b"\r\n") == new_lock_raw.count(b"\n")
+    parsed_lock = json.loads(new_lock_raw.decode("utf-8"))
+    assert parsed_lock["version"] == "1.8.0-beta.1"
+    assert parsed_lock["packages"][""]["version"] == "1.8.0-beta.1"
+    assert parsed_lock["packages"]["node_modules/some-dep"]["version"] == "1.7.5"
+
+    # gh publish command hard safeguards: prerelease NEVER gets --latest; stable NEVER gets --prerelease
+    beta_assets = rel.expected_release_assets(app_dir / "dist", "1.8.0-beta.1", "win32")
+    assert [p.name for p in beta_assets] == [
+        "Neos75Screen-Setup-1.8.0-beta.1.exe",
+        "Neos75Screen-Setup-1.8.0-beta.1.exe.blockmap",
+        "latest.yml",
+        "beta.yml",
+    ]
+    cmd_beta = rel.build_gh_publish_command("1.8.0-beta.1", beta_assets)
+    assert "--prerelease" in cmd_beta and "--latest" not in cmd_beta
+
+    stable_assets = rel.expected_release_assets(app_dir / "dist", "1.8.0", "win32")
+    assert [p.name for p in stable_assets] == [
+        "Neos75Screen-Setup-1.8.0.exe",
+        "Neos75Screen-Setup-1.8.0.exe.blockmap",
+        "latest.yml",
+    ]
+    cmd_stable = rel.build_gh_publish_command("1.8.0", stable_assets)
+    assert "--latest" in cmd_stable and "--prerelease" not in cmd_stable
+
+    cmd_upload = rel.build_gh_publish_command("1.8.0-beta.1", beta_assets, upload_only=True)
+    assert cmd_upload[:4] == ["gh", "release", "upload", "v1.8.0-beta.1"]
+    assert "--clobber" in cmd_upload
+
+    # Readiness checks: beta without CHANGELOG warns; stable without CHANGELOG fails
+    (tmp_path / "CHANGELOG.md").write_text("# 更新日志\n\n## [1.7.5] - 2026-12-10\n\n- old\n", encoding="utf-8")
+    errs_beta, warns_beta = rel.check_release_readiness(tmp_path, platform_name="darwin", check_dist=False)
+    assert errs_beta == [] and any("CHANGELOG.md" in w for w in warns_beta)
+
+    rel.update_package_versions(app_dir, "1.8.0")
+    errs_stable, _ = rel.check_release_readiness(tmp_path, platform_name="darwin", check_dist=False)
+    assert any("CHANGELOG.md" in e for e in errs_stable)
+
+    (tmp_path / "CHANGELOG.md").write_text("# 更新日志\n\n## [1.8.0] - 2026-12-12\n\n- 正式版更新\n", encoding="utf-8")
+    assert rel.extract_changelog_section(tmp_path / "CHANGELOG.md", "1.8.0") == "- 正式版更新"
+    errs_ok, _ = rel.check_release_readiness(tmp_path, platform_name="darwin", check_dist=False)
+    assert errs_ok == []

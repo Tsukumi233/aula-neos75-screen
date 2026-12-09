@@ -6,6 +6,7 @@
 const REPO_SLUG = "Tsukumi233/aula-neos75-screen";
 const RELEASES_PAGE = `https://github.com/${REPO_SLUG}/releases`;
 const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO_SLUG}/releases/latest`;
+const RELEASES_LIST_API = `https://api.github.com/repos/${REPO_SLUG}/releases?per_page=20`;
 const SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
 /** @param {string} v */
@@ -16,6 +17,23 @@ function parseSemver(v) {
     nums: [BigInt(m[1]), BigInt(m[2]), BigInt(m[3])],
     pre: m[4] ? m[4].split(".") : [],
   };
+}
+
+/** @param {unknown} v @returns {boolean} */
+function isPrereleaseVersion(v) {
+  const parsed = parseSemver(String(v || ""));
+  return !!(parsed && parsed.pre.length > 0);
+}
+
+/**
+ * Resolve effective update channel: explicit setting takes precedence, otherwise infer from current build.
+ * @param {unknown} channel
+ * @param {string} [currentVersion]
+ * @returns {UpdateChannel}
+ */
+function resolveUpdateChannel(channel, currentVersion) {
+  if (channel === "stable" || channel === "beta") return channel;
+  return isPrereleaseVersion(currentVersion) ? "beta" : "stable";
 }
 
 /**
@@ -127,7 +145,7 @@ function isMetadataFallbackError(err) {
     return true;
   }
   const msg = String(err.message || err);
-  if (/Cannot find latest[^\n]*\.yml/i.test(msg) || /ERR_UPDATER_CHANNEL_FILE_NOT_FOUND/i.test(msg)) {
+  if (/Cannot find [a-z0-9_.-]+\.yml/i.test(msg) || /ERR_UPDATER_CHANNEL_FILE_NOT_FOUND/i.test(msg)) {
     return true;
   }
   if (err.code === "ENOENT" && /app-update\.yml/i.test(msg)) {
@@ -168,7 +186,7 @@ function formatUpdaterError(err) {
     return "安装包签名校验未通过，请前往 Releases 页面手动下载";
   }
   if (/ERR_UPDATER_LATEST_VERSION_NOT_FOUND|ERR_UPDATER_NO_PUBLISHED_VERSIONS/i.test(combined)) {
-    return "未获取到 GitHub 正式版本信息，请稍后重试";
+    return "未获取到 GitHub 发布版本信息，请稍后重试";
   }
   if (/ERR_UPDATER_WEB_INSTALLER_DISABLED/i.test(combined)) {
     return "不支持在线引导安装器，请改用浏览器下载完整安装包";
@@ -209,7 +227,8 @@ function formatUpdaterError(err) {
  * @param {() => import("electron").BrowserWindow | null} deps.getWindow
  * @param {(val: boolean) => void} deps.setQuitting
  * @param {(val: boolean) => void} [deps.setInstallingUpdate]
- * @param {(info: UpdateInfo) => void} [deps.onUpdateStatusChange]
+ * @param {() => UpdateChannel} [deps.getUpdateChannel]
+ * @param {(info: UpdateInfo | null) => void} [deps.onUpdateStatusChange]
  * @param {(prog: UpdateProgress) => void} [deps.onUpdateProgressChange]
  * @param {(err: unknown) => void} [deps.onInstallFailed]
  * @param {((url: string, timeoutMs?: number, redirects?: number) => Promise<any>) | undefined} [deps.callFetchJsonHttps]
@@ -219,7 +238,7 @@ function createUpdater(deps) {
   const {
     app, fs, path, https, net, processObj,
     WINDOWS, MAC, PACKAGED, FAKE, SHOTS, dataDir, isFirmwareLockActive, isFirmwareBusy, stopService,
-    getWindow, setQuitting, setInstallingUpdate, onUpdateStatusChange, onUpdateProgressChange,
+    getWindow, setQuitting, setInstallingUpdate, getUpdateChannel, onUpdateStatusChange, onUpdateProgressChange,
     onInstallFailed, callFetchJsonHttps, loadAutoUpdater,
   } = deps;
   const os = require("os");
@@ -228,6 +247,10 @@ function createUpdater(deps) {
   let updateCache = null;
   /** @type {Promise<UpdateInfo> | null} */
   let inFlightCheck = null;
+  /** @type {UpdateChannel | null} */
+  let inFlightChannel = null;
+  let inFlightSeq = 0;
+  let checkSeq = 0;
   /** @type {any} */
   let configuredUpdater = null;
   /** @type {(new () => { cancel: () => void, cancelled?: boolean }) | null} */
@@ -250,6 +273,27 @@ function createUpdater(deps) {
   };
 
   const CACHE_TTL_MS = 10 * 60 * 1000;
+
+  /** @param {unknown} [override] @returns {UpdateChannel} */
+  function activeChannel(override) {
+    if (override === "stable" || override === "beta") return override;
+    if (typeof getUpdateChannel === "function") {
+      return resolveUpdateChannel(getUpdateChannel(), app.getVersion());
+    }
+    return resolveUpdateChannel(null, app.getVersion());
+  }
+
+  /** @param {{ notify?: boolean }} [opts] */
+  function invalidateUpdateCache({ notify = true } = {}) {
+    checkSeq += 1;
+    updateCache = null;
+    inFlightCheck = null;
+    inFlightChannel = null;
+    inFlightSeq = 0;
+    if (notify && onUpdateStatusChange) {
+      try { onUpdateStatusChange(null); } catch { /* ignore */ }
+    }
+  }
 
   function checkFirmwareBusy() {
     return !!(isFirmwareLockActive() || (isFirmwareBusy && isFirmwareBusy()));
@@ -405,7 +449,7 @@ function createUpdater(deps) {
     au.autoInstallOnAppQuit = false;
     au.autoRunAppAfterInstall = true;
     au.disableWebInstaller = true;
-    au.allowPrerelease = false;
+    au.allowPrerelease = activeChannel() === "beta";
     au.allowDowngrade = false;
     au.logger = updaterLogger;
 
@@ -582,16 +626,53 @@ function createUpdater(deps) {
     return fetchJsonViaNodeHttps(url, timeoutMs, redirects);
   }
 
-  /** @param {string} current @returns {Promise<UpdateInfo>} */
-  async function checkViaGitHubApi(current) {
+  /**
+   * Pick the highest valid SemVer non-draft release from GitHub's /releases list.
+   * @param {unknown} list
+   */
+  function selectLatestReleaseFromList(list) {
+    if (!Array.isArray(list)) throw new Error("远端发布列表格式无效");
+    /** @type {any} */
+    let best = null;
+    for (const rel of list) {
+      if (!rel || typeof rel !== "object" || rel.draft) continue;
+      const tag = typeof rel.tag_name === "string" ? rel.tag_name.trim() : "";
+      if (!parseSemver(tag)) continue;
+      if (!best) {
+        best = rel;
+        continue;
+      }
+      const cmp = compareSemver(tag, String(best.tag_name || ""));
+      if (cmp !== null && cmp > 0) best = rel;
+    }
+    return best;
+  }
+
+  /** @param {string} current @param {UpdateChannel} channel @returns {Promise<UpdateInfo>} */
+  async function checkViaGitHubApi(current, channel) {
     const fetcher = callFetchJsonHttps || fetchJsonHttps;
-    const rel = await fetcher(LATEST_RELEASE_API);
+    let rel;
+    if (channel === "beta") {
+      const list = await fetcher(RELEASES_LIST_API);
+      rel = selectLatestReleaseFromList(list);
+      if (!rel) {
+        const err = Object.assign(new Error("未找到可用的 GitHub 发布版本"), { code: "ERR_UPDATER_NO_PUBLISHED_VERSIONS" });
+        throw err;
+      }
+    } else {
+      rel = await fetcher(LATEST_RELEASE_API);
+      if (!rel || typeof rel !== "object" || rel.draft) {
+        throw new Error("未获取到有效的 GitHub 正式版本信息");
+      }
+    }
     const rawTag = typeof rel.tag_name === "string" ? rel.tag_name.trim() : "";
     const parsedLatest = parseSemver(rawTag);
     if (!parsedLatest) throw new Error("远端发布版本号格式无效");
     const cmp = compareSemver(rawTag, current);
     if (cmp === null) throw new Error("本机或远端版本号格式无效");
     const latest = rawTag.replace(/^v/i, "");
+    const isPrerelease = Boolean(rel.prerelease) || parsedLatest.pre.length > 0;
+    const currentIsPrerelease = isPrereleaseVersion(current);
     /** @type {any[]} */
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
     const rawBody = typeof rel.body === "string" ? rel.body : "";
@@ -604,10 +685,15 @@ function createUpdater(deps) {
     const releaseUrl = canonicalReleaseUrl(rel.html_url) || RELEASES_PAGE;
     const downloadUrl = wanted ? canonicalReleaseUrl(wanted.browser_download_url) : null;
     const assetSize = wanted && Number.isFinite(wanted.size) && wanted.size > 0 ? wanted.size : null;
-    const hasUpdate = cmp > 0;
+    const hasUpdate = cmp > 0 && !(channel === "stable" && isPrerelease);
+    const aheadOfStable = currentIsPrerelease && channel === "stable" && !isPrerelease && cmp < 0;
     return {
       current,
+      currentIsPrerelease,
       latest,
+      channel,
+      isPrerelease,
+      aheadOfStable,
       hasUpdate,
       canAutoUpdate: false,
       autoUpdateKind: null,
@@ -623,8 +709,12 @@ function createUpdater(deps) {
     };
   }
 
-  /** @param {string} current @param {any} au @returns {Promise<UpdateInfo>} */
-  async function checkViaElectronUpdater(current, au) {
+  /** @param {string} current @param {any} au @param {UpdateChannel} channel @returns {Promise<UpdateInfo>} */
+  async function checkViaElectronUpdater(current, au, channel) {
+    // Only toggle allowPrerelease and keep allowDowngrade=false; never mutate au.channel because
+    // electron-updater's channel setter flips allowDowngrade=true and forbids resetting back to null.
+    au.allowPrerelease = channel === "beta";
+    au.allowDowngrade = false;
     const checkRes = await au.checkForUpdates();
     const info = checkRes && checkRes.updateInfo;
     if (!info || typeof info.version !== "string") {
@@ -633,7 +723,10 @@ function createUpdater(deps) {
     const latest = info.version.trim().replace(/^v/i, "");
     const cmp = compareSemver(latest, current);
     if (cmp === null) throw new Error("本机或远端版本号格式无效");
-    const hasUpdate = cmp > 0 && (checkRes.isUpdateAvailable !== false);
+    const isPrerelease = isPrereleaseVersion(latest);
+    const currentIsPrerelease = isPrereleaseVersion(current);
+    const hasUpdate = cmp > 0 && (checkRes.isUpdateAvailable !== false) && !(channel === "stable" && isPrerelease);
+    const aheadOfStable = currentIsPrerelease && channel === "stable" && !isPrerelease && cmp < 0;
     const rawTag = typeof info.tag === "string" && info.tag.trim() ? info.tag.trim() : `v${latest}`;
     const files = Array.isArray(info.files) ? info.files : [];
     const exeFile = files.find((/** @type {any} */ f) => f && typeof f.url === "string" && f.url.toLowerCase().endsWith(".exe")) || files[0] || null;
@@ -647,7 +740,11 @@ function createUpdater(deps) {
     );
     return {
       current,
+      currentIsPrerelease,
       latest,
+      channel,
+      isPrerelease,
+      aheadOfStable,
       hasUpdate,
       canAutoUpdate: hasUpdate,
       autoUpdateKind: hasUpdate ? "electron-updater" : null,
@@ -664,15 +761,35 @@ function createUpdater(deps) {
   }
 
   /**
-   * @param {{ force?: boolean, background?: boolean }} [opts]
+   * @param {{ force?: boolean, background?: boolean, channel?: UpdateChannel }} [opts]
    * @returns {Promise<UpdateInfo>}
    */
-  async function checkForUpdates({ force = false, background = false } = {}) {
+  async function checkForUpdates({ force = false, background = false, channel: channelOverride } = {}) {
     const current = app.getVersion();
-    if (SHOTS) return { current, latest: current, hasUpdate: false, canAutoUpdate: false, releaseUrl: RELEASES_PAGE, skipped: true };
-    if (!force && updateCache && updateCache.checkedAt && Date.now() - updateCache.checkedAt < CACHE_TTL_MS) return updateCache;
-    if (inFlightCheck) return inFlightCheck;
+    const currentIsPrerelease = isPrereleaseVersion(current);
+    const channel = activeChannel(channelOverride);
+    if (SHOTS) {
+      return {
+        current,
+        currentIsPrerelease,
+        latest: current,
+        channel,
+        isPrerelease: currentIsPrerelease,
+        aheadOfStable: false,
+        hasUpdate: false,
+        canAutoUpdate: false,
+        releaseUrl: RELEASES_PAGE,
+        skipped: true,
+      };
+    }
+    if (!force && updateCache && updateCache.channel === channel && updateCache.checkedAt && Date.now() - updateCache.checkedAt < CACHE_TTL_MS) {
+      return updateCache;
+    }
+    if (inFlightCheck && inFlightChannel === channel) return inFlightCheck;
 
+    const seq = ++checkSeq;
+    inFlightChannel = channel;
+    inFlightSeq = seq;
     inFlightCheck = (async () => {
       try {
         /** @type {UpdateInfo} */
@@ -680,33 +797,39 @@ function createUpdater(deps) {
         const au = getElectronUpdater();
         if (au) {
           try {
-            result = await checkViaElectronUpdater(current, au);
+            result = await checkViaElectronUpdater(current, au, channel);
           } catch (err) {
             if (isMetadataFallbackError(err)) {
-              appendUpdaterLog("WARN", `electron-updater metadata unavailable (${/** @type {any} */ (err)?.code || "fallback"}); falling back to GitHub API`);
-              result = await checkViaGitHubApi(current);
+              appendUpdaterLog("WARN", `electron-updater metadata unavailable (${/** @type {any} */ (err)?.code || "fallback"}); falling back to GitHub API [channel=${channel}]`);
+              result = await checkViaGitHubApi(current, channel);
             } else {
               throw err;
             }
           }
         } else {
-          result = await checkViaGitHubApi(current);
+          result = await checkViaGitHubApi(current, channel);
         }
-        updateCache = result;
-        publishUpdateStatus(result);
+        if (seq === checkSeq) {
+          updateCache = result;
+          publishUpdateStatus(result);
+        }
         return result;
       } catch (e) {
         const rawMsg = e instanceof Error ? (e.stack || e.message) : String(e);
         const userMsg = formatUpdaterError(e);
-        appendUpdaterLog("ERROR", `checkForUpdates failed: ${rawMsg}`);
-        if (background && updateCache && !updateCache.error) {
+        appendUpdaterLog("ERROR", `checkForUpdates [channel=${channel}] failed: ${rawMsg}`);
+        if (background && seq === checkSeq && updateCache && !updateCache.error && updateCache.channel === channel) {
           // Keep previously detected update state intact across transient offline/sleep wake failures.
           return updateCache;
         }
         /** @type {UpdateInfo} */
         const result = {
           current,
+          currentIsPrerelease,
           latest: null,
+          channel,
+          isPrerelease: false,
+          aheadOfStable: false,
           hasUpdate: false,
           canAutoUpdate: false,
           autoUpdateKind: null,
@@ -719,10 +842,14 @@ function createUpdater(deps) {
           checkedAt: Date.now(),
           error: userMsg,
         };
-        if (!background) publishUpdateStatus(result);
+        if (!background && seq === checkSeq) publishUpdateStatus(result);
         return result;
       } finally {
-        inFlightCheck = null;
+        if (inFlightSeq === seq) {
+          inFlightCheck = null;
+          inFlightChannel = null;
+          inFlightSeq = 0;
+        }
       }
     })();
 
@@ -740,18 +867,28 @@ function createUpdater(deps) {
     const au = getElectronUpdater();
     if (!au) return { ok: false, error: "自动更新组件未就绪，请点击「浏览器下载」手动安装。" };
 
+    const channel = activeChannel();
     const freshCache = updateCache
+      && updateCache.channel === channel
       && updateCache.hasUpdate
       && updateCache.autoUpdateKind === "electron-updater"
       && updateCache.checkedAt
       && (Date.now() - updateCache.checkedAt < CACHE_TTL_MS);
-    const info = freshCache ? updateCache : await checkForUpdates({ force: true });
+    const info = freshCache ? updateCache : await checkForUpdates({ force: true, channel });
     if (!info || info.error) return { ok: false, error: (info && info.error) || "检查更新失败" };
-    if (!info.hasUpdate) return { ok: false, error: "当前已是最新版本。" };
+    if (!info.hasUpdate) {
+      return {
+        ok: false,
+        error: info.aheadOfStable
+          ? "当前正在运行测试版，且高于正式版通道最新版本；将在更高正式版发布后自动升级，如需立即回退请点击「浏览器下载正式版」。"
+          : "当前已是最新版本。",
+      };
+    }
     if (!info.canAutoUpdate || info.autoUpdateKind !== "electron-updater") {
-      return { ok: false, error: "该版本发布包未附带 latest.yml 自动更新清单，请点击「下载新版本」从浏览器安装。" };
+      return { ok: false, error: "该版本发布包未附带自动更新清单（latest.yml / beta.yml），请点击「下载新版本」从浏览器安装。" };
     }
 
+    const versionLabel = info.isPrerelease ? `测试版 v${info.latest}` : `v${info.latest}`;
     emitUpdateProgress({
       active: true,
       state: "downloading",
@@ -761,7 +898,7 @@ function createUpdater(deps) {
       transferred: 0,
       total: info.assetSize || 0,
       bytesPerSecond: 0,
-      message: `正在连接更新源并下载 v${info.latest}…`,
+      message: `正在连接更新源并下载 ${versionLabel}…`,
     });
 
     const token = CancellationTokenCtor ? new CancellationTokenCtor() : {
@@ -841,6 +978,7 @@ function createUpdater(deps) {
     RELEASES_PAGE,
     canonicalReleaseUrl,
     getUpdateCache: () => updateCache,
+    invalidateUpdateCache,
     snapshotUpdateJob,
     fetchJsonHttps,
     checkForUpdates,
@@ -857,6 +995,8 @@ module.exports = {
   RELEASES_PAGE,
   parseSemver,
   compareSemver,
+  isPrereleaseVersion,
+  resolveUpdateChannel,
   isAllowedGitHubUrl,
   isAllowedReleaseUrl,
   canonicalReleaseUrl,

@@ -153,7 +153,8 @@ test("FAQ search & categories cover ZG06, wireless modes, Aula Hub, Zadig, Page 
 
 test("buildDiagnosticReport formats copy-ready diagnostics with automatic diagnosis and recent logs", () => {
   const report = ts.buildDiagnosticReport({
-    info: { version: "1.7.1" },
+    info: { version: "1.8.0-beta.1", updateChannel: "beta" },
+    appSettings: { updateChannel: "beta", updateChannelAuto: true },
     platform: "win32",
     status: {
       service: { fake: false },
@@ -164,7 +165,8 @@ test("buildDiagnosticReport formats copy-ready diagnostics with automatic diagno
     logs: [{ time: 1762560000, message: "stock firmware detected" }],
   });
   assert.match(report, /Neos75 屏幕诊断信息/);
-  assert.match(report, /1\.7\.1/);
+  assert.match(report, /1\.8\.0-beta\.1/);
+  assert.match(report, /更新通道: 测试版/);
   assert.match(report, /ZG06_2\.31_V2\.0/);
   assert.match(report, /STOCK_FIRMWARE/);
   assert.match(report, /stock firmware detected/);

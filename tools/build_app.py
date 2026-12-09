@@ -88,6 +88,45 @@ ZADIG_INI = (
 )
 
 
+SEMVER_RE = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
+    r"(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
+    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"
+)
+SUPPORTED_PRERELEASE_CHANNELS = ("beta", "alpha")
+
+
+def parse_semver(version: str) -> tuple[int, int, int, tuple[str, ...]]:
+    m = SEMVER_RE.match(version.strip())
+    if not m:
+        raise ValueError(f"invalid SemVer version: {version!r}")
+    pre = tuple(m.group(4).split(".")) if m.group(4) else ()
+    return int(m.group(1)), int(m.group(2)), int(m.group(3)), pre
+
+
+def prerelease_channel_name(version: str) -> str | None:
+    _, _, _, pre = parse_semver(version)
+    return pre[0] if pre else None
+
+
+def is_prerelease_version(version: str) -> bool:
+    return prerelease_channel_name(version) is not None
+
+
+def expected_windows_release_assets(dist_dir: Path, version: str) -> list[Path]:
+    exe_name = f"Neos75Screen-Setup-{version}.exe"
+    assets = [
+        dist_dir / exe_name,
+        dist_dir / f"{exe_name}.blockmap",
+        dist_dir / "latest.yml",
+    ]
+    pre_name = prerelease_channel_name(version)
+    if pre_name is not None:
+        assets.append(dist_dir / f"{pre_name}.yml")
+    return assets
+
+
 def step(text: str) -> None:
     print(f"\n== {text}", flush=True)
 
@@ -276,7 +315,14 @@ def design() -> None:
 
 
 def build_info(version: str) -> None:
-    info = {"version": version, "repo": None, "built": dt.datetime.now().isoformat(timespec="seconds")}
+    pre_name = prerelease_channel_name(version)
+    info = {
+        "version": version,
+        "channel": "beta" if pre_name is not None else "stable",
+        "prerelease": pre_name is not None,
+        "repo": None,
+        "built": dt.datetime.now().isoformat(timespec="seconds"),
+    }
     (RES / "build-info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -506,7 +552,14 @@ def _yaml_scalar(text: str, key: str) -> str | None:
 
 
 def verify_updater_artifacts(dist_dir: Path, unpacked_resources: Path, version: str) -> None:
-    """Validate app-update.yml, latest.yml (version/path/SHA-512/size), and .blockmap gzip JSON."""
+    """Validate app-update.yml, latest.yml (and <channel>.yml for prereleases), and .blockmap gzip JSON."""
+    pre_name = prerelease_channel_name(version)
+    if pre_name is not None and pre_name not in SUPPORTED_PRERELEASE_CHANNELS:
+        raise RuntimeError(
+            f"unsupported prerelease channel {pre_name!r} in version {version!r}: "
+            f"use one of {SUPPORTED_PRERELEASE_CHANNELS} (e.g. 1.8.0-beta.1) so electron-updater can upgrade to stable"
+        )
+
     app_update_yml = unpacked_resources / "app-update.yml"
     if not app_update_yml.is_file():
         raise RuntimeError(f"missing electron-updater config in bundle: {app_update_yml}")
@@ -519,6 +572,8 @@ def verify_updater_artifacts(dist_dir: Path, unpacked_resources: Path, version: 
         raise RuntimeError(f"{app_update_yml} missing updaterCacheDirName")
     if re.search(r"(?m)^publisherName\s*:", cfg):
         raise RuntimeError(f"{app_update_yml} must not declare publisherName for unsigned Windows builds")
+    if re.search(r"(?m)^channel\s*:", cfg):
+        raise RuntimeError(f"{app_update_yml} must not hardcode channel (breaks runtime stable/beta channel switching)")
 
     exe_name = f"Neos75Screen-Setup-{version}.exe"
     exe = dist_dir / exe_name
@@ -546,6 +601,13 @@ def verify_updater_artifacts(dist_dir: Path, unpacked_resources: Path, version: 
     size_match = re.search(r"(?m)^\s+size:\s*(\d+)\s*$", manifest)
     if not size_match or int(size_match.group(1)) != actual_size:
         raise RuntimeError(f"{latest_yml} size mismatch for {exe_name} (actual {actual_size})")
+
+    if pre_name is not None:
+        channel_yml = dist_dir / f"{pre_name}.yml"
+        if not channel_yml.is_file():
+            raise RuntimeError(f"missing prerelease channel manifest: {channel_yml}")
+        if channel_yml.read_text(encoding="utf-8") != manifest:
+            raise RuntimeError(f"{channel_yml} differs from {latest_yml}")
 
     blockmap = dist_dir / f"{exe_name}.blockmap"
     if not blockmap.is_file():
@@ -609,12 +671,18 @@ def installer(version: str) -> Path:
         return dmg
     run([npm, "run", "dist"], cwd=APP)
     smoke(APP / "dist/win-unpacked/resources")
+    pre_name = prerelease_channel_name(version)
+    latest_yml = APP / "dist" / "latest.yml"
+    if pre_name is not None and latest_yml.is_file():
+        # Emit <channel>.yml (e.g. beta.yml) alongside latest.yml so electron-updater hits 200 on first request.
+        shutil.copyfile(latest_yml, APP / "dist" / f"{pre_name}.yml")
     try:
         verify_updater_artifacts(APP / "dist", APP / "dist/win-unpacked/resources", version)
         verify_slim_bundle(APP / "dist/win-unpacked")
     except RuntimeError as exc:
         sys.exit(str(exc))
-    print("   ok: app-update.yml, latest.yml (SHA-512 & size) and .blockmap verified", flush=True)
+    verified_ymls = f"latest.yml + {pre_name}.yml" if pre_name is not None else "latest.yml"
+    print(f"   ok: app-update.yml, {verified_ymls} (SHA-512 & size) and .blockmap verified", flush=True)
     return APP / "dist" / f"Neos75Screen-Setup-{version}.exe"
 
 
@@ -640,6 +708,15 @@ def main() -> None:
     if not VENV_PY.is_file():
         sys.exit(f"development Python not found at {VENV_PY}")
     app_version = json.loads((APP / "package.json").read_text(encoding="utf-8"))["version"]
+    try:
+        pre_name = prerelease_channel_name(app_version)
+    except ValueError as exc:
+        sys.exit(str(exc))
+    if pre_name is not None and pre_name not in SUPPORTED_PRERELEASE_CHANNELS:
+        sys.exit(
+            f"unsupported prerelease version {app_version!r}: use -beta.N (e.g. 1.8.0-beta.1) "
+            "so electron-updater can smoothly upgrade from beta to stable"
+        )
     if RES.exists():
         shutil.rmtree(RES)   # fails loudly when a file in it is in use
     RES.mkdir(parents=True)
@@ -657,11 +734,22 @@ def main() -> None:
         print(f"\nstaged: {RES}")
         return
     out = installer(app_version)
-    print(f"\ninstaller: {out} ({out.stat().st_size / 1e6:.0f} MB)")
-    if not MAC:
-        print("release assets for electron-updater (upload all 3 to GitHub Releases):")
-        for asset in (out, APP / "dist" / f"{out.name}.blockmap", APP / "dist" / "latest.yml"):
+    kind_label = f"PRE-RELEASE ({pre_name})" if pre_name is not None else "STABLE RELEASE"
+    print(f"\ninstaller [{kind_label}]: {out} ({out.stat().st_size / 1e6:.0f} MB)")
+    if MAC:
+        assets = [out, out.with_suffix(".zip")]
+        print(f"macOS release assets (upload both to GitHub Release v{app_version}):")
+        for asset in assets:
             print(f"  - {asset}")
+    else:
+        assets = expected_windows_release_assets(APP / "dist", app_version)
+        print(f"release assets for electron-updater (upload all {len(assets)} to GitHub Release v{app_version}):")
+        for asset in assets:
+            print(f"  - {asset}")
+    if pre_name is not None:
+        print(f"\nIMPORTANT: v{app_version} is a pre-release — ALWAYS publish with --prerelease (never as Latest):")
+    print("  python tools/release.py publish            # preview & verify gh release command")
+    print("  python tools/release.py publish --execute  # create release (or add --upload-only for 2nd OS)")
 
 
 if __name__ == "__main__":

@@ -376,8 +376,10 @@ test("package config, renderer DOM IDs, and preload bridge match electron-update
     "tb-update-text",
     "nav-update-badge",
     "s-auto-check-updates",
+    "s-update-channel",
     "s-update",
     "s-version",
+    "s-version-channel",
     "s-update-status",
     "s-check-update",
     "s-install-update",
@@ -399,6 +401,8 @@ test("package config, renderer DOM IDs, and preload bridge match electron-update
   }
   assert.match(html, /id="s-update-status"[^>]*role="status"/);
   assert.match(html, /id="s-update-bar"[^>]*aria-label=/);
+  assert.match(html, /data-channel="stable"/);
+  assert.match(html, /data-channel="beta"/);
 
   assert.ok(pkg.dependencies && pkg.dependencies["electron-updater"], "electron-updater must be in app/package.json dependencies");
   assert.equal(pkg.build?.win?.verifyUpdateCodeSignature, false, "unsigned Windows NSIS must set win.verifyUpdateCodeSignature=false");
@@ -406,6 +410,8 @@ test("package config, renderer DOM IDs, and preload bridge match electron-update
   assert.ok(Array.isArray(pkg.build?.files) && pkg.build.files.includes("main/**/*"), "build.files must include main/**/*");
   assert.equal(typeof require(path.join(appDir, "main", "updater")).createUpdater, "function");
   assert.equal(typeof require(path.join(appDir, "main", "updater")).formatUpdaterError, "function");
+  assert.equal(typeof require(path.join(appDir, "main", "updater")).isPrereleaseVersion, "function");
+  assert.equal(typeof require(path.join(appDir, "main", "updater")).resolveUpdateChannel, "function");
   assert.equal(typeof require(path.join(appDir, "main", "flasher")).createFlasher, "function");
   const eu = require(path.join(appDir, "node_modules", "electron-updater"));
   assert.equal(typeof eu.NsisUpdater, "function");
@@ -669,6 +675,379 @@ test("cleanupPendingUpdateCache removes redundant installed pending installer wh
     assert.equal(fs.existsSync(baselineExe), true);
   } finally {
     fs.rmSync(tempLocal, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("updateChannel auto-infers from build version without freezing on unrelated settings, and persists explicit user choice", () => {
+  // 1) Stable build defaults to stable (auto)
+  const stableApp = loadMain({ version: "1.7.5", isPackaged: true });
+  try {
+    const s0 = stableApp.handlers.get("app-settings")();
+    assert.equal(s0.updateChannel, "stable");
+    assert.equal(s0.updateChannelAuto, true);
+
+    // Changing unrelated setting does not persist updateChannel
+    stableApp.handlers.get("set-app-settings")(null, { theme: "selene" });
+    const raw1 = JSON.parse(fs.readFileSync(path.join(stableApp.tempRoot, "home", "app.json"), "utf8"));
+    assert.equal(Object.prototype.hasOwnProperty.call(raw1, "updateChannel"), false);
+
+    // Explicit opt-in to beta persists in app.json
+    const sBeta = stableApp.handlers.get("set-app-settings")(null, { updateChannel: "beta" });
+    assert.equal(sBeta.updateChannel, "beta");
+    assert.equal(sBeta.updateChannelAuto, false);
+    const raw2 = JSON.parse(fs.readFileSync(path.join(stableApp.tempRoot, "home", "app.json"), "utf8"));
+    assert.equal(raw2.updateChannel, "beta");
+  } finally {
+    fs.rmSync(stableApp.tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // 2) Prerelease build auto-infers beta when unset, and returns to stable once upgraded to 1.8.0
+  const sharedHome = fs.mkdtempSync(path.join(os.tmpdir(), "neos75-ch-auto-"));
+  const betaApp = loadMain({ version: "1.8.0-beta.1", isPackaged: true, env: { NEOS75_HOME: sharedHome } });
+  try {
+    const s0 = betaApp.handlers.get("app-settings")();
+    assert.equal(s0.updateChannel, "beta");
+    assert.equal(s0.updateChannelAuto, true);
+
+    // Unrelated setting save must NOT freeze updateChannel="beta"
+    betaApp.handlers.get("set-app-settings")(null, { closeToTray: false });
+    const raw = JSON.parse(fs.readFileSync(path.join(sharedHome, "app.json"), "utf8"));
+    assert.equal(Object.prototype.hasOwnProperty.call(raw, "updateChannel"), false);
+  } finally {
+    fs.rmSync(betaApp.tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  const promotedApp = loadMain({ version: "1.8.0", isPackaged: true, env: { NEOS75_HOME: sharedHome } });
+  try {
+    const sPromoted = promotedApp.handlers.get("app-settings")();
+    assert.equal(sPromoted.updateChannel, "stable");
+    assert.equal(sPromoted.updateChannelAuto, true);
+    assert.equal(sPromoted.closeToTray, false);
+  } finally {
+    fs.rmSync(promotedApp.tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    fs.rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("Windows electron-updater switches between stable and beta channels, labels prereleases, and blocks auto-downgrade when switching back to stable", async () => {
+  const fake = createFakeAutoUpdater();
+  const seenConfigs = [];
+  fake.autoUpdater._checkHandler = async () => {
+    seenConfigs.push({
+      allowPrerelease: fake.autoUpdater.allowPrerelease,
+      allowDowngrade: fake.autoUpdater.allowDowngrade,
+      channel: fake.autoUpdater.channel,
+    });
+    if (fake.autoUpdater.allowPrerelease) {
+      return {
+        isUpdateAvailable: true,
+        updateInfo: {
+          version: "1.8.0-beta.1",
+          tag: "v1.8.0-beta.1",
+          releaseDate: "2026-12-11T08:00:00.000Z",
+          releaseNotes: "- 测试版预览功能",
+          files: [{ url: "Neos75Screen-Setup-1.8.0-beta.1.exe", size: 150000000 }],
+        },
+      };
+    }
+    return {
+      isUpdateAvailable: false,
+      updateInfo: {
+        version: "1.7.5",
+        tag: "v1.7.5",
+        files: [{ url: "Neos75Screen-Setup-1.7.5.exe", size: 147000000 }],
+      },
+    };
+  };
+
+  // Start on stable 1.7.5 -> switch to beta -> sees 1.8.0-beta.1 -> switch back to stable -> cache cleared
+  const { context, handlers, trayState, tempRoot } = loadMain({
+    version: "1.7.5",
+    isPackaged: true,
+    platform: "win32",
+    fakeUpdater: fake,
+  });
+  try {
+    vm.runInContext("tray = new Tray()", context);
+
+    const stableRes = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(stableRes.channel, "stable");
+    assert.equal(stableRes.hasUpdate, false);
+    assert.equal(seenConfigs[0].allowPrerelease, false);
+    assert.equal(seenConfigs[0].allowDowngrade, false);
+    assert.equal(seenConfigs[0].channel, undefined);
+
+    handlers.get("set-app-settings")(null, { updateChannel: "beta" });
+    const betaRes = await handlers.get("check-updates")(null, { force: false }); // cache was invalidated on switch!
+    assert.equal(betaRes.channel, "beta");
+    assert.equal(betaRes.hasUpdate, true);
+    assert.equal(betaRes.isPrerelease, true);
+    assert.equal(betaRes.latest, "1.8.0-beta.1");
+    assert.equal(betaRes.canAutoUpdate, true);
+    assert.equal(seenConfigs[1].allowPrerelease, true);
+    assert.equal(seenConfigs[1].allowDowngrade, false);
+    assert.equal(seenConfigs[1].channel, undefined);
+    assert.ok(trayState.menu.some(item => item.label && item.label.includes("发现测试版 v1.8.0-beta.1")));
+
+    // Switching back to stable clears stale beta tray notice immediately
+    handlers.get("set-app-settings")(null, { updateChannel: "stable" });
+    assert.equal(trayState.menu.some(item => item.label && item.label.includes("v1.8.0-beta.1")), false);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // On 1.8.0-beta.1 switched to stable channel while latest stable is 1.7.5 -> aheadOfStable=true, no auto-downgrade
+  const fakeBeta = createFakeAutoUpdater();
+  fakeBeta.autoUpdater._checkHandler = async () => ({
+    isUpdateAvailable: false,
+    updateInfo: {
+      version: "1.7.5",
+      tag: "v1.7.5",
+      files: [{ url: "Neos75Screen-Setup-1.7.5.exe", size: 147000000 }],
+    },
+  });
+  const betaBuild = loadMain({
+    version: "1.8.0-beta.1",
+    isPackaged: true,
+    platform: "win32",
+    fakeUpdater: fakeBeta,
+  });
+  try {
+    const mainFrame = {};
+    vm.runInContext("win = __testWin", Object.assign(betaBuild.context, {
+      __testWin: { isDestroyed: () => false, webContents: { mainFrame, send() {} } },
+    }));
+    betaBuild.handlers.get("set-app-settings")(null, { updateChannel: "stable" });
+    const res = await betaBuild.handlers.get("check-updates")(null, { force: true });
+    assert.equal(res.channel, "stable");
+    assert.equal(res.current, "1.8.0-beta.1");
+    assert.equal(res.currentIsPrerelease, true);
+    assert.equal(res.latest, "1.7.5");
+    assert.equal(res.hasUpdate, false);
+    assert.equal(res.canAutoUpdate, false);
+    assert.equal(res.aheadOfStable, true);
+    assert.equal(res.downloadUrl, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.7.5/Neos75Screen-Setup-1.7.5.exe");
+
+    // In-app update refuses automatic downgrade
+    const inst = await betaBuild.handlers.get("install-update")({ senderFrame: mainFrame });
+    assert.equal(inst.ok, false);
+    assert.match(inst.error, /测试版.*正式版/);
+  } finally {
+    fs.rmSync(betaBuild.tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("GitHub API beta channel picks highest SemVer across prereleases & stable, skips drafts, and graduates beta -> stable", async () => {
+  const { context, handlers, tempRoot } = loadMain({
+    version: "1.7.5",
+    isPackaged: true,
+    platform: "darwin",
+    arch: "arm64",
+  });
+  try {
+    const fetchedUrls = [];
+    context.__releasesList = [
+      {
+        tag_name: "v1.9.0-beta.1",
+        draft: true,
+        prerelease: true,
+        html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.9.0-beta.1",
+        assets: [],
+      },
+      {
+        tag_name: "v1.7.6",
+        draft: false,
+        prerelease: false,
+        html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.7.6",
+        body: "- Hotfix",
+        assets: [{
+          name: "Neos75Screen-1.7.6-arm64.dmg",
+          browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.7.6/Neos75Screen-1.7.6-arm64.dmg",
+          size: 200000000,
+        }],
+      },
+      {
+        tag_name: "v1.8.0-beta.2",
+        draft: false,
+        prerelease: true,
+        html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.8.0-beta.2",
+        body: "- 修复预发布问题",
+        assets: [{
+          name: "Neos75Screen-1.8.0-beta.2-arm64.dmg",
+          browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0-beta.2/Neos75Screen-1.8.0-beta.2-arm64.dmg",
+          size: 205000000,
+        }],
+      },
+    ];
+    context.__latestStable = context.__releasesList[1];
+    context.__fetchedUrls = fetchedUrls;
+    vm.runInContext(`
+      fetchJsonHttps = async url => {
+        __fetchedUrls.push(url);
+        return url.includes("/releases/latest") ? __latestStable : __releasesList;
+      };
+    `, context);
+
+    // 1) Beta channel selects 1.8.0-beta.2 over newer-dated hotfix 1.7.6 and ignores draft 1.9.0-beta.1
+    handlers.get("set-app-settings")(null, { updateChannel: "beta" });
+    const betaRes = await handlers.get("check-updates")(null, { force: true });
+    assert.match(fetchedUrls[0], /\/releases\?per_page=20$/);
+    assert.equal(betaRes.hasUpdate, true);
+    assert.equal(betaRes.latest, "1.8.0-beta.2");
+    assert.equal(betaRes.isPrerelease, true);
+    assert.equal(betaRes.assetName, "Neos75Screen-1.8.0-beta.2-arm64.dmg");
+
+    // 2) Once 1.8.0 stable ships, beta channel automatically graduates to 1.8.0
+    context.__releasesList.unshift({
+      tag_name: "v1.8.0",
+      draft: false,
+      prerelease: false,
+      html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.8.0",
+      body: "- 正式版发布",
+      assets: [{
+        name: "Neos75Screen-1.8.0-arm64.dmg",
+        browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-1.8.0-arm64.dmg",
+        size: 206000000,
+      }],
+    });
+    const gradRes = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(gradRes.hasUpdate, true);
+    assert.equal(gradRes.latest, "1.8.0");
+    assert.equal(gradRes.isPrerelease, false);
+
+    // 3) Stable channel hits /releases/latest
+    handlers.get("set-app-settings")(null, { updateChannel: "stable" });
+    const stableRes = await handlers.get("check-updates")(null, { force: true });
+    assert.match(fetchedUrls.at(-1), /\/releases\/latest$/);
+    assert.equal(stableRes.latest, "1.7.6");
+    assert.equal(stableRes.isPrerelease, false);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("Windows electron-updater missing beta.yml falls back cleanly to GitHub Releases list API", async () => {
+  const fake = createFakeAutoUpdater();
+  fake.autoUpdater._checkHandler = async () => {
+    const err = new Error("Cannot find beta.yml in the latest release artifacts");
+    throw err;
+  };
+  const { context, handlers, tempRoot } = loadMain({
+    version: "1.8.0-beta.1",
+    isPackaged: true,
+    platform: "win32",
+    fakeUpdater: fake,
+  });
+  try {
+    context.__list = [{
+      tag_name: "v1.8.0-beta.2",
+      draft: false,
+      prerelease: true,
+      html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.8.0-beta.2",
+      body: "- Beta fallback note",
+      assets: [{
+        name: "Neos75Screen-Setup-1.8.0-beta.2.exe",
+        browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0-beta.2/Neos75Screen-Setup-1.8.0-beta.2.exe",
+        size: 148000000,
+      }],
+    }];
+    vm.runInContext("fetchJsonHttps = async () => __list", context);
+
+    const res = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(res.error, null);
+    assert.equal(res.channel, "beta");
+    assert.equal(res.engine, "github-api");
+    assert.equal(res.hasUpdate, true);
+    assert.equal(res.latest, "1.8.0-beta.2");
+    assert.equal(res.isPrerelease, true);
+    assert.equal(res.canAutoUpdate, false);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("switching updateChannel discards stale in-flight check results and is locked during active download", async () => {
+  const fake = createFakeAutoUpdater();
+  let resolveSlowBeta;
+  fake.autoUpdater._checkHandler = () => {
+    if (fake.autoUpdater.allowPrerelease) {
+      return new Promise(resolve => {
+        resolveSlowBeta = () => resolve({
+          isUpdateAvailable: true,
+          updateInfo: {
+            version: "1.8.0-beta.1",
+            tag: "v1.8.0-beta.1",
+            files: [{ url: "Neos75Screen-Setup-1.8.0-beta.1.exe", size: 150000000 }],
+          },
+        });
+      });
+    }
+    return Promise.resolve({
+      isUpdateAvailable: false,
+      updateInfo: {
+        version: "1.7.5",
+        tag: "v1.7.5",
+        files: [{ url: "Neos75Screen-Setup-1.7.5.exe", size: 147000000 }],
+      },
+    });
+  };
+  let releaseDl;
+  fake.autoUpdater._downloadHandler = token => new Promise((resolve, reject) => {
+    fake.autoUpdater.emit("download-progress", { percent: 20, transferred: 20000, total: 100000, bytesPerSecond: 1000000 });
+    token.onCancel(() => reject(Object.assign(new Error("Cancelled"), { name: "CancellationError" })));
+    releaseDl = () => resolve(["Neos75Screen-Setup-1.8.0-beta.1.exe"]);
+  });
+
+  const { context, handlers, tempRoot } = loadMain({
+    version: "1.7.5",
+    isPackaged: true,
+    platform: "win32",
+    fakeUpdater: fake,
+  });
+  try {
+    const mainFrame = {};
+    const statusEvents = [];
+    vm.runInContext("win = __testWin", Object.assign(context, {
+      __testWin: {
+        isDestroyed: () => false,
+        webContents: { mainFrame, send: (ch, data) => { if (ch === "update-status") statusEvents.push(data); } },
+      },
+    }));
+
+    // 1) Start slow beta check, immediately switch back to stable & finish fast stable check
+    handlers.get("set-app-settings")(null, { updateChannel: "beta" });
+    const slowBetaPromise = handlers.get("check-updates")(null, { force: true });
+    for (let i = 0; i < 20 && !resolveSlowBeta; i++) await new Promise(r => setTimeout(r, 10));
+    handlers.get("set-app-settings")(null, { updateChannel: "stable" });
+    const fastStable = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(fastStable.channel, "stable");
+
+    // When the stale beta check resolves later, it must NOT overwrite stable updateCache or emit update-status
+    const beforeStatuses = statusEvents.length;
+    resolveSlowBeta();
+    await slowBetaPromise;
+    assert.equal(statusEvents.length, beforeStatuses);
+    assert.equal(vm.runInContext("getUpdateCache().channel", context), "stable");
+
+    // 2) While beta download is active, set-app-settings refuses to change updateChannel
+    resolveSlowBeta = null;
+    fake.autoUpdater._checkHandler = async () => ({
+      isUpdateAvailable: true,
+      updateInfo: {
+        version: "1.8.0-beta.1",
+        tag: "v1.8.0-beta.1",
+        files: [{ url: "Neos75Screen-Setup-1.8.0-beta.1.exe", size: 100000 }],
+      },
+    });
+    handlers.get("set-app-settings")(null, { updateChannel: "beta" });
+    const dlPromise = handlers.get("install-update")({ senderFrame: mainFrame });
+    for (let i = 0; i < 30 && !releaseDl; i++) await new Promise(r => setTimeout(r, 10));
+    const attempted = handlers.get("set-app-settings")(null, { updateChannel: "stable" });
+    assert.equal(attempted.updateChannel, "beta", "channel must not mutate while download is active");
+    handlers.get("cancel-update")({ senderFrame: mainFrame });
+    await dlPromise;
+  } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

@@ -293,10 +293,20 @@
           </div>
           <label class="switch"><input type="checkbox" id="s-auto-check-updates" role="switch" aria-describedby="s-auto-check-updates-desc" checked><i></i></label>
         </div>
+        <div class="setting">
+          <div>
+            <div class="setting-label" id="s-update-channel-label">更新通道</div>
+            <div class="dim" id="s-update-channel-desc">正式版稳定优先；测试版（Pre-release）可提前体验新功能并接收预发布修复，正式版发布后自动无缝升级</div>
+          </div>
+          <div class="seg" id="s-update-channel" role="radiogroup" aria-labelledby="s-update-channel-label" aria-describedby="s-update-channel-desc">
+            <button type="button" class="pill active" data-channel="stable" role="radio" aria-checked="true">正式版</button>
+            <button type="button" class="pill" data-channel="beta" role="radio" aria-checked="false">测试版</button>
+          </div>
+        </div>
         <div class="setting col" id="s-update">
           <div class="update-head">
             <div>
-              <div>软件版本与更新 <span class="chip" id="s-version">v—</span></div>
+              <div>软件版本与更新 <span class="chip" id="s-version">v—</span> <span class="chip beta hidden" id="s-version-channel">测试版</span></div>
               <div class="dim" id="s-update-status" role="status" aria-live="polite">检查 GitHub Releases 最新版本</div>
             </div>
             <div class="update-actions">
