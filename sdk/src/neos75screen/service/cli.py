@@ -70,8 +70,9 @@ def cmd_status(args: argparse.Namespace) -> None:
         return
     s = api.get("/api/status")
     r, d, k = s["runner"], s["device"], s["keyboard"]
+    dev_label = "已连接（原厂固件）" if d.get("state") == "connected" and d.get("realtime") is False else DEVICE.get(d["state"], d["state"])
     lines = [f"服务     pid {s['service']['pid']}  端口 {s['service']['port']}{'  （模拟设备，未连接键盘）' if s['service']['fake'] else ''}",
-             f"设备     {DEVICE.get(d['state'], d['state'])}{'  ' + d.get('model', '') if d.get('model') else ''}"
+             f"设备     {dev_label}{'  型号 ' + d['model'] if d.get('model') else ''}"
              + (f"  ({d['error']})" if d.get("error") else ""),
              f"运行     {RUNNER.get(r['state'], r['state'])}  {r['fps']} fps  已发送 {r['frames']} 帧"
              + (f"  当前 {r['label']} {r['page']}" if r.get("page") else "")

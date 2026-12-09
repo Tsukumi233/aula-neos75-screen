@@ -46,6 +46,7 @@
     <div class="nav-group">本机</div>
     <button class="nav-item" data-view="device"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg>设备与备份</button>
     <button class="nav-item" data-view="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>应用设置<span class="nav-badge hidden" id="nav-update-badge">新</span></button>
+    <button class="nav-item" data-view="faq"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 0 1 5 .8c0 1.7-2.5 2.1-2.5 3.6"/><path d="M12 17.2h.01"/></svg>常见 Q&amp;A</button>
     <button class="nav-item" data-view="log"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M9 11h7M9 15h7"/></svg>日志</button>
     <div class="nav-foot">
       <div class="nav-mirror bezel tiny"><div class="mirror"><img id="nav-mirror" alt=""></div></div>
@@ -149,13 +150,7 @@
         </aside>
 
         <div class="content" id="content">
-          <div class="fw-callout hidden" id="screen-fw-banner">
-            <div>
-              <div class="fw-callout-title">当前屏幕尚未解锁实时自定义页面</div>
-              <div class="dim">一键刷入本项目的实时屏幕固件即可解锁 14 套实时页面与自定义 HTML（先自动备份原厂，随时无损还原）。</div>
-            </div>
-            <button class="pill primary" id="btn-goto-firmware">去一键刷入 →</button>
-          </div>
+          <div class="diag-card hidden" id="screen-diag"></div>
           <section class="cycle-section">
             <div class="section-head">
               <div>
@@ -328,10 +323,41 @@
       </div>
     </section>
 
+    <!-- common Q&A & troubleshooting -->
+    <section class="view" data-view="faq">
+      <div class="view-head">
+        <div>
+          <h2>常见问题与排障（Q&amp;A）</h2>
+          <p class="dim">涵盖设备型号 ZG06 说明、原厂/实时固件、2.4G 与蓝牙区别、Aula Hub 冲突、离线 Page 5 与常见报错排查。</p>
+        </div>
+        <div class="view-tools">
+          <button type="button" class="pill" id="faq-copy-diag">复制诊断信息</button>
+          <button type="button" class="pill ghost" id="faq-goto-log">查看日志</button>
+        </div>
+      </div>
+      <div class="faq-live hidden" id="faq-live-banner" role="status" aria-live="polite"></div>
+      <search class="faq-toolbar">
+        <div class="faq-search-row">
+          <label class="visually-hidden" for="faq-search">搜索常见问题或报错关键词</label>
+          <input class="field faq-search-input" id="faq-search" type="search" placeholder="输入关键词搜索，例如：ZG06、原厂固件、2.4G、黑屏、Zadig、Aula Hub、Page 5…">
+          <button type="button" class="pill ghost hidden" id="faq-search-clear">清空</button>
+        </div>
+        <div class="faq-cats" id="faq-cats" role="group" aria-label="问题分类"></div>
+      </search>
+      <div class="dim faq-meta" id="faq-meta" role="status" aria-live="polite"></div>
+      <div class="faq-list" id="faq-list"></div>
+    </section>
+
     <!-- log -->
     <section class="view" data-view="log">
-      <div class="view-head"><div><h2>日志</h2><p class="dim">屏幕服务的最近记录（键盘写入、旋钮动作、屏幕连接）。</p></div></div>
-      <pre class="panel" id="log-lines"></pre>
+      <div class="view-head">
+        <div><h2>日志</h2><p class="dim">屏幕服务的最近记录（键盘写入、旋钮动作、屏幕连接）。</p></div>
+        <div class="view-tools">
+          <button type="button" class="pill" id="btn-copy-diag">复制诊断信息</button>
+          <button type="button" class="pill ghost" id="btn-log-faq">常见 Q&amp;A</button>
+        </div>
+      </div>
+      <pre class="panel" id="log-lines" role="region" aria-label="屏幕服务日志" tabindex="0"></pre>
     </section>
   </main>
 </div>
@@ -431,6 +457,7 @@
 </dialog>
 
 <div class="toast hidden" id="toast"></div>
+<script src="troubleshoot.js"></script>
 <script src="keyboard.js"></script>
 <script src="app.js"></script>
 </body>

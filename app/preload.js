@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld("neos", {
   showItem: p => ipcRenderer.invoke("show-item", p),
   openPath: p => ipcRenderer.invoke("open-path", p),
   copyAgentPrompt: () => ipcRenderer.invoke("copy-agent-prompt"),
+  copyText: text => ipcRenderer.invoke("copy-text", text),
   checkUpdates: opts => ipcRenderer.invoke("check-updates", opts),
   openUpdateLink: kind => ipcRenderer.invoke("open-update-link", kind),
   installUpdate: () => ipcRenderer.invoke("install-update"),

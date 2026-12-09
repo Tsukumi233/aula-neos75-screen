@@ -17,6 +17,7 @@ const THEMES = [
 const S = { info: null, base: "", token: "", status: null, widgets: [], pages: [], filter: "all", drawer: null,
             frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, updateInfo: null, updateProgress: null, fwProbe: null,
             fwJob: null, fwCustomBackupDir: null, page5Busy: false, view: null,
+            diagKey: "", faqQuery: "", faqCat: "all", faqOpenIds: new Set(["zg06"]), faqHighlightId: null,
             themePref: document.documentElement.dataset.themePref || "hades" };
 const VIDEO_EXT_SET = new Set(["mp4", "webm", "mov", "m4v", "mkv", "avi", "ogv"]);
 const VIDEO_PATH_RE = /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/i;
@@ -74,7 +75,7 @@ function extractDroppedPaths(e) {
 const RUNNER = { stopped: ["已停止", ""], starting: ["启动中…", "warn"], running: ["运行中", "ok"], waiting: ["等待设备", "warn"],
                  stopping: ["停止中…", "warn"], error: ["出错", "err"] };
 const DEVICE = { idle: ["未占用（已释放给其他程序）", ""], connecting: ["连接中…", "warn"], connected: ["已连接", "ok"],
-                 absent: ["未找到键盘屏幕", "err"], error: ["出错", "err"] };
+                 absent: ["未找到键盘屏幕", "err"], error: ["通信异常", "err"] };
 const LINK = { bluetooth: "蓝牙", "2.4g": "2.4G 无线", wired: "有线", unknown: "未知连接" };
 const GROUP = { neos: "Néos", custom: "我的页面", classic: "经典", extra: "其他文件夹" };
 
@@ -221,17 +222,120 @@ function setState(node, [text, cls]) {
   node.textContent = text;
   node.className = `state ${cls}`;
 }
+function runDiagAction(actItem) {
+  if (!actItem) return;
+  switch (actItem.action) {
+    case "firmware": showView("firmware"); break;
+    case "log": showView("log"); break;
+    case "settings": showView("settings"); break;
+    case "faq": openFaq(actItem.faqId || "zg06"); break;
+    case "copy_diag": copyDiagnosticReport(); break;
+    case "restart": act(() => api("POST", "/api/runner/restart")).then(reloadStatus); break;
+    case "start": act(() => api("POST", "/api/runner/start")).then(reloadStatus); break;
+  }
+}
+
+async function copyDiagnosticReport() {
+  if (!S.logs.length && S.base && S.token) {
+    const fresh = await api("GET", "/api/log").catch(() => null);
+    if (Array.isArray(fresh)) S.logs = fresh;
+  }
+  const text = buildDiagnosticReport({
+    info: S.info,
+    status: S.status,
+    logs: S.logs,
+    kbState: typeof KB !== "undefined" ? KB.state : null,
+    kbError: typeof KB !== "undefined" ? KB.error : null,
+    platform: window.neos && window.neos.platform ? window.neos.platform : "",
+  });
+  try {
+    if (window.neos && typeof window.neos.copyText === "function") {
+      const res = await window.neos.copyText(text);
+      if (res && !res.ok) throw new Error(res.error || "复制失败");
+    } else if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      throw new Error("当前环境不支持剪贴板写入");
+    }
+    toast("已复制诊断信息，可直接粘贴反馈排查");
+  } catch (e) {
+    toast(`复制诊断信息失败：${errMessage(e)}`, true);
+  }
+}
+
+/** @param {ScreenDiagnosis | null} diag */
+function renderScreenDiag(diag) {
+  const box = $("#screen-diag");
+  if (!box) return;
+  const key = diag ? `${diag.code}|${diag.severity}|${diag.model || ""}|${diag.rawError || ""}` : "";
+  if (key === S.diagKey) return;
+  S.diagKey = key;
+  if (!diag) {
+    box.className = "diag-card hidden";
+    box.removeAttribute("role");
+    box.removeAttribute("aria-live");
+    box.replaceChildren();
+    return;
+  }
+  box.className = `diag-card ${diag.severity}`;
+  if (diag.severity === "err") {
+    box.setAttribute("role", "alert");
+    box.removeAttribute("aria-live");
+  } else {
+    box.setAttribute("role", "status");
+    box.setAttribute("aria-live", "polite");
+  }
+  const head = el("div", "diag-head");
+  head.append(el("span", "diag-badge", diag.badge), el("span", "diag-title", diag.title));
+  const summary = el("p", "diag-summary", diag.summary);
+  const parts = [head, summary];
+  if (diag.steps && diag.steps.length) {
+    const ol = el("ol", "diag-steps");
+    for (const step of diag.steps) ol.append(el("li", null, step));
+    parts.push(ol);
+  }
+  if (diag.actions && diag.actions.length) {
+    const acts = el("div", "diag-actions");
+    for (const item of diag.actions) {
+      const btn = el("button", `pill${item.primary ? " primary" : ""}`, item.label);
+      btn.type = "button";
+      if (item.id) btn.id = item.id;
+      btn.addEventListener("click", () => runDiagAction(item));
+      acts.append(btn);
+    }
+    parts.push(acts);
+  }
+  if (diag.rawError) {
+    const det = el("details", "diag-tech");
+    det.append(el("summary", null, "查看技术详情"));
+    const pre = el("pre", "diag-raw");
+    pre.setAttribute("role", "region");
+    pre.setAttribute("aria-label", "技术错误详情");
+    pre.tabIndex = 0;
+    const code = el("code", null, `[${diag.code}]${diag.model ? ` model=${diag.model} ` : " "}${diag.rawError}`);
+    code.lang = "en";
+    pre.append(code);
+    det.append(pre);
+    parts.push(det);
+  }
+  box.replaceChildren(...parts);
+}
+
 function renderStatus() {
   const s = S.status;
   if (!s) return;
   const r = s.runner, d = s.device, k = s.keyboard || {};
-  const span = el("span"); setState(span, RUNNER[r.state] || [r.state, ""]);
-  $("#f-runner").replaceChildren(span, ...(r.error ? [el("span", "dim", `  ${r.error}`)] : []));
-  const dev = el("span"); setState(dev, DEVICE[d.state] || [d.state, ""]);
-  $("#f-device").replaceChildren(dev, d.fake ? el("span", "sim-text", "  模拟设备（不是真实键盘）")
-                                            : el("span", "dim", d.model ? `  ${d.model}` : ""));
-  $("#f-fps").textContent = r.state === "running" ? `${r.fps.toFixed(1)} fps · 已发送 ${r.frames} 帧` : "—";
   const sim = !!s.service.fake;
+  const diag = diagnoseScreenIssue(s);
+  const stockScreen = isStockScreenStatus(s);
+  const span = el("span"); setState(span, RUNNER[r.state] || [r.state, ""]);
+  const runnerHint = diag ? diag.shortStatus : r.error;
+  $("#f-runner").replaceChildren(span, ...(runnerHint ? [el("span", "dim", `  ${runnerHint}`)] : []));
+  const dev = el("span");
+  setState(dev, stockScreen ? ["已连接（原厂固件）", "warn"] : (DEVICE[d.state] || [d.state, ""]));
+  $("#f-device").replaceChildren(dev, d.fake ? el("span", "sim-text", "  模拟设备（不是真实键盘）")
+                                            : el("span", "dim", d.model ? `  型号 ${d.model}` : ""));
+  $("#f-fps").textContent = r.state === "running" ? `${r.fps.toFixed(1)} fps · 已发送 ${r.frames} 帧` : "—";
   $("#sim-badge").classList.toggle("hidden", !sim);
   $("#mirror-sim").classList.toggle("hidden", !sim);
   document.title = sim ? "Neos75（模拟设备）" : "Neos75";
@@ -239,7 +343,7 @@ function renderStatus() {
   kb.classList.toggle("sim-text", sim);
   if (sim) kb.textContent = k.reported ? `模拟值 ${k.battery}%（不是你的键盘）` : "无（模拟设备，未连接键盘）";
   else kb.textContent = k.reported ? `电量 ${k.battery}%${k.charging ? " · 充电中" : ""} · ${LINK[k.connection] || ""}`
-                                   : (d.state === "connected" ? "键盘还没有上报状态" : "—");
+                                   : (d.state === "connected" && !stockScreen ? "键盘还没有上报状态" : "—");
 
   const active = ["starting", "running", "waiting"].includes(r.state);
   const fwBusy = !!(S.fwJob && S.fwJob.active);
@@ -268,8 +372,8 @@ function renderStatus() {
 
   // the sidebar's little screen
   const shownLabel = r.state === "running" ? (r.visible === false ? "原厂页" : r.label || "运行中") : null;
-  $("#nav-screen-text").textContent = shownLabel ? `屏幕 · ${shownLabel}` : `屏幕 · ${(RUNNER[r.state] || [r.state])[0]}`;
-  $("#nav-screen-dot").className = `nav-dot${r.state === "running" ? " on" : r.state === "error" ? " err" : ""}`;
+  $("#nav-screen-text").textContent = shownLabel ? `屏幕 · ${shownLabel}` : stockScreen ? "屏幕 · 原厂固件" : `屏幕 · ${(RUNNER[r.state] || [r.state])[0]}`;
+  $("#nav-screen-dot").className = `nav-dot${r.state === "running" ? " on" : (r.state === "error" || (diag && diag.severity === "err")) ? " err" : ""}`;
   $("#nav-mirror").style.opacity = r.state === "running" && r.frames ? (r.visible === false ? ".35" : "1") : "0";
   renderTitleStatus();
 
@@ -278,20 +382,18 @@ function renderStatus() {
   const img = $("#mirror-img");
   if (r.state !== "running" || !r.frames) {
     idle.classList.remove("hidden");
-    $("#mirror-idle-text").textContent = { running: "正在载入页面…", starting: "启动中…", waiting: r.error || "等待设备…",
-                                           stopping: "停止中…" }[r.state] || "未在显示 · 点“开始显示”";
+    $("#mirror-idle-text").textContent = r.state === "running"
+      ? "正在载入页面…"
+      : diag ? diag.idleText
+      : ({ starting: "启动中…", waiting: r.error || "等待设备…", stopping: "停止中…" }[r.state] || "未在显示 · 点“开始显示”");
     img.style.opacity = r.frames ? ".25" : "0";
   } else {
     idle.classList.add("hidden");
     img.style.opacity = r.visible === false ? ".35" : "1";
   }
   highlightCurrent();
-  const fwBanner = $("#screen-fw-banner");
-  if (fwBanner) {
-    const needsFw = !sim && ((d.state === "connected" && d.realtime === false)
-      || (r.error && /原厂|realtime|实时补丁|hello/i.test(r.error)));
-    fwBanner.classList.toggle("hidden", !needsFw);
-  }
+  renderScreenDiag(diag);
+  if (S.view === "faq") renderFaqLiveBanner(diag);
   if (S.view === "firmware") renderFirmwareView();
 }
 
@@ -1258,8 +1360,8 @@ function renderFirmwareView() {
   const validBackups = ((probe && probe.backups) || []).filter(b => b.valid);
   const supported = !!(probe && probe.supported);
   const canBackupFreeRestore = !!(probe && probe.supports_backup_free_restore);
-  const isPatchedLatest = !sim && dev.state === "connected" && dev.realtime !== false && caps.flags === 127;
-  const isStock = !sim && dev.state === "connected" && dev.realtime === false;
+  const isPatchedLatest = !sim && dev.state === "connected" && dev.realtime === true && caps.flags === 127;
+  const isStock = !sim && isStockScreenStatus(st);
   const inDfu = !sim && !!(probe && probe.dfu_present);
 
   let badgeText = "等待连接", badgeCls = "", descText = "";
@@ -1650,8 +1752,127 @@ function handleFirmwareEvent(evt) {
   renderStatus();
 }
 
+// --- FAQ & troubleshooting view --------------------------------------------------------------------------
+/** @param {ScreenDiagnosis | null} diag */
+function renderFaqLiveBanner(diag) {
+  const banner = $("#faq-live-banner");
+  if (!banner) return;
+  if (!diag) {
+    banner.className = "faq-live hidden";
+    banner.replaceChildren();
+    return;
+  }
+  banner.className = `faq-live ${diag.severity}`;
+  const main = el("div", "faq-live-main");
+  main.append(el("div", "faq-live-title", `检测到当前状态：${diag.title}`), el("div", "faq-live-sub", diag.shortStatus));
+  const acts = el("div", "faq-live-actions");
+  const jump = el("button", "pill primary", "定位对应解答");
+  jump.type = "button";
+  jump.addEventListener("click", () => openFaq(diag.faqId));
+  acts.append(jump);
+  if (diag.code === "STOCK_FIRMWARE") {
+    const fw = el("button", "pill", "去一键刷入 →");
+    fw.type = "button";
+    fw.addEventListener("click", () => showView("firmware"));
+    acts.append(fw);
+  }
+  banner.replaceChildren(main, acts);
+}
+
+function renderFaqView() {
+  renderFaqLiveBanner(diagnoseScreenIssue(S.status));
+  const cats = $("#faq-cats");
+  if (cats) {
+    cats.replaceChildren(...FAQ_CATEGORIES.map(c => {
+      const b = el("button", `pill${S.faqCat === c.id ? " active" : ""}`, c.label);
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(S.faqCat === c.id));
+      b.addEventListener("click", () => { S.faqCat = c.id; S.faqHighlightId = null; renderFaqView(); });
+      return b;
+    }));
+  }
+  const input = /** @type {HTMLInputElement | null} */ ($("#faq-search"));
+  if (input && input.value !== S.faqQuery) input.value = S.faqQuery;
+  const clearBtn = $("#faq-search-clear");
+  if (clearBtn) clearBtn.classList.toggle("hidden", !S.faqQuery.trim());
+
+  const items = filterFaqItems(S.faqQuery, S.faqCat);
+  const meta = $("#faq-meta");
+  if (meta) {
+    const hasFilter = Boolean(S.faqQuery.trim() || S.faqCat !== "all");
+    meta.textContent = hasFilter ? `共找到 ${items.length} / ${FAQ_ITEMS.length} 条相关解答` : `共 ${FAQ_ITEMS.length} 条常见 Q&A，点开任意一条查看排查步骤`;
+  }
+
+  const list = $("#faq-list");
+  if (!list) return;
+  if (!items.length) {
+    const empty = el("div", "faq-empty");
+    const reset = el("button", "pill", "清空筛选");
+    reset.type = "button";
+    reset.addEventListener("click", () => { S.faqQuery = ""; S.faqCat = "all"; renderFaqView(); });
+    empty.append(el("div", "dim", `没有找到包含「${S.faqQuery}」的条目，可以换个关键词（如 ZG06、原厂、2.4G、Zadig）或复制诊断信息反馈。`), reset);
+    list.replaceChildren(empty);
+    return;
+  }
+
+  const searching = Boolean(S.faqQuery.trim());
+  list.replaceChildren(...items.map((item, idx) => {
+    const det = /** @type {HTMLDetailsElement} */ (el("details", `faq-item${S.faqHighlightId === item.id ? " highlight" : ""}`));
+    det.dataset.faqId = item.id;
+    det.open = S.faqHighlightId === item.id || (searching && idx < 4) || (!searching && S.faqOpenIds.has(item.id));
+    det.addEventListener("toggle", () => {
+      if (det.open) S.faqOpenIds.add(item.id);
+      else S.faqOpenIds.delete(item.id);
+    });
+    const sum = el("summary", "faq-summary");
+    sum.append(el("span", "faq-tag", item.tag), el("span", "faq-q", item.question));
+    const body = el("div", "faq-body");
+    body.append(el("p", "faq-lead", item.lead));
+    if (item.points && item.points.length) {
+      const ul = el("ul", "faq-points");
+      for (const pt of item.points) ul.append(el("li", null, pt));
+      body.append(ul);
+    }
+    if (item.actions && item.actions.length) {
+      const acts = el("div", "faq-actions");
+      for (const actCfg of item.actions) {
+        const b = el("button", "pill", actCfg.label);
+        b.type = "button";
+        b.addEventListener("click", () => {
+          if (actCfg.action === "copy_diag") copyDiagnosticReport();
+          else if (actCfg.view) showView(actCfg.view);
+        });
+        acts.append(b);
+      }
+      body.append(acts);
+    }
+    det.append(sum, body);
+    return det;
+  }));
+}
+
+/** @param {string | null} [faqId] */
+function openFaq(faqId = null) {
+  if (faqId) {
+    S.faqQuery = "";
+    S.faqCat = "all";
+    S.faqOpenIds.add(faqId);
+    S.faqHighlightId = faqId;
+  }
+  showView("faq");
+  if (faqId) {
+    const target = /** @type {HTMLDetailsElement | null} */ (document.querySelector(`details.faq-item[data-faq-id="${faqId}"]`));
+    if (target) {
+      target.open = true;
+      target.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" });
+      const sum = /** @type {HTMLElement | null} */ (target.querySelector("summary"));
+      if (sum) sum.focus();
+    }
+  }
+}
+
 // --- views ---------------------------------------------------------------------------------------------------
-const VIEWS = ["keys", "knobs", "macros", "advanced", "lighting", "performance", "screen", "firmware", "device", "settings", "log"];
+const VIEWS = ["keys", "knobs", "macros", "advanced", "lighting", "performance", "screen", "firmware", "device", "settings", "faq", "log"];
 function showView(name) {
   if (!VIEWS.includes(name)) name = "keys";
   S.view = name;
@@ -1664,6 +1885,7 @@ function showView(name) {
   else stopRecording();
   if (name === "firmware") refreshFirmwareStatus().catch(e => toast(e.message, true));
   if (name === "settings") openSettings().catch(e => toast(e.message, true));
+  if (name === "faq") renderFaqView();
   if (name === "log") api("GET", "/api/log").then(l => { S.logs = l; renderLog(); }).catch(() => renderLog());
 }
 
@@ -1855,7 +2077,21 @@ function wire() {
   if (window.neos.onUpdateStatus) window.neos.onUpdateStatus(info => renderUpdateState(info));
   if (window.neos.onUpdateProgress) window.neos.onUpdateProgress(prog => renderUpdateProgress(prog));
   if (window.neos.onOpenUpdateView) window.neos.onOpenUpdateView(() => jumpToUpdateSection());
-  $("#btn-goto-firmware").onclick = () => showView("firmware");
+  $("#faq-copy-diag").addEventListener("click", () => copyDiagnosticReport());
+  $("#faq-goto-log").addEventListener("click", () => showView("log"));
+  $("#faq-search").addEventListener("input", e => {
+    S.faqQuery = /** @type {HTMLInputElement} */ (e.target).value;
+    S.faqHighlightId = null;
+    renderFaqView();
+  });
+  $("#faq-search-clear").addEventListener("click", () => {
+    S.faqQuery = "";
+    S.faqHighlightId = null;
+    renderFaqView();
+    /** @type {HTMLElement | null} */ ($("#faq-search"))?.focus();
+  });
+  $("#btn-copy-diag").addEventListener("click", () => copyDiagnosticReport());
+  $("#btn-log-faq").addEventListener("click", () => openFaq(null));
   $("#fw-btn-refresh").onclick = () => refreshFirmwareStatus();
   $("#fw-btn-patch").onclick = () => startFirmware("patch");
   $("#fw-btn-restore").onclick = () => startFirmware("restore");

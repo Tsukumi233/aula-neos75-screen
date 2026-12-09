@@ -1,0 +1,529 @@
+// Screen diagnostics & FAQ knowledge base (shared by renderer UI and Node unit tests).
+"use strict";
+
+/**
+ * @typedef {{ id: string, label: string, primary?: boolean, action: "firmware" | "restart" | "start" | "log" | "settings" | "faq" | "copy_diag", faqId?: string }} DiagAction
+ * @typedef {{
+ *   code: string,
+ *   severity: "accent" | "warn" | "err",
+ *   badge: string,
+ *   title: string,
+ *   shortStatus: string,
+ *   idleText: string,
+ *   summary: string,
+ *   steps: string[],
+ *   faqId: string,
+ *   rawError: string | null,
+ *   model: string | null,
+ *   actions: DiagAction[],
+ * }} ScreenDiagnosis
+ */
+
+/**
+ * Detect whether the status indicates a stock (non-realtime) screen firmware.
+ * Handles both current services (`state === "connected", realtime === false`) and
+ * older services (`state === "error"` with `"stock firmware"` error text).
+ * @param {any} status
+ */
+function isStockScreenStatus(status) {
+  if (!status || (status.service && status.service.fake)) return false;
+  const d = status.device || {};
+  const r = status.runner || {};
+  if (r.error_code === "STOCK_FIRMWARE" || d.error_code === "STOCK_FIRMWARE") return true;
+  if (d.realtime === false && (d.state === "connected" || (d.state === "error" && Boolean(d.build || d.model)))) return true;
+  const raw = String(r.error || d.error || "");
+  return /stock firmware|realtime display unavailable|原厂固件/i.test(raw);
+}
+
+/**
+ * Classify the current screen / runner status into a structured, actionable Chinese diagnosis.
+ * Returns `null` when everything is healthy, stopped normally, or running in fake demo mode.
+ * @param {any} status
+ * @returns {ScreenDiagnosis | null}
+ */
+function diagnoseScreenIssue(status) {
+  if (!status || (status.service && status.service.fake)) return null;
+  const d = status.device || {};
+  const r = status.runner || {};
+  const model = d.model ? String(d.model) : null;
+  const modelNote = model ? `（已识别硬件型号 ${model}，这是屏幕型号，并非报错代码）` : "";
+  const rawError = (r.error || d.error) ? String(r.error || d.error) : null;
+  const code = String(r.error_code || d.error_code || "");
+
+  // 1. Stock firmware: USB screen is healthy, just needs our realtime patch to unlock Page 7-14.
+  if (isStockScreenStatus(status)) {
+    return {
+      code: "STOCK_FIRMWARE",
+      severity: "accent",
+      badge: "需解锁实时固件",
+      title: "当前屏幕为原厂固件，尚未解锁实时页面",
+      shortStatus: "原厂固件（未解锁实时显示）",
+      idleText: "原厂固件 · 点右侧“去一键刷入”解锁实时页",
+      summary: `电脑已正常识别到键盘屏幕${modelNote}。原厂固件不支持电脑实时推送 Page 7–14，一键刷入本项目实时屏幕固件即可解锁（自动备份原厂，随时无损还原）。`,
+      steps: [
+        "先彻底退出官方 Aula Hub（含右下角系统托盘图标），避免占用屏幕通信。",
+        "点击「去一键刷入 →」按界面提示完成刷写（约 1 分钟，纯离线、不动 Bootloader）。",
+        "如暂不想刷固件，仍可正常使用改键、旋钮、宏、灯光与「写入离线 Page 5」。",
+      ],
+      faqId: "zg06",
+      rawError,
+      model,
+      actions: [
+        { id: "btn-goto-firmware", label: "去一键刷入 →", primary: true, action: "firmware" },
+        { id: "diag-faq", label: "为什么提示 ZG06 / 原厂？", action: "faq", faqId: "zg06" },
+      ],
+    };
+  }
+
+  // Healthy or deliberately stopped/idle without error: no diagnostic card needed.
+  if (r.state === "running") return null;
+  if ((r.state === "stopped" || r.state === "stopping") && !rawError && d.state !== "error") return null;
+  if (r.state === "starting" && !rawError && d.state !== "error") return null;
+
+  // 2. Waiting for the 20s screen MCU boot animation after reconnect/flash.
+  if (code === "SCREEN_BOOTING" || (rawError && /开机动画|handshake not ready|正在启动/i.test(rawError))) {
+    return {
+      code: "SCREEN_BOOTING",
+      severity: "warn",
+      badge: "开机就绪中",
+      title: "检测到键盘屏幕，正在等待开机动画完成…",
+      shortStatus: "等待屏幕开机（约 20 秒）",
+      idleText: "屏幕刚重新上电，等待开机完成（约 20 秒）…",
+      summary: "键盘屏幕重新上电或刷写重启后需要约 20 秒完成开机初始化，软件会自动建立连接，期间请勿拔插 USB 线。",
+      steps: [
+        "保持 USB 数据线直连，静待约 20 秒自动重连。",
+        "若超过 30 秒仍未连接，可先确认已退出 Aula Hub 后点击「重启显示」。",
+      ],
+      faqId: "reboot-wait",
+      rawError,
+      model,
+      actions: [
+        { id: "diag-faq", label: "了解 20 秒静默保护期", action: "faq", faqId: "reboot-wait" },
+        { id: "diag-log", label: "查看日志", action: "log" },
+      ],
+    };
+  }
+
+  // 3. Screen absent or disconnected (most commonly 2.4G/BT mode or unplugged cable).
+  if (code === "DEVICE_ABSENT" || code === "DEVICE_LOST" || d.state === "absent") {
+    const lost = code === "DEVICE_LOST" || (rawError && /已断开|disconnected/i.test(rawError));
+    return {
+      code: lost ? "DEVICE_LOST" : "DEVICE_ABSENT",
+      severity: "warn",
+      badge: lost ? "连接已断开" : "未检测到有线屏幕",
+      title: lost ? "键盘屏幕连接已断开，正在等待自动重连" : "未找到键盘屏幕（请用 USB 数据线直连）",
+      shortStatus: lost ? "屏幕已断开，等待重连" : "未找到有线屏幕",
+      idleText: lost ? "屏幕已断开 · 接回 USB 后自动重连" : "未找到屏幕 · 请用 USB 数据线直连",
+      summary: "键盘屏幕仅在 USB 有线直连模式下对电脑可见；2.4G 接收器与蓝牙模式只能改键/调灯，无法实时推送屏幕画面（离线 Page 5 不受影响）。",
+      steps: [
+        "确认键盘已用 USB 数据线直连电脑，且键盘开关切至有线模式。",
+        "若正在使用 USB 分线器 / 扩展坞供电不足，请改插电脑主板直连 USB 口。",
+        "如果刚才插拔了键盘，等待约 20 秒开机动画结束后会自动恢复显示。",
+      ],
+      faqId: "wireless",
+      rawError,
+      model,
+      actions: [
+        { id: "diag-restart", label: "立即重试", primary: true, action: "restart" },
+        { id: "diag-faq", label: "有线 / 2.4G / 蓝牙区别", action: "faq", faqId: "wireless" },
+      ],
+    };
+  }
+
+  // 4. Headless browser missing (Edge / Chrome not installed).
+  if (code === "BROWSER_MISSING" || (rawError && /no browser to render pages/i.test(rawError))) {
+    return {
+      code: "BROWSER_MISSING",
+      severity: "err",
+      badge: "缺少渲染浏览器",
+      title: "本机未找到用于渲染屏幕页面的 Chrome / Edge",
+      shortStatus: "未找到 Chrome 或 Edge 浏览器",
+      idleText: "缺少渲染浏览器 · 请安装 Edge 或 Chrome",
+      summary: `键盘屏幕连接正常${modelNote}，但实时 HTML 页面需要调用本机 Microsoft Edge 或 Google Chrome 进行离屏渲染，当前系统未检测到可用浏览器。`,
+      steps: [
+        "安装 Microsoft Edge 或 Google Chrome（macOS 亦支持 Brave / Chromium）。",
+        "安装完成后无需重装本软件，直接点击下方「重启显示」即可。",
+      ],
+      faqId: "browser",
+      rawError,
+      model,
+      actions: [
+        { id: "diag-restart", label: "重启显示", primary: true, action: "restart" },
+        { id: "diag-faq", label: "查看浏览器排障说明", action: "faq", faqId: "browser" },
+        { id: "diag-log", label: "查看日志", action: "log" },
+      ],
+    };
+  }
+
+  // 5. Headless browser crashed / blocked by AV / DevTools timeout.
+  if (code === "BROWSER_FAILED" || (rawError && /browser exited|DevTools|browser connection|CDPError/i.test(rawError))) {
+    return {
+      code: "BROWSER_FAILED",
+      severity: "err",
+      badge: "页面渲染异常",
+      title: "后台渲染浏览器启动或通信失败",
+      shortStatus: "后台浏览器启动/渲染失败",
+      idleText: "后台渲染异常 · 请查看右侧排障步骤",
+      summary: `键盘屏幕本身没有损坏${modelNote}，但后台用于渲染页面的无头 Edge / Chrome 进程意外退出或被拦截。`,
+      steps: [
+        "检查安全软件 / 杀毒软件是否拦截了 Edge / Chrome 的无头后台进程。",
+        "点击「重启显示」重试；若持续失败，可先移除最近新导入的自定义 HTML 页面测试。",
+        "仍无法解决时点「复制诊断信息」，附在反馈里即可快速定位。",
+      ],
+      faqId: "browser",
+      rawError,
+      model,
+      actions: [
+        { id: "diag-restart", label: "重启显示", primary: true, action: "restart" },
+        { id: "diag-copy", label: "复制诊断信息", action: "copy_diag" },
+        { id: "diag-log", label: "查看日志", action: "log" },
+        { id: "diag-faq", label: "查看排障 Q&A", action: "faq", faqId: "browser" },
+      ],
+    };
+  }
+
+  // 6. Screen HID timeout / protocol error (most often Aula Hub contention or stale USB link).
+  if (code === "SCREEN_TIMEOUT" || code === "SCREEN_PROTOCOL"
+      || (rawError && /no reply to|ProtocolError|Timeout|refused/i.test(rawError))) {
+    return {
+      code: code === "SCREEN_PROTOCOL" ? "SCREEN_PROTOCOL" : "SCREEN_TIMEOUT",
+      severity: "err",
+      badge: "屏幕通信超时",
+      title: "与键盘屏幕通信超时或被其他程序占用",
+      shortStatus: "屏幕通信超时（请检查是否开着 Aula Hub）",
+      idleText: "屏幕通信超时 · 请先退出 Aula Hub 后重试",
+      summary: `电脑已找到屏幕${modelNote}，但实时指令没有收到预期回复。最常见原因是官方 Aula Hub 在后台抢占了屏幕接口，或 USB 链路不稳定。`,
+      steps: [
+        "优先检查电脑右下角系统托盘，彻底退出官方 Aula Hub 或其他会访问键盘屏幕的程序。",
+        "改插主板直连 USB 口，或拔掉键盘 USB 线重插并等待 20 秒开机完成。",
+        "如曾用 Aula Hub 升级过屏幕，可前往「屏幕固件」检查并重新刷入最新实时补丁。",
+      ],
+      faqId: "aula-hub",
+      rawError,
+      model,
+      actions: [
+        { id: "diag-restart", label: "重启显示", primary: true, action: "restart" },
+        { id: "diag-fw", label: "检查屏幕固件", action: "firmware" },
+        { id: "diag-faq", label: "Aula Hub 冲突说明", action: "faq", faqId: "aula-hub" },
+        { id: "diag-copy", label: "复制诊断信息", action: "copy_diag" },
+      ],
+    };
+  }
+
+  // 7. Page selection / missing custom page file error.
+  if (code === "PAGE_CONFIG" || (rawError && /unknown widget|no pages|No such file|找不到/i.test(rawError))) {
+    return {
+      code: "PAGE_CONFIG",
+      severity: "err",
+      badge: "页面配置异常",
+      title: "旋钮循环中存在缺失或无效的页面",
+      shortStatus: "旋钮页面配置缺失或无效",
+      idleText: "页面配置有缺失 · 请清理失效页面后重试",
+      summary: "当前旋钮页面列表中引用了已删除或无法读取的页面文件，导致渲染器无法启动。",
+      steps: [
+        "检查下方「旋钮循环」中标有「找不到」的卡片，点击卡片右上角 × 将其移除。",
+        "如该页面位于外部目录，请到「应用设置 → 额外页面文件夹」确认路径是否仍存在。",
+      ],
+      faqId: "zg06",
+      rawError,
+      model,
+      actions: [
+        { id: "diag-restart", label: "重启显示", primary: true, action: "restart" },
+        { id: "diag-settings", label: "打开应用设置", action: "settings" },
+        { id: "diag-log", label: "查看日志", action: "log" },
+      ],
+    };
+  }
+
+  // 8. Generic fallback for any other error.
+  if (d.state === "error" || r.state === "error" || rawError) {
+    return {
+      code: code || "UNKNOWN",
+      severity: "err",
+      badge: "显示遇到异常",
+      title: "实时屏幕显示遇到异常",
+      shortStatus: "显示异常（请查看排障提示）",
+      idleText: "显示遇到异常 · 请查看右侧排障提示",
+      summary: `已尝试连接屏幕${modelNote}，但启动实时显示时发生未预期错误。可先尝试重启显示，或展开下方技术详情并复制诊断信息用于排查。`,
+      steps: [
+        "确认已彻底退出官方 Aula Hub，且键盘通过 USB 数据线直连电脑。",
+        "点击「重启显示」；若仍复现，可前往「常见 Q&A」对照排查或点击「复制诊断信息」反馈。",
+      ],
+      faqId: "zg06",
+      rawError,
+      model,
+      actions: [
+        { id: "diag-restart", label: "重启显示", primary: true, action: "restart" },
+        { id: "diag-copy", label: "复制诊断信息", action: "copy_diag" },
+        { id: "diag-log", label: "查看日志", action: "log" },
+        { id: "diag-faq", label: "查看常见 Q&A", action: "faq", faqId: "zg06" },
+      ],
+    };
+  }
+
+  return null;
+}
+
+/** @type {Array<{ id: string, label: string }>} */
+const FAQ_CATEGORIES = [
+  { id: "all", label: "全部" },
+  { id: "error", label: "报错与连接" },
+  { id: "firmware", label: "屏幕固件" },
+  { id: "screen", label: "页面与动图" },
+  { id: "keyboard", label: "改键与旋钮" },
+  { id: "platform", label: "平台与反馈" },
+];
+
+/**
+ * @typedef {{
+ *   id: string,
+ *   category: string,
+ *   tag: string,
+ *   question: string,
+ *   keywords: string[],
+ *   lead: string,
+ *   points: string[],
+ *   actions?: Array<{ label: string, view?: string, action?: "copy_diag" }>,
+ * }} FaqItem
+ */
+
+/** @type {FaqItem[]} */
+const FAQ_ITEMS = [
+  {
+    id: "zg06",
+    category: "error",
+    tag: "最常见",
+    question: "为什么界面提示「出错 ZG06_2.31_V2.0」或一直显示「原厂固件」？",
+    keywords: ["zg06", "zg06_2.31_v2.0", "出错", "显示出错", "错误码", "stock firmware", "realtime", "原厂固件", "不能显示"],
+    lead: "ZG06_2.31_V2.0 是 AULA Neos75 屏幕芯片的硬件型号名称，不是错误代码。能读出这个型号说明你的 USB 数据线和屏幕硬件连接都是正常的。",
+    points: [
+      "最常见原因（90%）：键盘屏幕还是原厂固件，尚未解锁 Page 7–14 实时显示。直接去左侧「屏幕固件」点击「一键刷入实时屏幕固件」即可（先退出官方 Aula Hub）。",
+      "曾经刷过但又变回原厂：用官方 Aula Hub 升级/恢复过屏幕固件会覆盖掉实时补丁，在「屏幕固件」里重新刷入一次即可。",
+      "已经刷过实时固件但依然报错：通常是系统缺少 Edge / Chrome 浏览器、杀软拦截无头渲染进程，或后台还开着官方 Aula Hub 抢占了接口。打开「日志」看带 runner error 的那一行即可准确判断。",
+    ],
+    actions: [
+      { label: "前往屏幕固件 →", view: "firmware" },
+      { label: "查看日志", view: "log" },
+    ],
+  },
+  {
+    id: "wireless",
+    category: "error",
+    tag: "连接方式",
+    question: "2.4G 接收器或蓝牙模式下，为什么找不到屏幕或不能改键？",
+    keywords: ["2.4g", "蓝牙", "无线", "有线", "usb", "未找到键盘屏幕", "没找到", "看不到屏幕", "不能改键"],
+    lead: "Neos75 内部有键盘主控与屏幕 MCU 两颗独立芯片，不同连接方式开放的通道不同：",
+    points: [
+      "USB 有线直连：全部功能可用（改键 / 宏 / 灯光 / 性能 + 实时屏幕 Page 7–14 + 写入离线 Page 5 + 刷写屏幕固件）。",
+      "2.4G 无线接收器：支持改键、宏、高级键、灯光、性能设置；但电脑看不到屏幕芯片，无法实时推送 Page 7–14 或刷固件。已写入键盘的离线 Page 5 动图/图片仍可正常循环播放。",
+      "蓝牙模式：不开放 VIA 改键协议也看不到屏幕芯片，但之前通过有线/2.4G 写入键盘的改键、灯光、宏以及离线 Page 5 都会照常生效。",
+    ],
+    actions: [
+      { label: "查看设备与备份", view: "device" },
+    ],
+  },
+  {
+    id: "aula-hub",
+    category: "error",
+    tag: "软件冲突",
+    question: "同时开着官方 Aula Hub 会怎样？一定要卸载官方驱动吗？",
+    keywords: ["aula hub", "官方驱动", "冲突", "占用", "超时", "timeout", "卸载", "双开"],
+    lead: "不需要卸载官方 Aula Hub，但不要与本软件同时运行。",
+    points: [
+      "屏幕 HID 接口同一时刻只能由一个程序稳定通信；如果官方 Aula Hub 在系统托盘常驻，可能导致画面卡顿、指令超时或刷固件时无法切换 DFU。",
+      "使用本软件的实时屏幕、写入 Page 5 或刷写/还原屏幕固件前，请先右键电脑右下角托盘里的 Aula Hub 图标选择完全退出。",
+      "如果想临时换回 Aula Hub 使用，在本软件「屏幕页面」点「停止显示」（或退出本软件）即可立刻释放设备。",
+    ],
+  },
+  {
+    id: "flash-safe",
+    category: "firmware",
+    tag: "固件安全",
+    question: "刷入实时屏幕固件会变砖吗？以后还能还原原厂固件吗？",
+    keywords: ["变砖", "刷机", "刷固件", "还原", "恢复原厂", "备份", "bootloader", "安全", "保修"],
+    lead: "刷写流程内置了多重防变砖保护，且支持随时一键无损还原到原厂固件。",
+    points: [
+      "只擦写 App 区（0x08000–0x7EFFF），绝不触碰 Bootloader 与 Config 配置扇区；写入前会核验官方原厂固件 SHA-256，遇到未适配的新版本会只读备份后安全中止，绝不盲刷。",
+      "首次刷写会自动在 ~/Tools/aula_neos75_backup 保存完整原厂备份，并在写入后逐字节回读校验。",
+      "即使换了电脑或删掉了本机备份，也可以在「屏幕固件」点击「一键还原原厂固件」，软件会直接从键盘闪存无损剥离补丁并核验完整官方 SHA-256 还原；同样兼容先退出本软件后用官方 Aula Hub 覆盖刷回。",
+    ],
+    actions: [
+      { label: "前往屏幕固件 →", view: "firmware" },
+    ],
+  },
+  {
+    id: "zadig",
+    category: "firmware",
+    tag: "DFU 驱动",
+    question: "刷固件时弹出 Zadig 驱动工具怎么操作？每次刷都要装吗？",
+    keywords: ["zadig", "winusb", "dfu", "驱动", "5542:1000", "安装驱动", "刷写失败"],
+    lead: "仅在 Windows 电脑第一次让屏幕进入 DFU 刷机模式时需要绑定一次 WinUSB 驱动，之后永久免装。",
+    points: [
+      "应用已内置离线签名版 Zadig 2.9 且已预选 WinUSB，在刷写向导提示时直接点「打开内置驱动工具（Zadig）」即可。",
+      "在 Zadig 顶部下拉列表中选中 USB ID 为 5542 : 1000 的 DFU 设备（如列表中没有，请勾选 Options → List All Devices），确认右侧目标驱动为 WinUSB 后点击 Install Driver / Replace Driver。",
+      "等待安装提示成功后关闭 Zadig 窗口，本软件会自动继续后续备份与刷写步骤。WinUSB 仅作用于 DFU 模式，不影响键盘和屏幕正常使用。",
+    ],
+    actions: [
+      { label: "前往屏幕固件 →", view: "firmware" },
+    ],
+  },
+  {
+    id: "reboot-wait",
+    category: "error",
+    tag: "重连等待",
+    question: "刚插拔键盘或刚刷完固件，为什么提示“等待开机动画 / 20 秒”？",
+    keywords: ["20秒", "20 秒", "开机动画", "等待设备", "静默", "重连", "黑屏", "重启"],
+    lead: "Neos75 屏幕芯片上电重启后，原厂引导和开机动画大约需要 15–20 秒才能完全就绪。",
+    points: [
+      "在屏幕还没走完开机动画时发送高频 HID 数据容易导致握手失败，因此软件主动等待约 20 秒后再建立连接，这是正常的保护机制。",
+      "期间请保持 USB 线连接、不要反复拔插，倒计时结束后会自动点亮实时页面。",
+    ],
+  },
+  {
+    id: "browser",
+    category: "error",
+    tag: "渲染依赖",
+    question: "已经刷了实时固件，为什么提示缺少浏览器或后台渲染失败？",
+    keywords: ["browser", "chrome", "edge", "cdp", "devtools", "杀毒", "拦截", "预览失败", "渲染失败", "白屏"],
+    lead: "自定义 HTML 页面（时钟、系统监控、频谱、磁带等）通过系统自带的 Edge 或 Chrome 在后台无头渲染为 480×360 画面。",
+    points: [
+      "Windows 10/11 默认自带 Microsoft Edge；如使用了精简版系统删除了 Edge 且未装 Chrome，安装任意一个后点击「重启显示」即可。",
+      "若提示 browser exited / DevTools 超时，请检查杀毒软件、火绒或企业终端防护是否拦截了 msedge.exe / chrome.exe 的无头启动参数，将本软件加入信任区后重试。",
+      "仅使用本地静态图片或本地 GIF/WebP/APNG 的「图片 / 动图 / 视频」页面会直接走本地内存解码，不依赖浏览器也能流畅播放。",
+    ],
+    actions: [
+      { label: "查看日志", view: "log" },
+    ],
+  },
+  {
+    id: "page5-vs-live",
+    category: "screen",
+    tag: "离线 vs 实时",
+    question: "「添加到旋钮（Page 7–14）」和「存入 Page 5（离线）」有什么区别？",
+    keywords: ["page 5", "page5", "离线", "动图", "gif", "视频", "mp4", "page 7", "区别", "断开电脑"],
+    lead: "两种方式各有适用场景，可以同时搭配使用：",
+    points: [
+      "添加到旋钮（Page 7–14，实时模式）：480×360 全分辨率、支持时钟/监控/频谱/任意自定义 HTML 和长视频，纯 RAM 运行零闪存磨损；需要键盘 USB 有线连着电脑且本软件在后台运行。",
+      "存入 Page 5（离线模式）：320×320 分辨率，将静图或 2–256 帧动图/短视频持久写入键盘外置闪存，覆盖原厂 Page 5。写入后即便关掉软件、拔掉电脑或切到 2.4G / 蓝牙无线，屏幕仍能离线循环播放。",
+      "注意：在「屏幕页面」中直接把图片/GIF/视频拖到原厂 Page 5 缩略图上，即可快速打开离线写入弹窗。",
+    ],
+    actions: [
+      { label: "前往屏幕页面 →", view: "screen" },
+    ],
+  },
+  {
+    id: "flash-wear",
+    category: "screen",
+    tag: "硬件寿命",
+    question: "长时间开着动态监控、音频频谱或动图，会损耗屏幕闪存寿命吗？",
+    keywords: ["闪存", "寿命", "磨损", "写入", "ram", "内存", "烧屏", "发热"],
+    lead: "不会。Page 7–14 的全部实时画面均在屏幕芯片 RAM 中运行，日常使用零闪存写入。",
+    points: [
+      "本项目的实时协议仅通过 USB 推送增量 16×16 局部帧到 RAM，不触碰外置或内置 Flash；切换自定义页时也在 RAM 中瞬切。",
+      "只有当你主动点击「写入离线 Page 5」或执行「屏幕固件刷写 / 还原」时才会写入闪存。",
+    ],
+  },
+  {
+    id: "knob-cycle",
+    category: "keyboard",
+    tag: "旋钮与切页",
+    question: "怎么把键盘屏幕切到自定义页面？电脑端旋钮动作在无线下能用吗？",
+    keywords: ["旋钮", "切页", "page 7", "电脑端", "键盘端", "无线", "不生效", "原厂页"],
+    lead: "转动右侧屏幕旋钮依次经过原厂 Page 1–6，继续转动就会进入你的 Page 7–14。",
+    points: [
+      "桌面端「旋钮」里分为两种动作：「键盘端」直接写进键盘芯片，换电脑、关掉本软件、蓝牙/2.4G 下全部有效；「电脑端」由本软件在后台监听并触发（打开程序、按住转动、组合键等），需要保持应用在托盘运行。",
+      "在「电脑端」动作中，音量旋钮和两颗旋钮的按下动作在有线与 2.4G 下均可用；屏幕旋钮的「转动接管」依赖实时屏幕协议，需 USB 有线连接并刷入实时固件。",
+      "在「应用设置」中保持开启「关闭窗口时隐藏到托盘」和「开机时启动」，关窗后屏幕与电脑端旋钮都会在后台持续工作。",
+    ],
+    actions: [
+      { label: "前往旋钮设置 →", view: "knobs" },
+      { label: "前往应用设置", view: "settings" },
+    ],
+  },
+  {
+    id: "macos",
+    category: "platform",
+    tag: "macOS 说明",
+    question: "macOS 支持哪些功能？首次打开提示“已损坏 / 无法验证开发者”怎么办？",
+    keywords: ["mac", "macos", "苹果", "已损坏", "开发者", "xattr", "频谱", "刷固件"],
+    lead: "Apple Silicon（M 系列）macOS 已支持键盘改键/宏/灯光/性能配置以及全部 480×360 实时屏幕页面与自定义 HTML。",
+    points: [
+      "开源安装包未使用商业苹果签名，首次拖入「应用程序」后若系统提示无法打开，在终端执行一次：xattr -cr /Applications/Neos75Screen.app 即可正常启动。",
+      "渲染实时页面需本机已安装 Chrome、Edge、Brave 或 Chromium 中的任意一个。",
+      "屏幕固件一键刷写（DFU/WinUSB）、系统音频 24 段频谱与 Windows 电脑端旋钮接管暂仅支持 Windows；你可以先在 Windows 上刷好实时固件，再插回 Mac 即可直接畅玩全部实时页面。",
+    ],
+  },
+  {
+    id: "report-bug",
+    category: "platform",
+    tag: "问题反馈",
+    question: "按上面排查后还是没解决，怎么快速提供信息给开发者定位？",
+    keywords: ["反馈", "issue", "日志", "诊断", "bug", "求助", "报错", "截图"],
+    lead: "点击下方「复制诊断信息」即可一键汇总应用版本、系统平台、屏幕连接状态、错误码与最近日志，不会包含你的隐私文件。",
+    points: [
+      "复制后直接粘贴到 GitHub Issue 或交流群，并简单说明你当前用的是有线 / 2.4G / 蓝牙以及是否开着 Aula Hub。",
+      "如果是屏幕固件刷写阶段提示未适配的新版本，请附带「屏幕固件」里的构建串与只读日志，方便尽快完成新版本适配。",
+    ],
+    actions: [
+      { label: "一键复制诊断信息", action: "copy_diag" },
+      { label: "查看完整日志", view: "log" },
+    ],
+  },
+];
+
+/**
+ * Filter FAQ items by category and free-text query (case-insensitive substring over question, lead, points, keywords, tag).
+ * @param {string} query
+ * @param {string} category
+ * @returns {FaqItem[]}
+ */
+function filterFaqItems(query, category = "all") {
+  const cat = category || "all";
+  const q = String(query || "").trim().toLowerCase();
+  const terms = q ? q.split(/\s+/).filter(Boolean) : [];
+  return FAQ_ITEMS.filter(item => {
+    if (cat !== "all" && item.category !== cat) return false;
+    if (!terms.length) return true;
+    const haystack = [item.id, item.tag, item.question, item.lead, ...item.points, ...item.keywords].join(" ").toLowerCase();
+    return terms.every(t => haystack.includes(t));
+  });
+}
+
+/**
+ * Build a concise, copy-ready Chinese/plain-text diagnostic summary for bug reports.
+ * @param {{ info?: any, status?: any, logs?: Array<{ time?: number, message?: string }>, kbError?: string | null, kbState?: any, platform?: string }} ctx
+ */
+function buildDiagnosticReport(ctx) {
+  const info = (ctx && ctx.info) || {};
+  const st = (ctx && ctx.status) || {};
+  const d = st.device || {};
+  const r = st.runner || {};
+  const diag = diagnoseScreenIssue(st);
+  const lines = [
+    "=== Neos75 屏幕诊断信息 ===",
+    `应用版本: ${info.version || "unknown"}`,
+    `平台: ${ctx && ctx.platform ? ctx.platform : "unknown"}`,
+    `模拟模式: ${st.service && st.service.fake ? "是 (--fake)" : "否"}`,
+    `设备状态: ${d.state || "—"} | 型号: ${d.model || "—"} | 构建: ${d.build || "—"} | 实时协议: ${d.realtime === true ? "已解锁" : d.realtime === false ? "原厂固件(false)" : "未知"}`,
+    `运行状态: ${r.state || "—"} | 错误码: ${r.error_code || d.error_code || "无"} | 帧数: ${r.frames ?? 0}`,
+  ];
+  if (diag) {
+    lines.push(`自动诊断: [${diag.code}] ${diag.title}`);
+  }
+  if (r.error) lines.push(`运行器错误: ${r.error}`);
+  if (d.error && d.error !== r.error) lines.push(`设备错误: ${d.error}`);
+  if (ctx && ctx.kbState) {
+    lines.push(`键盘 VIA: 已连接 (${ctx.kbState.connection || "unknown"}, 协议 ${ctx.kbState.protocol || "?"})`);
+  } else if (ctx && ctx.kbError) {
+    lines.push(`键盘 VIA: 未连接 (${ctx.kbError})`);
+  }
+  const logs = Array.isArray(ctx && ctx.logs) ? ctx.logs.slice(-30) : [];
+  if (logs.length) {
+    lines.push("--- 最近日志 ---");
+    for (const entry of logs) {
+      const t = entry && entry.time ? new Date(entry.time * 1000).toTimeString().slice(0, 8) : "--:--:--";
+      lines.push(`${t} ${entry && entry.message ? entry.message : ""}`);
+    }
+  }
+  return lines.join("\n");
+}

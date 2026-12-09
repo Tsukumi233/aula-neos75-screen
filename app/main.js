@@ -605,6 +605,11 @@ ipcMain.handle("apply-theme-chrome", (_e, theme) => { applyWindowTheme(theme); }
 ipcMain.handle("show-item", (_e, p) => shell.showItemInFolder(p));
 ipcMain.handle("open-path", (_e, p) => shell.openPath(p));
 ipcMain.handle("copy-agent-prompt", () => { const text = agentPrompt(); clipboard.writeText(text); return text; });
+ipcMain.handle("copy-text", (e, text) => {
+  if (!isMainWindowFrame(e)) return { ok: false, error: "未授权的调用来源" };
+  clipboard.writeText(String(text || ""));
+  return { ok: true };
+});
 ipcMain.handle("restart-service", async () => {
   await stopService();
   serviceReady = ensureService();

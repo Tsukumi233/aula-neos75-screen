@@ -185,6 +185,26 @@ def _flash_lock_active(data_dir: Path) -> bool:
     return bool(pid and _pid_alive(pid))
 
 
+def _classify_runner_error(exc: Exception, *, connected: bool) -> tuple[str, bool]:
+    """Classify a runner/screen exception into (machine_code, is_device_fault)."""
+    from ..errors import Neos75Error, ProtocolError, StockFirmware, Timeout
+    from ..live.cdp import CDPError
+
+    if isinstance(exc, StockFirmware):
+        return "STOCK_FIRMWARE", False
+    if isinstance(exc, CDPError):
+        if "no browser" in str(exc).lower():
+            return "BROWSER_MISSING", False
+        return "BROWSER_FAILED", False
+    if isinstance(exc, Timeout):
+        return "SCREEN_TIMEOUT", True
+    if isinstance(exc, (ProtocolError, Neos75Error)):
+        return "SCREEN_PROTOCOL", True
+    if isinstance(exc, (FileNotFoundError, ValueError)):
+        return "PAGE_CONFIG", False
+    return "UNKNOWN", not connected
+
+
 class Engine:
     def __init__(self, settings: Settings | None = None, fake: bool = False, config: Path | None = None,
                  settings_path: Path | None = None, previewer=None, log_stdout: bool = True) -> None:  # noqa: ANN001
@@ -209,8 +229,10 @@ class Engine:
         self._fake_module = None
         self.runner_state = "stopped"      # stopped | starting | running | waiting | stopping | error
         self.runner_error: str | None = None
+        self.runner_error_code: str | None = None
         self.device_state = "idle"          # idle | connecting | connected | absent | error
         self.device_error: str | None = None
+        self.device_error_code: str | None = None
         self.device_info: dict = {}
         self.visible: bool | None = None
         self.host_page: int | None = None
@@ -336,17 +358,18 @@ class Engine:
         if self.previewer is not None:
             self.previewer.close()
 
-    def _set_runner(self, state: str, error: str | None = None) -> None:
-        changed = (state, error) != (self.runner_state, self.runner_error)
-        self.runner_state, self.runner_error = state, error
+    def _set_runner(self, state: str, error: str | None = None, error_code: str | None = None) -> None:
+        changed = (state, error, error_code) != (self.runner_state, self.runner_error, self.runner_error_code)
+        self.runner_state, self.runner_error, self.runner_error_code = state, error, error_code
         if changed:
-            self.bus.publish("runner", {"state": state, "error": error})
+            self.bus.publish("runner", {"state": state, "error": error, "error_code": error_code})
 
-    def _set_device(self, state: str, error: str | None = None) -> None:
-        changed = (state, error) != (self.device_state, self.device_error)
-        self.device_state, self.device_error = state, error
+    def _set_device(self, state: str, error: str | None = None, error_code: str | None = None) -> None:
+        changed = (state, error, error_code) != (self.device_state, self.device_error, self.device_error_code)
+        self.device_state, self.device_error, self.device_error_code = state, error, error_code
         if changed:
-            self.bus.publish("device", {"state": state, "error": error, "info": self.device_info})
+            self.bus.publish("device", {"state": state, "error": error, "error_code": error_code,
+                                        "info": self.device_info})
 
     def _open_screen(self):  # noqa: ANN202
         from ..screen import Screen
@@ -378,20 +401,26 @@ class Engine:
         return info
 
     def _run_loop(self) -> None:
-        from ..errors import DeviceLost, DeviceNotFound
+        from ..errors import DeviceLost, DeviceNotFound, StockFirmware
         from ..transport import screen_present
         recovering = False
         waited_for_boot = False
+        last_logged_error: tuple[str, str] | None = None
         while self._want_run:
             screen = None
+            connected = False
             try:
-                self._set_device("connecting")
+                if self.device_state == "idle":
+                    self._set_device("connecting")
                 if recovering and not self.fake:
                     if not screen_present():
                         waited_for_boot = False
                         raise DeviceNotFound("screen not enumerated")
                     if not waited_for_boot:
                         self.log(f"screen found, connecting in {APPEAR_WAIT_S:.0f} s")
+                        self._set_device("connecting")
+                        self._set_runner("waiting", f"检测到屏幕，等待开机动画完成（约 {APPEAR_WAIT_S:.0f} 秒）…",
+                                         "SCREEN_BOOTING")
                         if self._interrupt.wait(APPEAR_WAIT_S):
                             break
                         waited_for_boot = True
@@ -406,8 +435,10 @@ class Engine:
                         # HELLO silence alone also occurs while booting. A responsive stock
                         # screen can answer the independent model/version request.
                         raise DeviceNotFound("screen handshake not ready")
-                    raise RuntimeError("stock firmware: realtime display unavailable")
+                    raise StockFirmware("stock firmware: realtime display unavailable")
                 recovering = waited_for_boot = False
+                connected = True
+                last_logged_error = None
                 self._set_device("connected")
                 self.log(f"screen connected ({'fake' if self.fake else self.device_info.get('model', 'device')})")
                 screen.on_page(self._on_page)
@@ -438,20 +469,41 @@ class Engine:
                 break
             except DeviceLost as exc:
                 recovering, waited_for_boot = True, False
+                last_logged_error = None
                 self.device_info = {}
                 self.log(f"screen disconnected: {exc.cause}")
-                self._set_device("absent", str(exc))
-                self._set_runner("waiting", "键盘屏幕已断开")
+                self._set_device("absent", str(exc), "DEVICE_LOST")
+                self._set_runner("waiting", "键盘屏幕已断开", "DEVICE_LOST")
             except DeviceNotFound as exc:
                 recovering = True
+                last_logged_error = None
                 self.device_info = {}
-                self._set_device("absent", str(exc))
-                self._set_runner("waiting", "键盘屏幕未连接")
+                booting = "handshake not ready" in str(exc)
+                code = "SCREEN_BOOTING" if booting else "DEVICE_ABSENT"
+                msg = "屏幕正在启动，等待握手就绪…" if booting else "键盘屏幕未连接"
+                self._set_device("connecting" if booting else "absent", str(exc), code)
+                self._set_runner("waiting", msg, code)
+            except StockFirmware:
+                recovering = waited_for_boot = False
+                self._set_device("connected")
+                err_key = ("STOCK_FIRMWARE", str(self.device_info.get("build", "")))
+                if last_logged_error != err_key:
+                    last_logged_error = err_key
+                    self.log(f"stock firmware detected ({self.device_info.get('model', 'device')} / "
+                             f"{self.device_info.get('build', '')}): realtime display unavailable")
+                self._set_runner("waiting" if self._want_run else "error",
+                                 "当前为原厂固件，尚未解锁实时显示", "STOCK_FIRMWARE")
             except Exception as exc:  # noqa: BLE001 - reported, then retried
-                self.log(f"runner error: {exc!r}")
-                if self._screen is not None:
-                    self._set_device("error", str(exc))
-                self._set_runner("waiting" if self._want_run else "error", str(exc))
+                code, is_device_fault = _classify_runner_error(exc, connected=connected)
+                err_key = (code, str(exc))
+                if last_logged_error != err_key:
+                    last_logged_error = err_key
+                    self.log(f"runner error [{code}]: {exc!r}")
+                if is_device_fault and self._screen is not None:
+                    self._set_device("error", str(exc), code)
+                elif connected:
+                    self._set_device("connected")
+                self._set_runner("waiting" if self._want_run else "error", str(exc), code)
             finally:
                 with self._lock:
                     self._runner = None
@@ -723,10 +775,11 @@ class Engine:
             "api": API_VERSION,
             "service": {"pid": os.getpid(), "port": port, "fake": self.fake,
                         "uptime": round(time.time() - self.started_at), "clients": self.bus.subscribers},
-            "device": {"state": self.device_state, "error": self.device_error, "fake": self.fake, **self.device_info},
+            "device": {"state": self.device_state, "error": self.device_error, "error_code": self.device_error_code,
+                       "fake": self.fake, **self.device_info},
             "keyboard": self.keyboard,
             "runner": {
-                "state": self.runner_state, "error": self.runner_error,
+                "state": self.runner_state, "error": self.runner_error, "error_code": self.runner_error_code,
                 "fps": runner.fps() if runner is not None else 0.0,
                 "frames": runner.frames if runner is not None else 0,
                 "regions": runner.regions if runner is not None else 0,

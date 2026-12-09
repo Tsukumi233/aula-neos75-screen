@@ -112,6 +112,7 @@ def check_syntax(files: list[str]) -> list[str]:
             "app/main.js",
             "app/preload.js",
             "app/renderer/app.js",
+            "app/renderer/troubleshoot.js",
             "app/renderer/keyboard.js",
             "app/renderer/theme-init.js",
             *(p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "app" / "main").glob("*.js"))),

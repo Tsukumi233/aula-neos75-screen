@@ -997,3 +997,119 @@ def test_cli_follows_running_service_custom_dir_when_env_unset(home: Path, tmp_p
     code, deleted = run_cli(capsys, "custom", "delete", "from_service_dir")
     assert code == 0 and Path(deleted["deleted"]) == (service_custom / "from_service_dir.html").resolve()
     assert not (service_custom / "from_service_dir.html").exists()
+
+
+def test_stock_firmware_reports_connected_with_stock_error_code(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stock firmware is a connected healthy USB screen needing the patch — never `device.state == 'error'`."""
+    from types import SimpleNamespace
+    from neos75screen.service import engine as engine_module
+
+    monkeypatch.setattr(engine_module, "RETRY_S", 0.03)
+    engine = Engine(Settings(run_on_start=False), fake=False, config=home / "pages.json", log_stdout=False)
+    opens = 0
+
+    def open_stock():
+        nonlocal opens
+        opens += 1
+        return SimpleNamespace(realtime=False, close=lambda: None)
+
+    monkeypatch.setattr(
+        engine,
+        "_describe_device",
+        lambda _screen: {
+            "fake": False,
+            "realtime": False,
+            "model": "ZG06_2.31_V2.0",
+            "build": "V1.0.3 Sep  6 2026 23:18:16",
+            "capabilities": {"proto_version": 0, "patch_version": 0},
+        },
+    )
+    engine._open_screen = open_stock
+    try:
+        engine.start()
+        wait_for(lambda: opens >= 3 and engine.runner_error_code == "STOCK_FIRMWARE", timeout=5)
+        st = engine.status()
+        assert st["device"]["state"] == "connected"
+        assert st["device"]["error"] is None
+        assert st["device"]["model"] == "ZG06_2.31_V2.0"
+        assert st["device"]["realtime"] is False
+        assert st["runner"]["state"] == "waiting"
+        assert st["runner"]["error_code"] == "STOCK_FIRMWARE"
+        # Repeated retry ticks should not spam the log buffer.
+        stock_logs = [e["message"] for e in engine.log_lines if "stock firmware detected" in e["message"]]
+        assert len(stock_logs) == 1
+    finally:
+        engine.close()
+
+
+def test_runner_error_classification_separates_browser_and_screen_faults(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PC-side browser errors keep device_state='connected'; screen HID timeouts mark device_state='error'."""
+    from types import SimpleNamespace
+    from neos75screen.errors import Timeout
+    from neos75screen.service import engine as engine_module
+
+    monkeypatch.setattr(engine_module, "RETRY_S", 0.03)
+    engine = Engine(Settings(run_on_start=False), fake=False, config=home / "pages.json", log_stdout=False)
+    fault: list[Exception] = [cdp.CDPError("no browser to render pages: install Google Chrome (or Microsoft Edge)")]
+
+    def open_patched():
+        return SimpleNamespace(
+            realtime=True,
+            close=lambda: None,
+            on_page=lambda cb: None,
+            on_visibility=lambda cb: None,
+            on_knob=lambda cb: None,
+            capabilities=SimpleNamespace(knob=False),
+        )
+
+    def fail_run(runner, seconds):  # noqa: ANN001
+        raise fault[0]
+
+    monkeypatch.setattr(engine, "_describe_device", lambda _s: {"fake": False, "realtime": True, "model": "ZG06_2.31_V2.0"})
+    monkeypatch.setattr(engine_module.ServiceRunner, "run", fail_run)
+    monkeypatch.setattr(engine.knobs, "screen_session", lambda: None)
+    engine._open_screen = open_patched
+    try:
+        engine.start()
+        wait_for(lambda: engine.runner_error_code == "BROWSER_MISSING", timeout=5)
+        assert engine.device_state == "connected"
+        assert engine.device_error is None
+
+        fault[0] = Timeout("no reply to 3B 06")
+        wait_for(lambda: engine.runner_error_code == "SCREEN_TIMEOUT", timeout=5)
+        assert engine.device_state == "error"
+        assert engine.device_error_code == "SCREEN_TIMEOUT"
+    finally:
+        engine.close()
+
+
+def test_cli_status_labels_model_and_stock_firmware_clearly(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    class FakeClient:
+        def get(self, path: str):
+            assert path == "/api/status"
+            return {
+                "service": {"pid": 123, "port": 47575, "fake": False},
+                "device": {"state": "connected", "error": None, "realtime": False, "model": "ZG06_2.31_V2.0"},
+                "keyboard": {"reported": False},
+                "runner": {
+                    "state": "waiting",
+                    "error": "当前为原厂固件，尚未解锁实时显示",
+                    "error_code": "STOCK_FIRMWARE",
+                    "fps": 0.0,
+                    "frames": 0,
+                    "visible": None,
+                },
+                "pages": [{"label": "Page 7", "entry": "neos_clock", "title": "时钟"}],
+            }
+
+    monkeypatch.setattr(ctl, "_client", lambda required=True: FakeClient())
+    rc = ctl.main(["status"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "已连接（原厂固件）" in out
+    assert "型号 ZG06_2.31_V2.0" in out
+    assert "出错  ZG06" not in out

@@ -424,13 +424,18 @@
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden;
   font: 300 14px/1.5 MiSans, "Microsoft YaHei UI", sans-serif; -webkit-font-smoothing: antialiased; }
 button { font: inherit; color: inherit; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
 code { font-family: Consolas, "MiSans", monospace; font-size: 12px; color: var(--code-text); }
 h2 { margin: 0; font-weight: 400; font-size: 22px; letter-spacing: .02em; color: var(--text-strong); }
 h3 { margin: 0; font-weight: 400; font-size: 18px; color: var(--text-strong); }
 p { margin: 4px 0 0; }
 .dim { color: var(--dim); }
 .hidden { display: none !important; }
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important; clip-path: inset(50%) !important; overflow: hidden !important;
+  width: 1px !important; height: 1px !important; margin: -1px !important; padding: 0 !important;
+  border: 0 !important; white-space: nowrap !important;
+}
 
 /* --- pills: the stock "Page 1" / "Battery" shape ---------------------------------------------------- */
 .pill { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 16px;
@@ -1043,6 +1048,103 @@ pre#log-lines { margin: 14px 0 0; max-height: 64vh; overflow: auto; font: 12px/1
 .effect.active { color: var(--text-strong); font-weight: 500; border: 1px solid transparent;
   background: linear-gradient(var(--pill-active), var(--pill-active)) padding-box, var(--chrome) border-box; }
 
+/* --- screen troubleshooting diagnostic card --------------------------------------------------------- */
+.diag-card {
+  display: grid; gap: 10px; padding: 15px 18px; margin-bottom: 18px; border-radius: 14px;
+  border: 1px solid var(--accent-border); background: var(--accent-soft);
+}
+.diag-card.warn { border-color: var(--warn-border); background: var(--warn-bg); }
+.diag-card.err { border-color: rgba(255, 76, 62, .52); background: rgba(255, 76, 62, .09); }
+.diag-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.diag-badge {
+  display: inline-flex; align-items: center; min-block-size: 22px; padding: 0 9px; border-radius: 11px;
+  font-size: 11.5px; font-weight: 500; border: 1px solid var(--accent-border); color: var(--accent-text);
+  background: var(--inset);
+}
+.diag-card.warn .diag-badge { border-color: var(--warn-border); color: var(--warn); }
+.diag-card.err .diag-badge { border-color: rgba(255, 76, 62, .55); color: var(--red); }
+.diag-title { font-size: 14.5px; font-weight: 500; color: var(--text-strong); }
+.diag-summary { margin: 0; font-size: 13px; line-height: 1.6; color: var(--text); }
+.diag-steps { margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: 12.5px; line-height: 1.6; color: var(--dim); }
+.diag-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.diag-actions .pill { min-block-size: 30px; height: auto; padding: 4px 14px; font-size: 12.5px; }
+.diag-tech { margin-top: 2px; }
+.diag-tech > summary {
+  cursor: pointer; font-size: 12px; color: var(--dim); user-select: none;
+  display: inline-flex; align-items: center; gap: 6px; min-block-size: 24px;
+}
+.diag-raw {
+  margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--inset); font: 11.5px/1.55 Consolas, monospace; color: var(--code-text);
+  white-space: pre-wrap; word-break: break-word; overflow-x: auto;
+}
+
+/* --- FAQ & troubleshooting view --------------------------------------------------------------------- */
+.faq-live {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap;
+  padding: 12px 16px; margin-bottom: 16px; border-radius: 12px;
+  border: 1px solid var(--accent-border); background: var(--accent-soft);
+}
+.faq-live.warn { border-color: var(--warn-border); background: var(--warn-bg); }
+.faq-live.err { border-color: rgba(255, 76, 62, .52); background: rgba(255, 76, 62, .09); }
+.faq-live-main { display: grid; gap: 2px; min-width: 0; }
+.faq-live-title { font-size: 13.5px; font-weight: 500; color: var(--text-strong); }
+.faq-live-sub { font-size: 12.5px; color: var(--dim); }
+.faq-live-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.faq-toolbar { display: grid; gap: 12px; margin-bottom: 14px; max-width: 960px; }
+.faq-search-row { display: flex; align-items: center; gap: 8px; }
+.faq-search-input { flex: 1; height: 38px; font-size: 13.5px; }
+.faq-cats { display: flex; flex-wrap: wrap; gap: 8px; }
+.faq-cats .pill { min-block-size: 28px; height: 28px; font-size: 12.5px; padding: 0 13px; }
+.faq-meta { font-size: 12.5px; margin-bottom: 12px; }
+.faq-list { display: grid; gap: 10px; max-width: 960px; }
+details.faq-item {
+  border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+  transition: border-color .15s, background-color .15s, box-shadow .2s;
+}
+details.faq-item:hover { border-color: var(--hair-strong); }
+details.faq-item[open] { border-color: var(--hair-strong); background: var(--card); }
+details.faq-item.highlight { border-color: var(--accent-border); box-shadow: 0 0 0 2px var(--accent-soft); }
+details.faq-item > summary.faq-summary {
+  list-style: none; display: flex; align-items: center; gap: 10px; min-block-size: 46px;
+  padding: 11px 16px; cursor: pointer; user-select: none; color: var(--text-strong);
+  font-size: 14px; font-weight: 400; line-height: 1.45;
+}
+details.faq-item > summary.faq-summary::-webkit-details-marker { display: none; }
+details.faq-item > summary.faq-summary::after {
+  content: ""; width: 7px; height: 7px; margin-left: auto; flex: none;
+  border-right: 1.5px solid var(--dim); border-bottom: 1.5px solid var(--dim);
+  transform: rotate(45deg); transition: transform .16s ease, border-color .15s;
+}
+details.faq-item[open] > summary.faq-summary::after {
+  transform: rotate(225deg); border-color: var(--accent-text);
+}
+@media (prefers-reduced-motion: reduce) {
+  details.faq-item, details.faq-item > summary.faq-summary::after { transition: none; }
+}
+.faq-tag {
+  flex: none; padding: 1px 8px; border-radius: 10px; font-size: 11px; line-height: 18px;
+  border: 1px solid var(--line); background: var(--inset); color: var(--dim);
+}
+details.faq-item[data-faq-id="zg06"] .faq-tag {
+  border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-text);
+}
+.faq-q { flex: 1; min-width: 0; }
+.faq-body {
+  padding: 0 16px 15px; border-top: 1px solid var(--line);
+  display: grid; gap: 10px; font-size: 13px; line-height: 1.65;
+}
+.faq-lead { margin: 12px 0 0; color: var(--text); }
+.faq-points { margin: 0; padding-left: 20px; display: grid; gap: 6px; color: var(--dim); }
+.faq-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.faq-actions .pill { min-block-size: 28px; height: 28px; font-size: 12.5px; padding: 0 13px; }
+.faq-empty {
+  padding: 22px 20px; border: 1px dashed var(--hair); border-radius: 12px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.empty-state-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.kb-empty-list { margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: 12.5px; color: var(--dim); line-height: 1.6; }
+
 /* --- screen firmware flasher ------------------------------------------------------------------------ */
 .fw-callout { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
   padding: 14px 18px; margin-bottom: 18px; border-radius: 14px;
@@ -1125,7 +1227,7 @@ pre#log-lines { margin: 14px 0 0; max-height: 64vh; overflow: auto; font: 12px/1
 
 /* Forced Colors Mode (Windows High Contrast): keep active borders & selections visible */
 @media (forced-colors: active) {
-  .pill.primary, .nav-item.active, .macro-item.active, .effect.active, .theme-card.active, .tb-update, .nav-badge {
+  .pill.primary, .nav-item.active, .macro-item.active, .effect.active, .theme-card.active, .tb-update, .nav-badge, .diag-card, details.faq-item[open] {
     border: 2px solid Highlight;
   }
   .kb-key.sel { outline: 2px solid Highlight; outline-offset: 1px; }

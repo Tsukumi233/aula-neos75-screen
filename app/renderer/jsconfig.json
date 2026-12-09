@@ -13,6 +13,7 @@
   "include": [
     "../types.d.ts",
     "theme-init.js",
+    "troubleshoot.js",
     "keyboard.js",
     "app.js"
   ]

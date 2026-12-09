@@ -106,11 +106,24 @@ function renderKb() {
   view.querySelector("[data-kb-tools]").replaceChildren(...kbTools(name));
   const body = view.querySelector("[data-kb-body]");
   if (!KB.state) {
-    const retry = el("button", "pill", "重试");
+    const retry = el("button", "pill primary", "重新读取键盘");
+    retry.type = "button";
     retry.onclick = () => showKbView(name, true);
+    const faqBtn = el("button", "pill ghost", "查看连接排障 Q&A");
+    faqBtn.type = "button";
+    faqBtn.onclick = () => { if (typeof openFaq === "function") openFaq("wireless"); };
+    const list = el("ul", "kb-empty-list");
+    for (const tip of [
+      "请使用 USB 数据线或 2.4G 接收器连接电脑（蓝牙模式不开放改键协议）。",
+      "如官方 Aula Hub 正在运行（含右下角托盘图标），请先完全退出后再重试。",
+      "若刚切换有线 / 2.4G 档位，等待数秒后点击「重新读取键盘」。",
+    ]) {
+      list.append(el("li", null, tip));
+    }
+    const acts = el("div", "empty-state-actions");
+    acts.append(retry, faqBtn);
     const box = el("div", "panel empty-state");
-    box.append(el("div", "note warn", KB.error || "没有读到键盘"),
-               el("div", "dim", "键盘要用 USB 线或 2.4G 接收器连着电脑（蓝牙下不能设置）。"), retry);
+    box.append(el("div", "note warn", KB.error || "没有读到键盘"), list, acts);
     body.replaceChildren(box);
     return;
   }
@@ -1041,20 +1054,32 @@ function renderDevice() {
   const sf = el("dl", "facts wide");
   const d = st.device || {};
   const add2 = (k, v) => sf.append(el("dt", null, k), el("dd", null, v));
-  add2("状态", { connected: "已连接", connecting: "连接中", absent: "没找到（2.4G/蓝牙下电脑看不到屏幕）", idle: "已释放", error: "出错" }[d.state] || d.state || "—");
-  if (d.model) add2("型号", d.model);
+  const stockScreen = typeof isStockScreenStatus === "function" && isStockScreenStatus(st);
+  const screenDiag = typeof diagnoseScreenIssue === "function" ? diagnoseScreenIssue(st) : null;
+  const stateLabel = stockScreen
+    ? "已连接（原厂固件，尚未解锁实时显示）"
+    : ({ connected: "已连接", connecting: "连接中", absent: "没找到（2.4G/蓝牙下电脑看不到屏幕）", idle: "已释放", error: "通信异常" }[d.state] || d.state || "—");
+  add2("状态", stateLabel);
+  if (d.model) add2("型号", `${d.model}（屏幕硬件型号）`);
   if (d.build) add2("固件构建", d.build);
+  if (d.error && !stockScreen) add2("异常信息", d.error);
   if (d.capabilities) {
     const c = d.capabilities;
-    add2("我们的补丁", c.patch_version ? `第 ${c.patch_version} 版 · 协议 ${c.proto_version}` : d.realtime === false ? "原厂固件（没有实时显示）" : "—");
+    add2("我们的补丁", c.patch_version ? `第 ${c.patch_version} 版 · 协议 ${c.proto_version}` : d.realtime === false ? "原厂固件（未解锁实时显示）" : "—");
     const names = { knob: "旋钮事件", host_pages: "多页", telemetry: "键盘状态", region: "局部刷新", knob_takeover: "旋钮接管", test_knob: "电脑转旋钮" };
     add2("实时功能", Object.entries(names).filter(([k]) => c[k]).map(([, v]) => v).join("、") || "—");
   }
   scCard.append(sf);
+  const scBtns = el("div", "empty-state-actions");
+  scBtns.style.marginTop = "12px";
   const fwBtn = el("button", "pill", "屏幕固件刷写 / 恢复 →");
-  fwBtn.style.marginTop = "12px";
+  fwBtn.type = "button";
   fwBtn.onclick = () => showView("firmware");
-  scCard.append(fwBtn);
+  const faqBtn = el("button", "pill ghost", "常见 Q&A 与排障");
+  faqBtn.type = "button";
+  faqBtn.onclick = () => { if (typeof openFaq === "function") openFaq(screenDiag ? screenDiag.faqId : "zg06"); };
+  scBtns.append(fwBtn, faqBtn);
+  scCard.append(scBtns);
 
   const bk = el("div", "panel info-card");
   bk.append(el("h3", null, "备份"));

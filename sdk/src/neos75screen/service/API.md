@@ -57,10 +57,10 @@ Labels: index 0 is "Page 7" (the stock pages are 1-6).
 ```json
 {
   "service":  {"pid": 1, "port": 47575, "fake": false, "uptime": 12, "clients": 1},
-  "device":   {"state": "idle|connecting|connected|absent|error", "error": null, "fake": false,
+  "device":   {"state": "idle|connecting|connected|absent|error", "error": null, "error_code": null, "fake": false,
                "model": "ZG06_2.31_V2.0", "capabilities": {"proto_version": 2, "host_pages": true, ...}},
   "keyboard": {"reported": true, "live": true, "battery": 76, "charging": false, "link": 4, "connection": "2.4g"},
-  "runner":   {"state": "stopped|starting|running|waiting|stopping|error", "error": null, "fps": 1.0,
+  "runner":   {"state": "stopped|starting|running|waiting|stopping|error", "error": null, "error_code": null, "fps": 1.0,
                "frames": 31, "regions": 0, "paged": true, "page_index": 1, "page": "neos_system",
                "label": "Page 8", "visible": true, "since": 1762560000.0},
   "pages": [...], "settings": {...},
@@ -85,7 +85,7 @@ knob is on a stock page (nothing is sent then).
 | `keyboard` | as `status.keyboard` |
 | `tick` | `fps`, `frames`, `page_index`, `visible`, `frame_version` (sent when one changes, ≤ 1/s) |
 | `selection` | `pages` (also when the selection file was edited by someone else) |
-| `runner`, `device` | `state`, `error` (+ `info` for device) |
+| `runner`, `device` | `state`, `error`, `error_code` (`STOCK_FIRMWARE`, `DEVICE_ABSENT`, `DEVICE_LOST`, `SCREEN_BOOTING`, `BROWSER_MISSING`, `BROWSER_FAILED`, `SCREEN_TIMEOUT`, `SCREEN_PROTOCOL`, `PAGE_CONFIG`, `UNKNOWN`) (+ `info` for device) |
 | `settings` | `settings` |
 | `media_upload` | `state` (`preparing`/`uploading`/`done`/`error`), `percent`, `sent?`, `total?`, `message`, `result?`, `error?` |
 | `log` | `message` |

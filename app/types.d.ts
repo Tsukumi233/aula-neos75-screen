@@ -223,6 +223,7 @@ interface NeosBridge {
   showItem: (p: string) => Promise<void>;
   openPath: (p: string) => Promise<string>;
   copyAgentPrompt: () => Promise<string>;
+  copyText: (text: string) => Promise<ActionResult>;
   checkUpdates: (opts?: { force?: boolean }) => Promise<UpdateInfo>;
   openUpdateLink: (kind: "download" | "release") => Promise<boolean>;
   installUpdate: () => Promise<InstallUpdateResult>;
