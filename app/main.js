@@ -35,6 +35,7 @@ const dataDir = () => process.env.NEOS75_HOME || (
 );
 const discoveryPath = () => path.join(dataDir(), "service.json");
 const appSettingsPath = () => path.join(dataDir(), "app.json");
+const updatingLockPath = () => path.join(dataDir(), "updating.lock");
 
 /** @type {import("electron").BrowserWindow | null} */
 let win = null;
@@ -48,6 +49,8 @@ let service = null;
 let serviceReady = null;
 /** @type {Promise<ServiceInfo> | null} */
 let serviceRecovering = null;
+let waitingForInstaller = false;
+let wantShowAfterWait = false;
 let quitting = false;
 let installingUpdate = false;
 let deliberate = false;          // stopService is ending the service: do not restart it
@@ -443,10 +446,63 @@ function createWindow() {
   if (SHOTS) win.once("ready-to-show", () => { if (win) win.show(); });
 }
 
+/** @param {number} pid */
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return !!(e && /** @type {NodeJS.ErrnoException} */ (e).code === "EPERM");
+  }
+}
+
+/** @returns {{ pid: number, version: string } | null} */
+function readUpdatingLock() {
+  const file = updatingLockPath();
+  let raw;
+  try { raw = fs.readFileSync(file, "utf8"); } catch { return null; }
+  try {
+    const parsed = JSON.parse(raw);
+    const pid = Number(parsed && parsed.pid);
+    if (isPidAlive(pid)) {
+      return { pid, version: typeof parsed.version === "string" ? parsed.version : "" };
+    }
+  } catch { /* corrupt or stale lock */ }
+  try { fs.unlinkSync(file); } catch { /* ignore */ }
+  return null;
+}
+
+/** @param {number} [timeoutMs] */
+async function waitForInstallerFinish(timeoutMs = 120000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline && !quitting) {
+    if (!readUpdatingLock()) return true;
+    await new Promise(r => setTimeout(r, 200));
+  }
+  return !readUpdatingLock();
+}
+
+function bringWindowToFront() {
+  if (!win || win.isDestroyed()) return;
+  if (typeof win.isMinimized === "function" && win.isMinimized()) win.restore();
+  win.show();
+  if (typeof win.moveTop === "function") win.moveTop();
+  if (WINDOWS) {
+    if (typeof win.setAlwaysOnTop === "function") win.setAlwaysOnTop(true);
+    win.focus();
+    if (typeof win.setAlwaysOnTop === "function") win.setAlwaysOnTop(false);
+  } else {
+    if (typeof app.focus === "function") app.focus({ steal: true });
+    win.focus();
+  }
+}
+
 function showWindow() {
-  if (!win) createWindow();
-  if (win) { win.show(); win.focus(); }
-  if (!SHOTS && service && !child && !deliberate && !quitting && !installingUpdate && !flasherState.active && !isFirmwareLockActive()) {
+  if (waitingForInstaller) { wantShowAfterWait = true; return; }
+  if (!win || win.isDestroyed()) createWindow();
+  bringWindowToFront();
+  if (!SHOTS && !child && !deliberate && !quitting && !installingUpdate && !flasherState.active && !isFirmwareLockActive()) {
     recoverService({ resetCrashes: true, notify: true }).catch(() => {});
   }
 }
@@ -729,21 +785,41 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else if (QUIT) {
   app.exit(0);                              // nothing running: exit immediately without spinning up windows
+} else if (WINDOWS && PACKAGED && !FAKE && !SHOTS && (() => {
+  const lock = readUpdatingLock();
+  return !!(lock && lock.version && lock.version !== app.getVersion());
+})()) {
+  app.exit(0);                              // older exe launched while a newer installer is replacing files
 } else {
   app.on("second-instance", (_e, argv) => {
     if (argv.includes("--quit")) {
       quitting = true;
       stopService({ force: true }).finally(() => app.exit(0));
-    } else showWindow();
+      return;
+    }
+    if (argv.includes("--updated")) {
+      pendingUpdatedNotice = true;
+      if (WINDOWS && PACKAGED && !FAKE && !SHOTS && !waitingForInstaller) {
+        setTimeout(() => { cleanupPendingUpdateCache({ justUpdated: true }).catch(() => {}); }, 1500);
+      }
+    }
+    showWindow();
   });
   app.whenReady().then(async () => {
+    if (WINDOWS && PACKAGED && !FAKE && !SHOTS && readUpdatingLock()) {
+      waitingForInstaller = true;
+      await waitForInstallerFinish();
+      waitingForInstaller = false;
+      if (quitting) return;
+    }
     nativeTheme.on("updated", () => {
       const pref = readAppSettings().theme;
       if (pref === "auto") applyWindowTheme("auto");
     });
     if (WINDOWS && !SHOTS) { try { adoptDevAutostart(); } catch { /* keep the old entry */ } }
     if (WINDOWS && PACKAGED && !FAKE && !SHOTS) {
-      setTimeout(() => { cleanupPendingUpdateCache({ justUpdated: UPDATED }).catch(() => {}); }, UPDATED ? 1500 : 0);
+      const justUpdated = UPDATED || pendingUpdatedNotice;
+      setTimeout(() => { cleanupPendingUpdateCache({ justUpdated }).catch(() => {}); }, justUpdated ? 1500 : 0);
     }
     if (!SHOTS && readAppSettings().autoCheckUpdates) {
       setTimeout(() => {
@@ -751,13 +827,32 @@ if (!app.requestSingleInstanceLock()) {
       }, 3000);
       syncAutoUpdateSchedule();
     }
-    serviceReady = ensureService().then(s => (service = s));
-    if (!HIDDEN || SHOTS) createWindow();   // load renderer in parallel while the service starts
+    serviceReady = recoverService({ resetCrashes: true });
+    const shouldShow = !HIDDEN || SHOTS || wantShowAfterWait;
+    wantShowAfterWait = false;
+    if (shouldShow) {
+      createWindow();   // load renderer in parallel while the service starts
+      if (!SHOTS) bringWindowToFront();
+    }
     try {
       await serviceReady;
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      dialog.showErrorBox("Neos75 屏幕", msg);
+      if (!quitting && !SHOTS) {
+        // Transient cold-start error (e.g. AV briefly locking python.exe): retry once before alerting.
+        await new Promise(r => setTimeout(r, 2000));
+        if (!quitting && !service) {
+          try {
+            serviceReady = recoverService({ resetCrashes: true, notify: true });
+            await serviceReady;
+          } catch (retryErr) {
+            const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+            dialog.showErrorBox("Neos75 屏幕", msg);
+          }
+        }
+      } else {
+        const msg = e instanceof Error ? e.message : String(e);
+        dialog.showErrorBox("Neos75 屏幕", msg);
+      }
     }
     if (MAC && !SHOTS) app.on("activate", showWindow);
     if (!SHOTS) createTray();

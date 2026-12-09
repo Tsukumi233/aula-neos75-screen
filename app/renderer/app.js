@@ -142,6 +142,9 @@ function renderThemeControls() {
 // --- API -------------------------------------------------------------------------------------------------
 /** @type {Promise<ServiceInfo | null> | null} */
 let serviceRecovering = null;
+function defaultView() {
+  return (S.info && S.info.shots) ? "screen" : (localStorage.getItem("view") || "keys");
+}
 /** @param {ServiceInfo} svc */
 function attachService(svc) {
   const base = `http://127.0.0.1:${svc.port}`;
@@ -149,6 +152,7 @@ function attachService(svc) {
   if (S.info) S.info.service = svc;
   S.base = base;
   S.token = svc.token;
+  if (!S.view) showView(defaultView());
   if (!same) {
     if (S.events) S.events.close();
     connectEvents();
@@ -174,6 +178,10 @@ async function api(method, path, body) {
     headers: { "X-Neos75-Token": S.token, ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (!S.base) {
+    const recovered = await recoverService();
+    if (!recovered) throw new Error("暂时无法连接，请稍后重试或重新打开应用");
+  }
   let res;
   try {
     res = await send();
@@ -464,7 +472,11 @@ function renderTitleStatus() {
     p.append(gauge, document.createTextNode(`${bat.percent}%${bat.charging ? " 充电中" : ""}`));
     items.push(p);
   }
-  if (!items.length) items.push(el("span", "tb-pill dim", "键盘未连接"));
+  if (!items.length) {
+    const loadingKb = typeof KB !== "undefined" && !!KB.loading;
+    const checked = !!s || (typeof KB !== "undefined" && !!KB.error);
+    if (checked && !loadingKb) items.push(el("span", "tb-pill dim", "键盘未连接"));
+  }
   $("#tb-status").replaceChildren(...items);
 }
 
@@ -2239,10 +2251,9 @@ window.__shots = {
   if (S.info.updateInfo) renderUpdateState(S.info.updateInfo);
   if (S.info.updateProgress) renderUpdateProgress(S.info.updateProgress);
   if (S.info.justUpdated && S.info.version) toast(`已自动更新至 v${S.info.version}`);
-  if (!S.info.service) { toast("服务没有启动（见数据文件夹里的 neos75d.log）", true); return; }
-  S.base = `http://127.0.0.1:${S.info.service.port}`;
-  S.token = S.info.service.token;
-  showView(S.info.shots ? "screen" : localStorage.getItem("view") || "keys");
-  await loadWidgets().catch(e => toast(e.message, true));
-  connectEvents();
+  if (S.info.service) {
+    attachService(S.info.service);
+  } else {
+    showView(defaultView());
+  }
 })();

@@ -9,6 +9,41 @@
 ; Also migrate legacy user-authored HTML pages from <installDir>\resources\design\custom (used by v1.0-v1.6.1)
 ; into %APPDATA%\neos75screen\design\custom before uninstallOldVersion deletes the old install directory.
 
+!macro neos75ResolveDataDir OUTVAR
+  ReadEnvStr ${OUTVAR} "NEOS75_HOME"
+  ${If} ${OUTVAR} == ""
+    ReadEnvStr ${OUTVAR} "APPDATA"
+    ${If} ${OUTVAR} == ""
+      StrCpy ${OUTVAR} "$APPDATA"
+    ${EndIf}
+    StrCpy ${OUTVAR} "${OUTVAR}\neos75screen"
+  ${EndIf}
+!macroend
+
+!macro neos75WriteUpdatingLock
+  Push $0
+  Push $1
+  Push $2
+  !insertmacro neos75ResolveDataDir $1
+  CreateDirectory "$1"
+  System::Call 'kernel32::GetCurrentProcessId() i .r0'
+  FileOpen $2 "$1\updating.lock" w
+  ${If} $2 != ""
+    FileWrite $2 '{"pid":$0,"version":"${VERSION}"}'
+    FileClose $2
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend
+
+!macro neos75RemoveUpdatingLock
+  Push $1
+  !insertmacro neos75ResolveDataDir $1
+  Delete "$1\updating.lock"
+  Pop $1
+!macroend
+
 !macro neos75SetInstallerEnv
   ReadRegStr $1 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
   System::Call 'Kernel32::SetEnvironmentVariable(t "NEOS75_NSIS_INSTDIR", t "$INSTDIR")'
@@ -42,6 +77,9 @@
   StrCmp $0 "42" 0 +3
     MessageBox MB_ICONSTOP|MB_OK "检测到正在刷写 Neos75 屏幕固件或处于重启静默保护期。为防止损坏设备，请等待刷写完成后再安装或卸载。" /SD IDOK
     Abort
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro neos75WriteUpdatingLock
+  !endif
   DetailPrint "正在关闭 ${PRODUCT_NAME}…"
   Push $1
   !insertmacro neos75SetInstallerEnv
@@ -53,6 +91,10 @@
   !ifndef BUILD_UNINSTALLER
     !insertmacro neos75MigrateCustomPages
   !endif
+!macroend
+
+!macro customInstall
+  !insertmacro neos75RemoveUpdatingLock
 !macroend
 
 !macro customUnInstall
