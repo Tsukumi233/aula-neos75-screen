@@ -28,7 +28,11 @@ let pendingUpdatedNotice = UPDATED;
 const SHOTS = (ARGS.find(a => a.startsWith("--shots=")) || "").slice(8) || null;
 const ART = path.join(ROOT, "design", "official", "jpg");
 
-const dataDir = () => process.env.NEOS75_HOME || path.join((WINDOWS && process.env.APPDATA) || app.getPath("appData"), "neos75screen");
+const dataDir = () => process.env.NEOS75_HOME || (
+  (SHOTS || FAKE)
+    ? path.join(app.getPath("temp"), SHOTS ? "neos75-shots-data" : "neos75-fake-data")
+    : path.join((WINDOWS && process.env.APPDATA) || app.getPath("appData"), "neos75screen")
+);
 const discoveryPath = () => path.join(dataDir(), "service.json");
 const appSettingsPath = () => path.join(dataDir(), "app.json");
 
@@ -42,6 +46,8 @@ let child = null;
 let service = null;
 /** @type {Promise<ServiceInfo> | null} */
 let serviceReady = null;
+/** @type {Promise<ServiceInfo> | null} */
+let serviceRecovering = null;
 let quitting = false;
 let installingUpdate = false;
 let deliberate = false;          // stopService is ending the service: do not restart it
@@ -194,6 +200,7 @@ function serviceEnv() {
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, PYTHONIOENCODING: "utf-8", NEOS75_PARENT_PID: String(process.pid),
                 OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", MKL_NUM_THREADS: "1" };
+  if ((FAKE || SHOTS) && !env.NEOS75_HOME) env.NEOS75_HOME = dataDir();
   if (PACKAGED) {
     env.NEOS75_ROOT = ROOT;
     if (MAC) env.PYTHONNOUSERSITE = "1";
@@ -234,6 +241,7 @@ function trimLog(file, maxBytes = 2 * 1024 * 1024, keepBytes = 1024 * 1024) {
 async function ensureService() {
   let running = await findService();
   if (running && !!running.fake !== FAKE) {
+    if (FAKE) throw new Error("真机屏幕服务正在运行，请使用独立数据目录或先退出它");
     // e.g. a demo service left running: the app must not show simulated data when the keyboard is wanted
     try { await request(running.port, "POST", "/api/shutdown", running.token); } catch { /* gone */ }
     for (let i = 0; i < 50 && (await findService()); i++) await new Promise(r => setTimeout(r, 200));
@@ -245,33 +253,36 @@ async function ensureService() {
   const logPath = path.join(dataDir(), "neos75d.log");
   trimLog(logPath);
   const log = fs.openSync(logPath, "a");
+  const serviceArgs = ["-B", "-m", "neos75screen.service", ...(FAKE ? ["--fake"] : []), ...((FAKE || SHOTS) ? ["--port", "0"] : [])];
+  /** @type {import("child_process").ChildProcess} */
+  let proc;
   try {
-    child = spawn(pythonPath(), ["-B", "-m", "neos75screen.service", ...(FAKE ? ["--fake"] : [])],
+    proc = spawn(pythonPath(), serviceArgs,
       { cwd: PACKAGED ? ROOT : path.join(ROOT, "sdk"), windowsHide: true, stdio: ["ignore", log, log],
         env: serviceEnv() });
+    child = proc;
   } finally {
     try { fs.closeSync(log); } catch { /* ignore */ }
   }
-  child.once("error", error => {
+  proc.once("error", error => {
     fs.appendFileSync(logPath, `${error.message}\n`);
-    child = null;
+    if (child === proc) child = null;
   });
-  child.on("exit", code => {
-    child = null;
+  proc.on("exit", code => {
+    if (child === proc) child = null;
     if (quitting || deliberate) return;
     // died on its own (2026-11-08: a native crash): start it again, unless it keeps dying
     const now = Date.now();
     crashes.push(now);
     while (crashes.length && now - crashes[0] > 10 * 60000) crashes.shift();
-    if (crashes.length > 5) { if (win) win.webContents.send("service-exit", code); return; }
+    if (crashes.length > 5) { if (win && !win.isDestroyed()) win.webContents.send("service-exit", code); return; }
     setTimeout(async () => {
-      if (quitting || deliberate || child) return;
+      if (quitting || deliberate || child || installingUpdate || flasherState.active || isFirmwareLockActive()) return;
       try {
-        serviceReady = ensureService();
-        service = await serviceReady;
-        if (win) win.webContents.send("service-restarted", { service, code });
-      } catch (e) {
-        if (win) win.webContents.send("service-exit", code);
+        const next = await recoverService();
+        if (win && !win.isDestroyed()) win.webContents.send("service-restarted", { service: next, code });
+      } catch {
+        if (win && !win.isDestroyed()) win.webContents.send("service-exit", code);
       }
     }, 2000);
   });
@@ -281,10 +292,33 @@ async function ensureService() {
     await new Promise(r => setTimeout(r, delay));
     elapsed += delay;
     const info = await findService();
-    if (info) return { ...info, spawned: true };
-    if (!child) break;
+    if (info && !!info.fake === FAKE) return { ...info, spawned: true };
+    if (child !== proc) break;
   }
   throw new Error(`屏幕服务没有启动，见 ${logPath}`);
+}
+
+/** @returns {Promise<ServiceInfo>} */
+function recoverService({ resetCrashes = false, notify = false } = {}) {
+  if (quitting || installingUpdate || flasherState.active || isFirmwareLockActive()) {
+    return Promise.reject(new Error("当前无法重启后台服务"));
+  }
+  if (serviceRecovering) return serviceRecovering;
+  const prev = service;
+  if (resetCrashes) crashes.length = 0;
+  const started = ensureService();
+  serviceReady = started;
+  const task = started.then(next => {
+    service = { ...next, spawned: next.spawned || !!(prev && prev.spawned && prev.pid === next.pid) };
+    const changed = !prev || prev.pid !== service.pid || prev.port !== service.port || prev.token !== service.token;
+    if (notify && changed && win && !win.isDestroyed()) {
+      win.webContents.send("service-restarted", { service, code: 0 });
+    }
+    return service;
+  });
+  serviceRecovering = task;
+  task.finally(() => { if (serviceRecovering === task) serviceRecovering = null; }).catch(() => {});
+  return task;
 }
 
 async function stopService({ force = false } = {}) {
@@ -323,13 +357,7 @@ var loadAutoUpdaterOverride;
 
 function recoverServiceAfterFailedUpdate() {
   if (quitting || SHOTS) return;
-  const next = ensureService().then(s => {
-    service = s;
-    if (win && !win.isDestroyed()) win.webContents.send("service-restarted", { service: s, code: 0 });
-    return s;
-  });
-  serviceReady = next;
-  next.catch(() => {});
+  recoverService({ resetCrashes: true, notify: true }).catch(() => {});
 }
 
 const updater = createUpdater({
@@ -414,7 +442,13 @@ function createWindow() {
   if (SHOTS) win.once("ready-to-show", () => { if (win) win.show(); });
 }
 
-function showWindow() { if (!win) createWindow(); if (win) { win.show(); win.focus(); } }
+function showWindow() {
+  if (!win) createWindow();
+  if (win) { win.show(); win.focus(); }
+  if (!SHOTS && service && !child && !deliberate && !quitting && !installingUpdate && !flasherState.active && !isFirmwareLockActive()) {
+    recoverService({ resetCrashes: true, notify: true }).catch(() => {});
+  }
+}
 
 function openUpdateView() {
   const created = !win;
@@ -610,12 +644,7 @@ ipcMain.handle("copy-text", (e, text) => {
   clipboard.writeText(String(text || ""));
   return { ok: true };
 });
-ipcMain.handle("restart-service", async () => {
-  await stopService();
-  serviceReady = ensureService();
-  service = await serviceReady;
-  return service;
-});
+ipcMain.handle("restart-service", () => recoverService({ resetCrashes: true }));
 
 // --- screenshots (--shots=DIR) ---------------------------------------------------------------------------
 async function takeShots() {

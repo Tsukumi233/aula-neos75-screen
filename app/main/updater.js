@@ -235,6 +235,7 @@ function createUpdater(deps) {
   /** @type {{ cancel: () => void, cancelled?: boolean } | null} */
   let activeCancellationToken = null;
   let installHandoffActive = false;
+  let installRecovered = false;
   /** @type {UpdateProgress} */
   const updateJob = {
     active: false,
@@ -406,7 +407,8 @@ function createUpdater(deps) {
           bytesPerSecond: 0,
           message: `启动安装程序失败：${msg}`,
         });
-        if (onInstallFailed) {
+        if (onInstallFailed && !installRecovered) {
+          installRecovered = true;
           try { onInstallFailed(err); } catch { /* ignore */ }
         }
       }
@@ -721,6 +723,8 @@ function createUpdater(deps) {
     };
     activeCancellationToken = token;
 
+    let stoppedService = false;
+    installRecovered = false;
     try {
       await au.downloadUpdate(token);
       activeCancellationToken = null;
@@ -737,6 +741,7 @@ function createUpdater(deps) {
       clearPreviewCache();
       if (setInstallingUpdate) setInstallingUpdate(true);
       setQuitting(true);
+      stoppedService = true;
       await stopService({ force: true });
       installHandoffActive = true;
       au.quitAndInstall(true, true);
@@ -759,6 +764,10 @@ function createUpdater(deps) {
         bytesPerSecond: 0,
         message: msg,
       });
+      if (stoppedService && !installRecovered && onInstallFailed) {
+        installRecovered = true;
+        try { onInstallFailed(err); } catch { /* ignore */ }
+      }
       return { ok: false, cancelled, error: msg };
     }
   }

@@ -140,9 +140,62 @@ function renderThemeControls() {
 }
 
 // --- API -------------------------------------------------------------------------------------------------
+/** @type {Promise<ServiceInfo | null> | null} */
+let serviceRecovering = null;
+/** @param {ServiceInfo} svc */
+function attachService(svc) {
+  const base = `http://127.0.0.1:${svc.port}`;
+  const same = S.base === base && S.token === svc.token && S.events && S.events.readyState !== EventSource.CLOSED;
+  if (S.info) S.info.service = svc;
+  S.base = base;
+  S.token = svc.token;
+  if (!same) {
+    if (S.events) S.events.close();
+    connectEvents();
+  }
+  if (!S.widgets.length) loadWidgets().catch(() => {});
+}
+function recoverService() {
+  if (serviceRecovering) return serviceRecovering;
+  if (!window.neos || !window.neos.restartService) return Promise.resolve(null);
+  const task = window.neos.restartService()
+    .then(svc => {
+      if (svc) attachService(svc);
+      return svc || null;
+    })
+    .catch(() => null);
+  serviceRecovering = task;
+  task.finally(() => { if (serviceRecovering === task) serviceRecovering = null; });
+  return task;
+}
 async function api(method, path, body) {
-  const res = await fetch(S.base + path, { method, headers: { "X-Neos75-Token": S.token, ...(body ? { "Content-Type": "application/json" } : {}) },
-                                           body: body ? JSON.stringify(body) : undefined });
+  const send = () => fetch(S.base + path, {
+    method,
+    headers: { "X-Neos75-Token": S.token, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let res;
+  try {
+    res = await send();
+  } catch (err) {
+    const recovered = await recoverService();
+    if (!recovered) throw new Error("暂时无法连接，请稍后重试或重新打开应用", { cause: err });
+    try {
+      res = await send();
+    } catch (retryErr) {
+      throw new Error("暂时无法连接，请稍后重试或重新打开应用", { cause: retryErr });
+    }
+  }
+  if (res.status === 401) {
+    const recovered = await recoverService();
+    if (recovered) {
+      try {
+        res = await send();
+      } catch (retryErr) {
+        throw new Error("暂时无法连接，请稍后重试或重新打开应用", { cause: retryErr });
+      }
+    }
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
@@ -2121,15 +2174,11 @@ function wire() {
   window.addEventListener("storage", e => {
     if (e.key === "neos75-theme") applyTheme(e.newValue || "hades", { persist: false });
   });
-  window.neos.onServiceExit(code => toast(`屏幕服务已退出（${code}），请重新打开应用`, true));
-  window.neos.onServiceRestarted(({ service, code }) => {
-    // the app started the service again after it died: new token, new event stream
-    S.info.service = service;
-    S.base = `http://127.0.0.1:${service.port}`;
-    S.token = service.token;
-    if (S.events) S.events.close();
-    connectEvents();
-    toast(`屏幕服务意外退出（${code}），已自动重启`);
+  window.neos.onServiceExit(() => toast("连接已断开，请重试或重新打开应用", true));
+  window.neos.onServiceRestarted(({ service }) => {
+    // the app restarted the service transparently: bind the new token/event stream and refresh if needed
+    attachService(service);
+    if (typeof KB !== "undefined" && KB.view === S.view && !KB.state) showKbView(S.view, true);
   });
 }
 

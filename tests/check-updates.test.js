@@ -581,3 +581,45 @@ test("quitAndInstall failure recovers state & restarts service, clears LOCALAPPD
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test("quitAndInstall synchronous throw after stopping service also recovers neos75d once", async () => {
+  const fake = createFakeAutoUpdater();
+  fake.autoUpdater._checkHandler = async () => ({
+    isUpdateAvailable: true,
+    updateInfo: {
+      version: "1.9.1",
+      tag: "v1.9.1",
+      files: [{ url: "Neos75Screen-Setup-1.9.1.exe", size: 50000 }],
+    },
+  });
+  fake.autoUpdater._downloadHandler = async () => {
+    fake.autoUpdater.emit("update-downloaded", { version: "1.9.1" });
+    return ["Neos75Screen-Setup-1.9.1.exe"];
+  };
+  fake.autoUpdater.quitAndInstall = () => {
+    throw new Error("spawn EACCES");
+  };
+
+  const { context, handlers, tempRoot } = loadMain({
+    version: "1.6.1",
+    isPackaged: true,
+    platform: "win32",
+    fakeUpdater: fake,
+  });
+  try {
+    const mainFrame = {};
+    let recoverHits = 0;
+    vm.runInContext("win = __testWin; ensureService = async () => { __recoverHits(); return { port: 2, token: 't2', pid: 2, spawned: true }; }", Object.assign(context, {
+      __recoverHits: () => { recoverHits += 1; },
+      __testWin: { isDestroyed: () => false, webContents: { mainFrame, send() {} } },
+    }));
+
+    const res = await handlers.get("install-update")({ senderFrame: mainFrame });
+    assert.equal(res.ok, false);
+    assert.equal(vm.runInContext("installingUpdate", context), false);
+    assert.equal(vm.runInContext("quitting", context), false);
+    assert.equal(recoverHits, 1, "synchronous throw in quitAndInstall must still recover the stopped service once");
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
