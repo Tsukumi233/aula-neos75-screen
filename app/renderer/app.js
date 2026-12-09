@@ -20,6 +20,56 @@ const S = { info: null, base: "", token: "", status: null, widgets: [], pages: [
             themePref: document.documentElement.dataset.themePref || "hades" };
 const VIDEO_EXT_SET = new Set(["mp4", "webm", "mov", "m4v", "mkv", "avi", "ogv"]);
 const VIDEO_PATH_RE = /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/i;
+const MEDIA_PATH_RE = /\.(gif|webp|apng|png|mp4|webm|mov|m4v|mkv|avi|ogv|jpg|jpeg|bmp|svg|tif|tiff)$/i;
+const HTML_PATH_RE = /\.html?$/i;
+
+function isMediaWidget(w) {
+  return !!(w && Array.isArray(w.options) && w.options.some(o => o.key === "src" && o.type === "file"));
+}
+
+function fileBasename(rawPath) {
+  const clean = String(rawPath || "").replace(/\\/g, "/");
+  return clean.slice(clean.lastIndexOf("/") + 1) || clean;
+}
+
+/**
+ * Render a single-line file name keeping the extension visible without cutting the string in DOM.
+ * @param {HTMLElement} container
+ * @param {string} rawPath
+ */
+function renderFilename(container, rawPath) {
+  const base = fileBasename(rawPath);
+  const dot = base.lastIndexOf(".");
+  const wrap = el("span", "filename");
+  wrap.title = rawPath;
+  if (dot > 0 && dot < base.length - 1) {
+    wrap.append(el("span", null, base.slice(0, dot)), document.createTextNode(base.slice(dot)));
+  } else {
+    wrap.append(el("span", null, base));
+  }
+  container.replaceChildren(wrap);
+}
+
+/** @param {DragEvent} e */
+function hasExternalFiles(e) {
+  const dt = e.dataTransfer;
+  return !!(dt && !drag && Array.from(dt.types || []).includes("Files"));
+}
+
+/** @param {DragEvent} e */
+function extractDroppedPaths(e) {
+  const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+  const out = [];
+  for (const f of files) {
+    let p = "";
+    if (window.neos && typeof window.neos.getPathForFile === "function") {
+      try { p = window.neos.getPathForFile(f) || ""; } catch { p = ""; }
+    }
+    if (!p && /** @type {any} */ (f).path) p = String(/** @type {any} */ (f).path);
+    if (p) out.push(p.replace(/\\/g, "/"));
+  }
+  return out;
+}
 
 const RUNNER = { stopped: ["已停止", ""], starting: ["启动中…", "warn"], running: ["运行中", "ok"], waiting: ["等待设备", "warn"],
                  stopping: ["停止中…", "warn"], error: ["出错", "err"] };
@@ -313,16 +363,33 @@ function renderCycle() {
     const mini = el(isPage5 ? "button" : "div", isPage5 ? "stock-mini stock-page5" : "stock-mini");
     if (isPage5) {
       mini.type = "button";
-      mini.title = "点击持久保存图片 / 动图 / 视频到原厂 Page 5（离线流畅播放）";
+      mini.title = "点击或拖入图片 / 动图 / 视频，持久保存到原厂 Page 5（离线流畅播放）";
       mini.onclick = () => openPage5Dialog();
+      mini.addEventListener("dragover", e => {
+        if (!hasExternalFiles(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        mini.classList.add("file-drop-active");
+      });
+      mini.addEventListener("dragleave", () => mini.classList.remove("file-drop-active"));
+      mini.addEventListener("drop", e => {
+        if (!hasExternalFiles(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        mini.classList.remove("file-drop-active");
+        clearDrop();
+        const mediaFile = extractDroppedPaths(e).find(p => MEDIA_PATH_RE.test(p));
+        if (!mediaFile) { toast("Page 5 仅支持图片、动图或视频文件", true); return; }
+        openPage5Dialog({ path: mediaFile });
+      });
     }
     const src = artUrl(`page${n}_bg.jpg`);
     if (src) { const img = el("img"); img.src = src; img.draggable = false; mini.append(img); }
     mini.append(el("span", null, String(n)));
-    if (isPage5) mini.append(el("b", null, "持久"));
+    if (isPage5) mini.append(el("b", null, "离线"));
     thumbs.append(mini);
   }
-  const p5Btn = el("button", "pill stock-page5-btn", "写入 Page 5 动图/视频…");
+  const p5Btn = el("button", "pill stock-page5-btn", "写入离线 Page 5…");
   p5Btn.type = "button";
   p5Btn.title = "将 GIF / WebP / APNG / MP4 / WebM / MOV / 静图持久化写入键盘外闪 Page 5";
   p5Btn.onclick = () => openPage5Dialog();
@@ -343,8 +410,13 @@ function renderCycle() {
     box.append(tools);
     const meta = el("div", "meta");
     meta.append(el("div", "pill page-pill", p.label), el("span", "now", "屏幕上"));
-    const name = el("div", "name", p.known ? p.title : `${p.name}（找不到）`);
-    if (Object.keys(p.options).length) name.append(el("span", "dim", "  · 已设置"));
+    const name = el("div", "name");
+    if ((p.name === "neos_media" || p.name === "neos_photo") && p.options && p.options.src) {
+      renderFilename(name, p.options.src);
+    } else {
+      name.textContent = p.known ? p.title : `${p.name}（找不到）`;
+      if (Object.keys(p.options).length) name.append(el("span", "dim", "  · 已设置"));
+    }
     slot.append(box, meta, name);
     slot.onclick = () => openDrawer({ mode: "edit", index: i });
     dragSource(slot, "index", i);
@@ -354,11 +426,11 @@ function renderCycle() {
   if (S.pages.length < MAX_PAGES) {
     const slot = el("div", "slot empty");
     const box = el("div", "thumb");
-    box.append(el("div", null, "+ 拖入页面"), el("div", "dim", `还可添加 ${MAX_PAGES - S.pages.length} 个`));
+    box.append(el("div", null, "+ 拖入页面或图片/动图/视频"), el("div", "dim", `还可添加 ${MAX_PAGES - S.pages.length} 个 · 点此选媒体`));
     const meta = el("div", "meta");
     meta.append(el("div", "pill page-pill ghost-pill", labelOf(S.pages.length)));
     slot.append(box, meta);
-    slot.onclick = () => $("#library-section").scrollIntoView();
+    slot.onclick = () => addMediaQuick();
     dropTarget(slot, S.pages.length);
     grid.append(slot);
   }
@@ -373,7 +445,7 @@ function highlightCurrent() {
   for (const slot of $$(".slot.user")) slot.classList.toggle("current", Number(slot.dataset.index) === current);
 }
 
-// drag and drop: cycle slots move, library cards add
+// drag and drop: cycle slots move, library cards add, OS media / HTML files drop straight in
 let drag = null;
 function dragSource(node, kind, value) {
   node.addEventListener("dragstart", e => {
@@ -384,9 +456,55 @@ function dragSource(node, kind, value) {
   });
   node.addEventListener("dragend", () => { drag = null; node.classList.remove("dragging"); clearDrop(); });
 }
-function clearDrop() { $$(".drop-before, .drop-into").forEach(n => n.classList.remove("drop-before", "drop-into")); }
+function clearDrop() {
+  $$(".drop-before, .drop-into, .file-drop-active").forEach(n => n.classList.remove("drop-before", "drop-into", "file-drop-active"));
+}
+
+async function handleDroppedFilesOnCycle(paths, position) {
+  if (!paths.length) return;
+  const mediaFiles = paths.filter(p => MEDIA_PATH_RE.test(p));
+  const htmlFiles = paths.filter(p => HTML_PATH_RE.test(p));
+  if (!mediaFiles.length && !htmlFiles.length) {
+    toast("仅支持拖入图片、动图、视频或 .html 屏幕页面", true);
+    return;
+  }
+  let pos = Math.min(position, S.pages.length);
+  if (mediaFiles.length) {
+    const room = MAX_PAGES - S.pages.length;
+    if (room <= 0) {
+      openDrawer({ mode: "add", name: "neos_media", initialOptions: { src: mediaFiles[0] } });
+      toast("旋钮循环已满（8 个），可直接存入离线 Page 5", true);
+      return;
+    }
+    const batch = mediaFiles.slice(0, room);
+    let added = 0;
+    for (const file of batch) {
+      const entry = joinEntry("neos_media", { src: file });
+      const ok = await setPagesFrom(api("POST", "/api/pages/add", { entry, position: pos }));
+      if (ok) { added++; pos++; }
+    }
+    if (added === 1) {
+      toast(`已添加 ${fileBasename(batch[0])} 到 ${labelOf(pos - 1)}（点卡片可设全屏/倍速或存入 Page 5）`);
+    } else if (added > 1) {
+      const extra = mediaFiles.length > batch.length ? `（已达 8 页上限，其余 ${mediaFiles.length - batch.length} 个未添加）` : "";
+      toast(`已批量添加 ${added} 个媒体页面${extra}`);
+    }
+  }
+  for (const htmlFile of htmlFiles) {
+    await importHtmlInteractive(htmlFile, { addAt: Math.min(pos, S.pages.length) });
+    pos++;
+  }
+}
+
 function dropTarget(node, position) {
   node.addEventListener("dragover", e => {
+    if (hasExternalFiles(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearDrop();
+      node.classList.add(node.classList.contains("empty") ? "drop-into" : "drop-before");
+      return;
+    }
     if (!drag) return;
     if (drag.kind === "entry" && S.pages.length >= MAX_PAGES) return;
     e.preventDefault();
@@ -397,6 +515,11 @@ function dropTarget(node, position) {
   node.addEventListener("drop", e => {
     e.preventDefault();
     clearDrop();
+    if (hasExternalFiles(e)) {
+      e.stopPropagation();
+      handleDroppedFilesOnCycle(extractDroppedPaths(e), position);
+      return;
+    }
     if (!drag) return;
     const d = drag; drag = null;
     if (d.kind === "index") {
@@ -405,9 +528,45 @@ function dropTarget(node, position) {
       to = Math.min(to, S.pages.length - 1);
       if (to !== from) setPagesFrom(api("POST", "/api/pages/move", { from, to }));
     } else {
+      const w = widget(d.value);
+      if (isMediaWidget(w)) {
+        pickFileAndOpenDrawer(w, Math.min(position, S.pages.length));
+        return;
+      }
       setPagesFrom(api("POST", "/api/pages/add", { entry: d.value, position: Math.min(position, S.pages.length) }), `已添加到 ${labelOf(Math.min(position, S.pages.length))}`);
     }
   });
+}
+
+async function pickFileAndOpenDrawer(w, insertPosition = null) {
+  const name = w ? w.name : "neos_media";
+  const picked = name === "neos_photo"
+    ? await window.neos.pickImage()
+    : (window.neos.pickMedia ? await window.neos.pickMedia() : await window.neos.pickImage());
+  if (!picked) return;
+  openDrawer({ mode: "add", name, initialOptions: { src: picked }, insertPosition });
+}
+
+function addMediaQuick() {
+  const w = widget("neos_media") || { name: "neos_media", title: "图片 / 动图 / 视频", options: [] };
+  return pickFileAndOpenDrawer(w);
+}
+
+async function importHtmlInteractive(filePath, { addAt = null } = {}) {
+  if (!window.neos || !window.neos.importHtml) return;
+  const res = await window.neos.importHtml(filePath);
+  if (!res || res.canceled) return;
+  if (!res.ok || !res.name) {
+    toast(`导入 HTML 失败：${(res && res.error) || "未知错误"}`, true);
+    return;
+  }
+  await loadWidgets().catch(() => {});
+  if (addAt != null && S.pages.length < MAX_PAGES) {
+    await setPagesFrom(api("POST", "/api/pages/add", { entry: res.name, position: addAt }), `已导入并添加 ${res.name} 到 ${labelOf(addAt)}`);
+    return;
+  }
+  toast(res.alreadyPresent ? `${res.name}.html 已在自定义页面目录中` : `已导入自定义页面 ${res.name}.html`);
+  openDrawer({ mode: "add", name: res.name });
 }
 
 async function setPagesFrom(promise, done) {
@@ -424,18 +583,33 @@ function removePage(i) {
 function renderLibrary() {
   const used = new Map();
   S.pages.forEach(p => { if (!used.has(p.name)) used.set(p.name, []); used.get(p.name).push(p.label); });
-  const items = S.widgets.filter(w => S.filter === "all" || w.group === S.filter);
+  const hasUnifiedMedia = S.widgets.some(w => w.name === "neos_media");
+  const items = S.widgets
+    .filter(w => {
+      if (S.filter !== "all" && w.group !== S.filter) return false;
+      // Hide legacy duplicate neos_photo card when unified neos_media exists (unless already in cycle).
+      if (hasUnifiedMedia && w.name === "neos_photo" && !used.has("neos_photo")) return false;
+      return true;
+    })
+    .sort((a, b) => (a.name === "neos_media" ? -1 : b.name === "neos_media" ? 1 : 0));
   const full = S.pages.length >= MAX_PAGES;
   const cards = items.map(w => {
     const card = el("div", "card");
+    const mediaCard = isMediaWidget(w);
     card.draggable = true;
     card.append(thumb(previewUrl(w.name, "Page 7", 240), w.title));
     const title = el("div", "title");
     title.append(el("span", null, w.title));
-    const add = el("button", "pill add", "添加");
-    add.disabled = full;
-    add.title = full ? "旋钮循环已满（8 个）" : "添加到旋钮循环末尾";
-    add.onclick = e => { e.stopPropagation(); setPagesFrom(api("POST", "/api/pages/add", { entry: w.name }), `已添加到 ${labelOf(S.pages.length)}`); };
+    const add = el("button", "pill add", mediaCard ? "选择文件" : "添加");
+    add.disabled = !mediaCard && full;
+    add.title = mediaCard
+      ? "选择本地图片、动图或视频，添加到旋钮或存入离线 Page 5"
+      : (full ? "旋钮循环已满（8 个）" : "添加到旋钮循环末尾");
+    add.onclick = e => {
+      e.stopPropagation();
+      if (mediaCard) { pickFileAndOpenDrawer(w); return; }
+      setPagesFrom(api("POST", "/api/pages/add", { entry: w.name }), `已添加到 ${labelOf(S.pages.length)}`);
+    };
     title.append(add);
     const chips = el("div", "chips");
     chips.append(el("span", "chip", GROUP[w.group] || w.group));
@@ -448,8 +622,25 @@ function renderLibrary() {
     return card;
   });
   if (!cards.length) {
-    const empty = el("div", "dim", S.filter === "custom" ? `还没有自己的页面。让智能体用 neos75ctl new 创建一个，或把 .html 放进 ${S.info?.customDir || "design/custom"}。` : "没有页面");
-    cards.push(empty);
+    if (S.filter === "custom") {
+      const box = el("div", "empty-library-box");
+      box.append(el("div", "dim", `还没有自己的页面。可直接导入 480×360 .html 文件、拖入此区域，或把文件放进 ${S.info?.customDir || "design/custom"}。`));
+      const acts = el("div", "empty-library-actions");
+      const imp = el("button", "pill primary", "导入 HTML…");
+      imp.type = "button";
+      imp.onclick = () => importHtmlInteractive();
+      acts.append(imp);
+      if (S.info?.customDir) {
+        const dirBtn = el("button", "pill", "打开文件夹");
+        dirBtn.type = "button";
+        dirBtn.onclick = () => window.neos.openPath(S.info.customDir);
+        acts.append(dirBtn);
+      }
+      box.append(acts);
+      cards.push(box);
+    } else {
+      cards.push(el("div", "dim", "没有页面"));
+    }
   }
   $("#library").replaceChildren(...cards);
 }
@@ -463,9 +654,13 @@ function openDrawer(spec) {
     ({ name, options } = splitEntry(p.entry));
     label = p.label;
   } else {
-    name = spec.name; options = {}; label = labelOf(S.pages.length);
+    name = spec.name;
+    options = { ...(spec.initialOptions || {}) };
+    const pos = spec.insertPosition != null ? Math.min(spec.insertPosition, S.pages.length) : S.pages.length;
+    label = labelOf(pos);
   }
   const w = widget(name) || { name, title: name, description: "", options: [], path: "", fps: 1, group: "extra" };
+  const isMedia = name === "neos_media" || name === "neos_photo";
   S.drawer = { ...spec, name, options: { ...options }, label, widget: w };
   $("#d-label").textContent = spec.mode === "edit" ? label : `将成为 ${label}`;
   $("#d-title").textContent = w.title;
@@ -475,10 +670,11 @@ function openDrawer(spec) {
                        el("span", "chip", w.status_bar ? "原厂状态栏" : "无状态栏"), el("span", "chip", `${name}.html`));
   renderOptions();
   const primary = $("#d-primary");
-  primary.textContent = spec.mode === "edit" ? "保存" : "添加到旋钮";
+  primary.textContent = spec.mode === "edit" ? "保存" : (isMedia ? `添加到旋钮（${label}）` : "添加到旋钮");
   primary.disabled = spec.mode === "add" && S.pages.length >= MAX_PAGES;
   $("#d-remove").classList.toggle("hidden", spec.mode !== "edit");
-  $("#d-save-page5").classList.toggle("hidden", name !== "neos_media" && name !== "neos_photo");
+  $("#d-save-page5").classList.toggle("hidden", !isMedia);
+  $("#d-dest-hint").classList.toggle("hidden", !(isMedia && spec.mode === "add"));
   $("#d-file").classList.toggle("hidden", !w.path);
   updateDrawerPreview(true);
   $("#scrim").classList.remove("hidden");
@@ -570,10 +766,20 @@ function updateDrawerPreview(now = false) {
 
 async function drawerPrimary() {
   const d = S.drawer;
+  if (isMediaWidget(d.widget) && !(d.options.src || "").trim()) {
+    toast("请先选择图片、动图或视频文件", true);
+    const pickBtn = $("#d-options .file-row button");
+    if (pickBtn) pickBtn.click();
+    return;
+  }
   const entry = currentEntry();
   if (d.mode === "edit") {
     if (await setPagesFrom(api("POST", "/api/pages/replace", { index: d.index, entry }), `${d.label} 已保存`)) closeDrawer();
-  } else if (await setPagesFrom(api("POST", "/api/pages/add", { entry }), `已添加到 ${labelOf(S.pages.length)}`)) closeDrawer();
+  } else {
+    const pos = d.insertPosition != null ? Math.min(d.insertPosition, S.pages.length) : S.pages.length;
+    const body = d.insertPosition != null ? { entry, position: pos } : { entry };
+    if (await setPagesFrom(api("POST", "/api/pages/add", body), `已添加到 ${labelOf(pos)}`)) closeDrawer();
+  }
 }
 
 // --- persistent stock Page 5 media upload modal (<dialog>) -----------------------------------------------
@@ -1559,7 +1765,53 @@ function wire() {
   };
   $("#d-remove").onclick = async () => { if (S.drawer && (await removePage(S.drawer.index))) closeDrawer(); };
   $("#d-file").onclick = () => S.drawer && window.neos.showItem(S.drawer.widget.path);
+  $("#btn-add-media").onclick = () => addMediaQuick();
+  $("#btn-import-html").onclick = () => importHtmlInteractive();
   wirePage5Dialog();
+  // Prevent Electron from navigating when local files are dropped anywhere in the window.
+  document.addEventListener("dragover", e => { if (hasExternalFiles(e)) e.preventDefault(); });
+  document.addEventListener("drop", e => { if (hasExternalFiles(e)) e.preventDefault(); });
+  const cycleEl = $("#cycle");
+  cycleEl.addEventListener("dragover", e => {
+    if (!hasExternalFiles(e)) return;
+    e.preventDefault();
+    cycleEl.classList.add("file-drop-active");
+  });
+  cycleEl.addEventListener("dragleave", e => {
+    if (!cycleEl.contains(/** @type {Node | null} */ (e.relatedTarget))) cycleEl.classList.remove("file-drop-active");
+  });
+  cycleEl.addEventListener("drop", e => {
+    if (!hasExternalFiles(e)) return;
+    e.preventDefault();
+    clearDrop();
+    handleDroppedFilesOnCycle(extractDroppedPaths(e), S.pages.length);
+  });
+  const libEl = $("#library-section");
+  libEl.addEventListener("dragover", e => {
+    if (!hasExternalFiles(e)) return;
+    e.preventDefault();
+    libEl.classList.add("file-drop-active");
+  });
+  libEl.addEventListener("dragleave", e => {
+    if (!libEl.contains(/** @type {Node | null} */ (e.relatedTarget))) libEl.classList.remove("file-drop-active");
+  });
+  libEl.addEventListener("drop", async e => {
+    if (!hasExternalFiles(e)) return;
+    e.preventDefault();
+    clearDrop();
+    const paths = extractDroppedPaths(e);
+    const htmls = paths.filter(p => HTML_PATH_RE.test(p));
+    if (htmls.length) {
+      for (const h of htmls) await importHtmlInteractive(h);
+      return;
+    }
+    const mediaFiles = paths.filter(p => MEDIA_PATH_RE.test(p));
+    if (mediaFiles.length) {
+      await handleDroppedFilesOnCycle(mediaFiles, S.pages.length);
+      return;
+    }
+    toast("仅支持拖入图片、动图、视频或 .html 屏幕页面", true);
+  });
   $("#nav").onclick = e => { const b = e.target.closest(".nav-item"); if (b) showView(b.dataset.view); };
   $(".nav-foot").onclick = () => showView("screen");
   document.addEventListener("visibilitychange", () => {

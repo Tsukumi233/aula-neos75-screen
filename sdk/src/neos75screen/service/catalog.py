@@ -45,10 +45,10 @@ BUILTIN: dict[str, dict] = {
         ],
     },
     "neos_media": {
-        "title": "动图 / 视频",
-        "description": "播放动图或短视频（GIF / WebP / APNG / MP4 / WebM / MOV 等）；本地动图预解码缓存到内存流畅推送，并支持持久保存到键盘 Page 5 离线播放",
+        "title": "图片 / 动图 / 视频",
+        "description": "支持静图、GIF / WebP / APNG 动图与 MP4 / WebM / MOV 短视频；本地素材内存直推流畅播放，也可一键持久存入键盘 Page 5 离线显示",
         "options": [
-            {"key": "src", "type": "file", "label": "动图 / 视频 / 图片", "accept": _MEDIA_EXT},
+            {"key": "src", "type": "file", "label": "图片 / 动图 / 视频", "accept": _MEDIA_EXT},
             {"key": "full", "type": "bool", "label": "全屏（不显示左侧装饰条）", "on": "1", "off": "", "default": False},
             {"key": "fit", "type": "select", "label": "缩放", "default": "cover",
              "choices": [["cover", "填满裁切"], ["contain", "完整显示"]]},

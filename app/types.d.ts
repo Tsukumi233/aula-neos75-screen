@@ -184,6 +184,13 @@ interface OpenZadigResult extends ActionResult {
   busy?: boolean;
 }
 
+interface ImportHtmlResult extends ActionResult {
+  name?: string;
+  path?: string;
+  alreadyPresent?: boolean;
+  canceled?: boolean;
+}
+
 interface AppInfo {
   service: ServiceInfo | null;
   fakeRequested: boolean;
@@ -206,6 +213,8 @@ interface NeosBridge {
   info: () => Promise<AppInfo>;
   pickImage: () => Promise<string | null>;
   pickMedia: () => Promise<string | null>;
+  importHtml: (filePath?: string) => Promise<ImportHtmlResult>;
+  getPathForFile: (file: File) => string;
   pickFile: (extensions?: string[]) => Promise<string | null>;
   pickFolder: () => Promise<string | null>;
   appSettings: () => Promise<AppSettings>;

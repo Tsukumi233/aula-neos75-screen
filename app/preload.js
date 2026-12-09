@@ -1,11 +1,13 @@
 // Bridge between the window and the main process (no Node in the page).
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("neos", {
   platform: process.platform,
   info: () => ipcRenderer.invoke("info"),
   pickImage: () => ipcRenderer.invoke("pick-image"),
   pickMedia: () => ipcRenderer.invoke("pick-media"),
+  importHtml: filePath => ipcRenderer.invoke("import-html", filePath),
+  getPathForFile: file => (webUtils && typeof webUtils.getPathForFile === "function" ? webUtils.getPathForFile(file) : ""),
   pickFile: extensions => ipcRenderer.invoke("pick-file", extensions),
   pickFolder: () => ipcRenderer.invoke("pick-folder"),
   appSettings: () => ipcRenderer.invoke("app-settings"),

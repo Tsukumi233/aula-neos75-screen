@@ -501,6 +501,42 @@ ipcMain.handle("firmware-start", (e, opts) => {
 ipcMain.handle("firmware-reply", (e, { id, action } = {}) => (isMainWindowFrame(e) ? replyFirmwarePrompt(id, action) : { ok: false }));
 ipcMain.handle("firmware-cancel", e => (isMainWindowFrame(e) ? cancelFirmwareJob() : { ok: false }));
 ipcMain.handle("open-zadig", e => (isMainWindowFrame(e) ? openZadigTool() : { ok: false, error: "未授权的调用来源" }));
+/** @param {string} sourcePath */
+function importCustomHtml(sourcePath) {
+  if (typeof sourcePath !== "string" || !sourcePath.trim()) {
+    return { ok: false, error: "未提供 HTML 文件路径" };
+  }
+  const src = path.resolve(sourcePath.trim());
+  if (!/\.html?$/i.test(src)) {
+    return { ok: false, error: "仅支持导入 .html / .htm 网页文件" };
+  }
+  let stat;
+  try {
+    stat = fs.statSync(src);
+  } catch {
+    return { ok: false, error: "找不到该 HTML 文件" };
+  }
+  if (!stat.isFile()) return { ok: false, error: "请选择单个 HTML 文件" };
+  const destDir = path.resolve(resolveCustomDir());
+  fs.mkdirSync(destDir, { recursive: true });
+  const sameDir = path.relative(destDir, path.dirname(src)) === "";
+  if (sameDir && /\.html$/i.test(src)) {
+    return { ok: true, name: path.parse(src).name, path: src, alreadyPresent: true };
+  }
+  const rawStem = path.parse(src).name
+    .replace(/[\\/:*?"<>|#&%\s]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  const base = rawStem || "custom_page";
+  let name = base;
+  let dest = path.join(destDir, `${name}.html`);
+  for (let n = 2; fs.existsSync(dest); n++) {
+    name = `${base}_${n}`;
+    dest = path.join(destDir, `${name}.html`);
+  }
+  fs.copyFileSync(src, dest);
+  return { ok: true, name, path: dest, alreadyPresent: false };
+}
+
 ipcMain.handle("pick-image", async () => {
   if (!win) return null;
   const r = await dialog.showOpenDialog(win, { title: "选择图片", properties: ["openFile"],
@@ -509,14 +545,33 @@ ipcMain.handle("pick-image", async () => {
 });
 ipcMain.handle("pick-media", async () => {
   if (!win) return null;
-  const r = await dialog.showOpenDialog(win, { title: "选择动图、视频或图片", properties: ["openFile"],
+  const r = await dialog.showOpenDialog(win, { title: "选择图片、动图或视频", properties: ["openFile"],
     filters: [
-      { name: "动图、视频与图片", extensions: ["gif", "webp", "apng", "png", "mp4", "webm", "mov", "m4v", "mkv", "avi", "ogv", "jpg", "jpeg", "bmp", "svg"] },
+      { name: "图片、动图与视频", extensions: ["gif", "webp", "apng", "png", "mp4", "webm", "mov", "m4v", "mkv", "avi", "ogv", "jpg", "jpeg", "bmp", "svg"] },
       { name: "动图（GIF / WebP / APNG）", extensions: ["gif", "webp", "apng", "png"] },
       { name: "视频（MP4 / WebM / MOV / MKV）", extensions: ["mp4", "webm", "mov", "m4v", "mkv", "avi", "ogv"] },
       { name: "静态图片", extensions: ["jpg", "jpeg", "png", "webp", "bmp", "svg"] },
     ] });
   return r.canceled ? null : r.filePaths[0].replace(/\\/g, "/");
+});
+ipcMain.handle("import-html", async (e, filePath) => {
+  if (!isMainWindowFrame(e)) return { ok: false, error: "未授权的调用来源" };
+  let target = typeof filePath === "string" ? filePath.trim() : "";
+  if (!target) {
+    if (!win) return { ok: false, canceled: true };
+    const r = await dialog.showOpenDialog(win, {
+      title: "导入自定义 HTML 屏幕页面",
+      properties: ["openFile"],
+      filters: [{ name: "HTML 页面", extensions: ["html", "htm"] }],
+    });
+    if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+    target = r.filePaths[0];
+  }
+  try {
+    return importCustomHtml(target);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 });
 ipcMain.handle("pick-file", async (_e, extensions) => {
   const r = await dialog.showOpenDialog({ properties: ["openFile"],

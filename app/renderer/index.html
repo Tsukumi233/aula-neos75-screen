@@ -160,9 +160,12 @@
             <div class="section-head">
               <div>
                 <h2>旋钮循环</h2>
-                <p class="dim">转动屏幕旋钮依次经过原厂 Page 1–6，然后是你的页面（最多 8 个）。拖动排序，拖入页面库里的页面即可添加。</p>
+                <p class="dim">转动屏幕旋钮依次经过原厂 Page 1–6，然后是你的页面（最多 8 个）。支持拖动排序，或直接把图片 / 动图 / 视频 / HTML 拖进来。</p>
               </div>
-              <div class="count pill" id="cycle-count">0 / 8</div>
+              <div class="cycle-head-tools">
+                <button type="button" class="pill primary" id="btn-add-media">+ 图片 / 动图 / 视频…</button>
+                <div class="count pill" id="cycle-count">0 / 8</div>
+              </div>
             </div>
             <div class="cycle" id="cycle"></div>
           </section>
@@ -171,13 +174,16 @@
             <div class="section-head">
               <div>
                 <h2>页面库</h2>
-                <p class="dim">每个 480×360 的网页都是一个页面。新页面放进 <code>design/custom</code> 即可出现在这里。</p>
+                <p class="dim">内置小组件点一下即可添加；也可导入自己的 480×360 HTML 页面，或直接拖入窗口。</p>
               </div>
-              <div class="filters" id="filters">
-                <button class="pill active" data-filter="all">全部</button>
-                <button class="pill" data-filter="neos">Néos</button>
-                <button class="pill" data-filter="custom">我的页面</button>
-                <button class="pill" data-filter="classic">经典</button>
+              <div class="library-tools">
+                <div class="filters" id="filters">
+                  <button class="pill active" data-filter="all">全部</button>
+                  <button class="pill" data-filter="neos">Néos</button>
+                  <button class="pill" data-filter="custom">我的页面</button>
+                  <button class="pill" data-filter="classic">经典</button>
+                </div>
+                <button type="button" class="pill" id="btn-import-html">导入 HTML…</button>
               </div>
             </div>
             <div class="library" id="library"></div>
@@ -344,8 +350,9 @@
   <form class="options" id="d-options" autocomplete="off"></form>
   <div class="d-entry"><span class="dim">条目</span><code id="d-entry"></code></div>
   <div class="drawer-actions">
+    <div class="d-dest-hint dim hidden" id="d-dest-hint">添加到旋钮：连电脑时 480×360 实时流畅播 · 存入 Page 5：写入键盘外闪，断开电脑或无线模式也能循环</div>
     <button class="pill primary" id="d-primary">添加到旋钮</button>
-    <button class="pill hidden" id="d-save-page5" type="button">持久保存到 Page 5…</button>
+    <button class="pill hidden" id="d-save-page5" type="button">存入 Page 5（离线）…</button>
     <button class="pill" id="d-remove">从旋钮移除</button>
     <button class="pill ghost" id="d-file">打开文件位置</button>
   </div>

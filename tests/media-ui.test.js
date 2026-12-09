@@ -3,9 +3,63 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+const vm = require("node:vm");
 
 const ROOT = path.resolve(__dirname, "..");
+
+function loadMainImportHandler(customDir) {
+  const src = fs.readFileSync(path.join(ROOT, "app", "main.js"), "utf8");
+  const handlers = new Map();
+  const mainFrame = { id: 1 };
+  const fakeWin = {
+    isDestroyed: () => false,
+    webContents: { mainFrame, send() {} },
+  };
+  const electron = {
+    app: {
+      isPackaged: false,
+      getVersion: () => "1.7.0",
+      getPath: k => (k === "appData" || k === "temp" ? customDir : customDir),
+      setPath() {},
+      requestSingleInstanceLock: () => false,
+      quit() {},
+      exit() {},
+      on() {},
+      whenReady: () => new Promise(() => {}),
+      getLoginItemSettings: () => ({ openAtLogin: false }),
+      setLoginItemSettings() {},
+    },
+    BrowserWindow: class {},
+    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showErrorBox() {}, showMessageBox() {} },
+    Menu: { buildFromTemplate: () => ({}) },
+    Tray: class {},
+    nativeImage: { createFromPath: () => ({}) },
+    nativeTheme: { shouldUseDarkColors: true, on() {} },
+    shell: { showItemInFolder() {}, openPath: async () => "", openExternal: async () => true },
+    clipboard: { writeText() {} },
+  };
+  const mod = { exports: {} };
+  const sandbox = {
+    require: id => {
+      if (id === "electron") return electron;
+      if (id.startsWith("./")) return require(path.join(ROOT, "app", id));
+      return require(id);
+    },
+    module: mod,
+    exports: mod.exports,
+    __filename: path.join(ROOT, "app", "main.js"),
+    __dirname: path.join(ROOT, "app"),
+    process: { ...process, argv: ["electron", "."], env: { ...process.env, NEOS75_CUSTOM: customDir } },
+    console, Buffer, setTimeout, clearTimeout, setInterval, clearInterval, URL,
+  };
+  vm.runInNewContext(src, sandbox, { filename: path.join(ROOT, "app", "main.js") });
+  // Attach fake main window so isMainWindowFrame passes for our synthetic mainFrame.
+  vm.runInNewContext("win = __fakeWin;", Object.assign(sandbox, { __fakeWin: fakeWin }));
+  return { handlers, mainFrame };
+}
 
 test("Page 5 modal uses native <dialog> with modern-web-guidance rules and generalized media picker", () => {
   const html = fs.readFileSync(path.join(ROOT, "app", "renderer", "index.html"), "utf8");
@@ -25,27 +79,81 @@ test("Page 5 modal uses native <dialog> with modern-web-guidance rules and gener
   assert.match(dlgMatch[1], /id="p5-cancel"[^>]*autofocus/);
   assert.match(html, /id="d-save-page5"/);
 
-  // CSS rules: overscroll containment on dialog:modal & dialog::backdrop, display scoped to [open].
+  // CSS rules: overscroll containment on dialog:modal & dialog::backdrop, display scoped to [open], sticky drawer footer, filename end-visible truncation.
   assert.match(css, /dialog:modal\s*\{[^}]*overscroll-behavior:\s*contain/);
   assert.match(css, /dialog::backdrop\s*\{[^}]*overflow:\s*hidden[^}]*overscroll-behavior:\s*contain/);
   assert.match(css, /dialog\.p5-dialog\[open\]\s*\{[^}]*display:\s*flex/);
+  assert.match(css, /\.drawer-actions\s*\{[^}]*position:\s*sticky/);
+  assert.match(css, /\.filename\s*\{[^}]*display:\s*flex[^}]*white-space:\s*nowrap/);
+  assert.match(css, /\.filename\s*>\s*span\s*\{[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis/);
 
-  // JS behavior: showModal(), returnValue reset, light-dismiss fallback, media_upload SSE, generalized video picker.
+  // Consumer-grade media-first UX contracts: quick add media button, HTML import button, file drop, deduplicated neos_photo card, webUtils.getPathForFile.
+  assert.match(html, /id="btn-add-media"/);
+  assert.match(html, /id="btn-import-html"/);
+  assert.match(html, /id="d-dest-hint"/);
   assert.match(appJs, /dlg\.showModal\(\)/);
   assert.match(appJs, /dlg\.returnValue\s*=\s*""/);
   assert.match(appJs, /closedBy["']\s+in\s+HTMLDialogElement\.prototype/);
   assert.match(appJs, /case\s+"media_upload":/);
   assert.match(appJs, /\/api\/screen\/page5/);
+  assert.match(appJs, /function isMediaWidget\(/);
+  assert.match(appJs, /function handleDroppedFilesOnCycle\(/);
+  assert.match(appJs, /function renderFilename\(/);
+  assert.match(appJs, /hasUnifiedMedia && w\.name === "neos_photo"/);
   assert.match(mainJs, /ipcMain\.handle\("pick-media"/);
+  assert.match(mainJs, /ipcMain\.handle\("import-html"/);
   assert.match(preloadJs, /pickMedia:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("pick-media"\)/);
+  assert.match(preloadJs, /importHtml:\s*filePath\s*=>\s*ipcRenderer\.invoke\("import-html",\s*filePath\)/);
+  assert.match(preloadJs, /getPathForFile:.*webUtils\.getPathForFile/);
 });
 
-test("neos_media built-in page declares generalized media formats and dynamic video/image playback", () => {
+test("neos_media built-in page declares unified picture/animation/video title and dynamic playback", () => {
   const mediaHtml = fs.readFileSync(path.join(ROOT, "design", "neos", "neos_media.html"), "utf8");
-  assert.match(mediaHtml, /name="neos75:title"\s+content="动图 \/ 视频"/);
-  for (const ext of ["gif", "webp", "apng", "mp4", "webm", "mov"]) {
+  assert.match(mediaHtml, /name="neos75:title"\s+content="图片 \/ 动图 \/ 视频"/);
+  for (const ext of ["gif", "webp", "apng", "mp4", "webm", "mov", "jpg", "png"]) {
     assert.ok(mediaHtml.includes(`"${ext}"`), `neos_media.html should accept ${ext}`);
   }
   assert.match(mediaHtml, /document\.createElement\("video"\)/);
   assert.match(mediaHtml, /video\.playbackRate\s*=\s*speed/);
+});
+
+test("import-html IPC copies HTML safely into customDir, avoids clobbering, and rejects non-HTML", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "neos75-import-html-"));
+  const customDir = path.join(root, "custom");
+  const srcDir = path.join(root, "downloads");
+  fs.mkdirSync(srcDir, { recursive: true });
+  try {
+    const { handlers, mainFrame } = loadMainImportHandler(customDir);
+    const importHtml = handlers.get("import-html");
+    assert.ok(importHtml);
+
+    // Reject non-HTML extension.
+    const txtFile = path.join(srcDir, "notes.txt");
+    fs.writeFileSync(txtFile, "hello", "utf8");
+    const bad = await importHtml({ senderFrame: mainFrame }, txtFile);
+    assert.equal(bad.ok, false);
+
+    // Import valid HTML.
+    const htmlFile = path.join(srcDir, "my cool page.html");
+    fs.writeFileSync(htmlFile, "<!doctype html><html><body>ok</body></html>", "utf8");
+    const first = await importHtml({ senderFrame: mainFrame }, htmlFile);
+    assert.equal(first.ok, true);
+    assert.equal(first.name, "my_cool_page");
+    assert.equal(first.alreadyPresent, false);
+    assert.ok(fs.existsSync(first.path));
+
+    // Importing a second copy with the same name auto-suffixes _2 without overwriting.
+    const second = await importHtml({ senderFrame: mainFrame }, htmlFile);
+    assert.equal(second.ok, true);
+    assert.equal(second.name, "my_cool_page_2");
+    assert.ok(fs.existsSync(second.path));
+
+    // Re-importing a file already inside customDir is a no-op.
+    const existing = await importHtml({ senderFrame: mainFrame }, first.path);
+    assert.equal(existing.ok, true);
+    assert.equal(existing.name, "my_cool_page");
+    assert.equal(existing.alreadyPresent, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
