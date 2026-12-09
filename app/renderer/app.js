@@ -16,7 +16,10 @@ const THEMES = [
 ];
 const S = { info: null, base: "", token: "", status: null, widgets: [], pages: [], filter: "all", drawer: null,
             frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, updateInfo: null, updateProgress: null, fwProbe: null,
-            fwJob: null, fwCustomBackupDir: null, view: null, themePref: document.documentElement.dataset.themePref || "hades" };
+            fwJob: null, fwCustomBackupDir: null, page5Busy: false, view: null,
+            themePref: document.documentElement.dataset.themePref || "hades" };
+const VIDEO_EXT_SET = new Set(["mp4", "webm", "mov", "m4v", "mkv", "avi", "ogv"]);
+const VIDEO_PATH_RE = /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/i;
 
 const RUNNER = { stopped: ["已停止", ""], starting: ["启动中…", "warn"], running: ["运行中", "ok"], waiting: ["等待设备", "warn"],
                  stopping: ["停止中…", "warn"], error: ["出错", "err"] };
@@ -306,13 +309,24 @@ function renderCycle() {
   const strip = el("div", "stock-strip");
   const thumbs = el("div", "stock-thumbs");
   for (let n = 1; n <= STOCK; n++) {
-    const mini = el("div", "stock-mini");
+    const isPage5 = n === 5;
+    const mini = el(isPage5 ? "button" : "div", isPage5 ? "stock-mini stock-page5" : "stock-mini");
+    if (isPage5) {
+      mini.type = "button";
+      mini.title = "点击持久保存图片 / 动图 / 视频到原厂 Page 5（离线流畅播放）";
+      mini.onclick = () => openPage5Dialog();
+    }
     const src = artUrl(`page${n}_bg.jpg`);
     if (src) { const img = el("img"); img.src = src; img.draggable = false; mini.append(img); }
     mini.append(el("span", null, String(n)));
+    if (isPage5) mini.append(el("b", null, "持久"));
     thumbs.append(mini);
   }
-  strip.append(el("div", "stock-caption", "原厂 Page 1–6"), thumbs, el("div", "stock-arrow", "→ 继续转动：你的页面"));
+  const p5Btn = el("button", "pill stock-page5-btn", "写入 Page 5 动图/视频…");
+  p5Btn.type = "button";
+  p5Btn.title = "将 GIF / WebP / APNG / MP4 / WebM / MOV / 静图持久化写入键盘外闪 Page 5";
+  p5Btn.onclick = () => openPage5Dialog();
+  strip.append(el("div", "stock-caption", "原厂 Page 1–6"), thumbs, p5Btn, el("div", "stock-arrow", "→ 继续转动：你的页面"));
 
   const grid = el("div", "user-grid");
   S.pages.forEach((p, i) => {
@@ -464,6 +478,7 @@ function openDrawer(spec) {
   primary.textContent = spec.mode === "edit" ? "保存" : "添加到旋钮";
   primary.disabled = spec.mode === "add" && S.pages.length >= MAX_PAGES;
   $("#d-remove").classList.toggle("hidden", spec.mode !== "edit");
+  $("#d-save-page5").classList.toggle("hidden", name !== "neos_media" && name !== "neos_photo");
   $("#d-file").classList.toggle("hidden", !w.path);
   updateDrawerPreview(true);
   $("#scrim").classList.remove("hidden");
@@ -506,16 +521,22 @@ function renderOptions() {
       row.append(seg);
     } else if (opt.type === "file") {
       const r = el("div", "file-row");
-      const input = el("input", "field"); input.value = value || ""; input.placeholder = "未选择";
-      input.onchange = () => set(input.value.trim());
+      const input = el("input", "field"); input.value = value || ""; input.title = value || ""; input.placeholder = "未选择";
+      input.onchange = () => { const v = input.value.trim(); input.title = v; set(v); };
       const pick = el("button", "pill", "选择…"); pick.type = "button";
-      const images = !opt.accept || opt.accept.some(x => ["jpg", "png", "gif", "webp"].includes(x));
+      const accepts = Array.isArray(opt.accept) ? opt.accept.map(x => String(x).toLowerCase()) : [];
+      const hasVideo = accepts.some(x => VIDEO_EXT_SET.has(x));
+      const images = !accepts.length || accepts.some(x => ["jpg", "png", "gif", "webp"].includes(x));
       pick.onclick = async () => {
-        const p = images ? await window.neos.pickImage() : await window.neos.pickFile(opt.accept || []);
-        if (p) { input.value = p; set(p); }
+        let p = null;
+        if (hasVideo && window.neos.pickMedia) p = await window.neos.pickMedia();
+        else if (images) p = await window.neos.pickImage();
+        else p = await window.neos.pickFile(accepts);
+        if (p) { input.value = p; input.title = p; input.scrollLeft = input.scrollWidth; set(p); }
       };
       r.append(input, pick);
       row.append(r);
+      if (value) requestAnimationFrame(() => { input.scrollLeft = input.scrollWidth; });
     } else {
       const input = el("input", "field");
       input.type = opt.type === "number" ? "number" : "text";
@@ -553,6 +574,159 @@ async function drawerPrimary() {
   if (d.mode === "edit") {
     if (await setPagesFrom(api("POST", "/api/pages/replace", { index: d.index, entry }), `${d.label} 已保存`)) closeDrawer();
   } else if (await setPagesFrom(api("POST", "/api/pages/add", { entry }), `已添加到 ${labelOf(S.pages.length)}`)) closeDrawer();
+}
+
+// --- persistent stock Page 5 media upload modal (<dialog>) -----------------------------------------------
+function syncPage5VideoRow() {
+  const input = $("#p5-path");
+  const pathVal = (input.value || "").trim();
+  input.title = pathVal;
+  $("#p5-video-row").classList.toggle("hidden", !VIDEO_PATH_RE.test(pathVal));
+}
+
+function setPage5Busy(busy) {
+  S.page5Busy = busy;
+  const dlg = $("#page5-dialog");
+  if (dlg) dlg.setAttribute("closedby", busy ? "none" : "any");
+  for (const id of ["#p5-path", "#p5-pick", "#p5-fit", "#p5-speed", "#p5-fps", "#p5-quality",
+                    "#p5-start", "#p5-duration", "#p5-submit", "#p5-cancel", "#p5-x"]) {
+    const node = $(id);
+    if (node) node.disabled = busy;
+  }
+  const submit = $("#p5-submit");
+  if (submit) submit.textContent = busy ? "正在写入闪存…" : "开始写入 Page 5";
+}
+
+function renderPage5Progress(evt) {
+  const wrap = $("#p5-progress"), bar = $("#p5-bar"), fill = $("#p5-fill");
+  const txt = $("#p5-progress-text"), pctEl = $("#p5-progress-pct");
+  const st = $("#p5-status");
+  if (!wrap || !evt) return;
+  if (evt.state === "preparing" || evt.state === "uploading") {
+    wrap.classList.remove("hidden");
+    const pct = Math.max(0, Math.min(100, Number(evt.percent) || 0));
+    fill.style.width = `${pct}%`;
+    bar.setAttribute("aria-valuenow", String(pct));
+    txt.textContent = evt.message || (evt.state === "preparing" ? "正在解码并准备写入…" : "正在写入键盘 Page 5 闪存…");
+    pctEl.textContent = `${pct}%`;
+  } else if (evt.state === "done") {
+    wrap.classList.remove("hidden");
+    fill.style.width = "100%";
+    bar.setAttribute("aria-valuenow", "100");
+    txt.textContent = evt.message || "已写入键盘 Page 5";
+    pctEl.textContent = "100%";
+    if (st && evt.result) {
+      const r = evt.result;
+      const kb = (Number(r.bytes) || 0) / 1024;
+      const sizeText = kb >= 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${kb.toFixed(1)} KB`;
+      st.textContent = r.mode === "animated"
+        ? `写入成功：Page 5 动图（${r.frames} 帧 · ${((r.duration_ms || 0) / 1000).toFixed(1)} 秒 · ${r.width}×${r.height} · 画质 ${r.quality} · ${sizeText}${r.clipped ? " · 已截取片段" : ""}）。转动旋钮到原厂 Page 5 即可离线流畅播放。`
+        : `写入成功：Page 5 静图（${r.width}×${r.height} · ${sizeText}）。转动旋钮到原厂 Page 5 即可离线显示。`;
+      st.className = "p5-status ok";
+    }
+  } else if (evt.state === "error") {
+    if (st) {
+      st.textContent = `写入失败：${evt.error || evt.message || "未知错误"}`;
+      st.className = "p5-status err";
+    }
+  }
+}
+
+function openPage5Dialog(preset = {}) {
+  const dlg = $("#page5-dialog");
+  if (!dlg || S.page5Busy) return;
+  $("#p5-path").value = preset.path || "";
+  $("#p5-fit").value = preset.fit === "contain" ? "contain" : "cover";
+  const speed = String(preset.speed || "1");
+  $("#p5-speed").value = ["0.5", "1", "1.5", "2"].includes(speed) ? speed : "1";
+  const fps = preset.fps ? String(preset.fps) : "";
+  $("#p5-fps").value = ["", "10", "15", "20", "25"].includes(fps) ? fps : "";
+  $("#p5-quality").value = String(preset.quality || 85);
+  $("#p5-start").value = "0";
+  $("#p5-duration").value = "15";
+  $("#p5-progress").classList.add("hidden");
+  const st = $("#p5-status");
+  st.textContent = "";
+  st.className = "p5-status dim hidden";
+  syncPage5VideoRow();
+  setPage5Busy(false);
+  if (!dlg.open) dlg.showModal();
+  const pathInput = $("#p5-path");
+  if (pathInput && pathInput.value) requestAnimationFrame(() => { pathInput.scrollLeft = pathInput.scrollWidth; });
+}
+
+async function submitPage5Upload() {
+  if (S.page5Busy) return;
+  const pathVal = ($("#p5-path").value || "").trim();
+  const st = $("#p5-status");
+  if (!pathVal) {
+    st.textContent = "请先选择要写入的动图、视频或图片文件";
+    st.className = "p5-status err";
+    $("#p5-path").focus();
+    return;
+  }
+  const quality = Math.max(30, Math.min(95, Math.round(Number($("#p5-quality").value) || 85)));
+  const payload = {
+    path: pathVal,
+    fit: $("#p5-fit").value || "cover",
+    speed: Number($("#p5-speed").value) || 1,
+    quality,
+    max_frames: 256,
+  };
+  const fpsVal = Number($("#p5-fps").value);
+  if (fpsVal > 0) payload.max_fps = fpsVal;
+  if (VIDEO_PATH_RE.test(pathVal)) {
+    payload.start_s = Math.max(0, Number($("#p5-start").value) || 0);
+    payload.max_duration_s = Math.max(1, Math.min(30, Number($("#p5-duration").value) || 15));
+  }
+  st.className = "p5-status dim hidden";
+  setPage5Busy(true);
+  renderPage5Progress({ state: "preparing", percent: 0, message: "正在解码并准备写入 Page 5…" });
+  try {
+    const res = await api("POST", "/api/screen/page5", payload);
+    renderPage5Progress({ state: "done", percent: 100, message: "已写入键盘 Page 5", result: res });
+    toast(res.mode === "animated" ? `已写入 Page 5 动图（${res.frames} 帧）` : "已写入 Page 5 静图");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    renderPage5Progress({ state: "error", error: msg });
+    toast(`写入 Page 5 失败：${msg}`, true);
+  } finally {
+    setPage5Busy(false);
+  }
+}
+
+function wirePage5Dialog() {
+  const dlg = $("#page5-dialog");
+  if (!dlg) return;
+  const tryClose = () => { if (!S.page5Busy && dlg.open) dlg.close("cancel"); };
+  $("#p5-x").onclick = tryClose;
+  $("#p5-cancel").onclick = tryClose;
+  $("#p5-submit").onclick = () => submitPage5Upload();
+  $("#p5-path").oninput = syncPage5VideoRow;
+  $("#p5-pick").onclick = async () => {
+    const picked = window.neos.pickMedia ? await window.neos.pickMedia() : await window.neos.pickImage();
+    if (picked) {
+      const pathInput = $("#p5-path");
+      pathInput.value = picked;
+      syncPage5VideoRow();
+      requestAnimationFrame(() => { pathInput.scrollLeft = pathInput.scrollWidth; });
+    }
+  };
+  dlg.addEventListener("cancel", e => {
+    if (S.page5Busy) e.preventDefault();
+  });
+  dlg.addEventListener("close", () => {
+    dlg.returnValue = "";
+  });
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    const outside = (e, node) => {
+      const r = node.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dlg.addEventListener("pointerdown", e => { pressedOutside = !S.page5Busy && outside(e, dlg); });
+    dlg.addEventListener("pointerup", e => { if (pressedOutside && !S.page5Busy && outside(e, dlg)) dlg.close("backdrop"); });
+  }
 }
 
 function formatBytesMb(bytes) {
@@ -1341,6 +1515,9 @@ function connectEvents() {
         S.pages = e.pages; renderCycle(); renderLibrary();
         if (s) s.pages = e.pages;
         break;
+      case "media_upload":
+        renderPage5Progress(e);
+        break;
       case "log":
         S.logs.push({ time: e.time, message: e.message });
         if (S.logs.length > 400) S.logs.shift();
@@ -1375,8 +1552,14 @@ function wire() {
   $("#d-close").onclick = closeDrawer;
   $("#scrim").onclick = closeDrawer;
   $("#d-primary").onclick = drawerPrimary;
+  $("#d-save-page5").onclick = () => {
+    const d = S.drawer;
+    const opts = (d && d.options) || {};
+    openPage5Dialog({ path: opts.src || "", fit: opts.fit, speed: opts.speed, fps: opts.fps });
+  };
   $("#d-remove").onclick = async () => { if (S.drawer && (await removePage(S.drawer.index))) closeDrawer(); };
   $("#d-file").onclick = () => S.drawer && window.neos.showItem(S.drawer.widget.path);
+  wirePage5Dialog();
   $("#nav").onclick = e => { const b = e.target.closest(".nav-item"); if (b) showView(b.dataset.view); };
   $(".nav-foot").onclick = () => showView("screen");
   document.addEventListener("visibilitychange", () => {
@@ -1384,6 +1567,8 @@ function wire() {
   });
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape" || KB.recording) return;
+    const p5 = $("#page5-dialog");
+    if (p5 && p5.open) return;
     if (!$("#drawer").classList.contains("hidden")) { closeDrawer(); return; }
     if (KB.target || KB.tdTarget || KB.macroPick != null) { KB.target = KB.tdTarget = KB.macroPick = null; renderKb(); }
   });

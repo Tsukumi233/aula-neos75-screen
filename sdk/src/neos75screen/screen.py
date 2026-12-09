@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import struct
 import threading
 import time
@@ -517,13 +518,18 @@ class Screen:
             raise ValueError(f"frame of {len(stream)} bytes exceeds max_frame_bytes {hello.max_frame_bytes}")
         return stream
 
-    def _send_stream(self, stream_type: int, stream: bytes, persistent: bool = False) -> None:
+    def _send_stream(self, stream_type: int, stream: bytes, persistent: bool = False,
+                     on_progress: Callable[[int, int], None] | None = None,
+                     ack_timeout: float | None = None) -> None:
         region = stream[:2] == c.REGION_STREAM_MAGIC
         window = self.ack_window if region and not self._after_full else 1
         self._after_full = not region
-        self._send_stream_windowed(stream_type, stream, persistent, window)
+        self._send_stream_windowed(stream_type, stream, persistent, window,
+                                   on_progress=on_progress, ack_timeout=ack_timeout)
 
-    def _send_stream_windowed(self, stream_type: int, stream: bytes, persistent: bool, window: int) -> None:
+    def _send_stream_windowed(self, stream_type: int, stream: bytes, persistent: bool, window: int,
+                              on_progress: Callable[[int, int], None] | None = None,
+                              ack_timeout: float | None = None) -> None:
         """Send one BA stream. On proto 2 the device ends an upload early with frame-done 05 when the knob
         hides the slot; the remaining packets would be ignored and no further ACK would come, so stop. The
         05 stays queued for _collect. (Other frame-done events may belong to an earlier, pipelined frame.)"""
@@ -537,25 +543,33 @@ class Screen:
             pending: list[bool] = []          # outstanding ACKs, True for the start packet's
             tag = self.frame_page if (stream_type in c.REALTIME_STREAM_TYPES and stream[:2] != c.CACHE_STREAM_MAGIC
                                       and self._hello is not None and self._hello.page_tag) else None
+            total = len(stream)
+            sent_bytes = 0
             for index, packet in enumerate(p.split_ba_packets(stream_type, stream, tag)):
                 if packet.needs_ack and not pending:
                     self._drain()             # stale replies only while nothing of ours is in flight
-                if self._aborts() > known:
+                if not persistent and self._aborts() > known:
                     return
                 self._send(packet.report)
+                if index > 0:
+                    sent_bytes += packet.report[1]
                 if not packet.needs_ack:
                     continue
                 pending.append(index == 0)
                 while len(pending) >= window:
-                    if not self._ack(pending.pop(0), epochs):
+                    if not self._ack(pending.pop(0), epochs, ack_timeout=ack_timeout):
                         return
+                    if on_progress is not None:
+                        on_progress(sent_bytes, total)
             while pending:
-                if not self._ack(pending.pop(0), epochs):
+                if not self._ack(pending.pop(0), epochs, ack_timeout=ack_timeout):
                     return
+            if on_progress is not None:
+                on_progress(total, total)
 
-    def _ack(self, first: bool, epochs: tuple[int, int]) -> bool:
+    def _ack(self, first: bool, epochs: tuple[int, int], ack_timeout: float | None = None) -> bool:
         try:
-            return self._wait_ack(first=first)
+            return self._wait_ack(first=first, timeout=ack_timeout)
         except Timeout:
             # Patch 3 drops a stream silently when the knob shows the slot again mid-upload. If the
             # visibility changed during this upload, report the frame as hidden instead of failing.
@@ -575,11 +589,12 @@ class Screen:
     def _aborts(self) -> int:
         return sum(1 for done in self._events if self._ends_upload(done))
 
-    def _wait_ack(self, first: bool = False) -> bool:
+    def _wait_ack(self, first: bool = False, timeout: float | None = None) -> bool:
         """True on ACK; False if the device ended the upload early (the frame-done is queued for _collect)."""
         def ends_upload(r: bytes) -> bool:
             return p.is_frame_done(r) and self._ends_upload(p.parse_frame_done(r))
-        reply = self._wait(lambda r: p.parse_ack(r) is not None or ends_upload(r), self._timeouts.ack)
+        ack_s = self._timeouts.ack if timeout is None else timeout
+        reply = self._wait(lambda r: p.parse_ack(r) is not None or ends_upload(r), ack_s)
         if reply is None:
             raise Timeout("no ACK for a BA block")
         if ends_upload(reply):
@@ -898,5 +913,73 @@ class Screen:
         img = prepare_image(image, (info.width, info.height), fit)
         budget = info.image_space - c.JPEG_STREAM_HEADER_SIZE if info.image_space else None
         jpeg = encode_jpeg(img, quality, subsampling, budget)
-        self._send_stream(c.STREAM_WALLPAPER, p.build_jpeg_stream(jpeg, *img.size), persistent=True)
+        self._send_stream(c.STREAM_WALLPAPER, p.build_jpeg_stream(jpeg, *img.size), persistent=True,
+                          ack_timeout=c.PERSISTENT_ACK_TIMEOUT_S)
         time.sleep(c.WALLPAPER_SETTLE_S)
+
+    def upload_media(self, path: str | os.PathLike, *, persistent: bool = False, fit: Fit = "cover",
+                     quality: int = 85, max_frames: int = c.STOCK_GIF_MAX_FRAMES, speed: float = 1.0,
+                     max_fps: float | None = None, start_s: float = 0.0,
+                     max_duration_s: float | None = 15.0, settle_s: float | None = None,
+                     on_progress: Callable[[int, int], None] | None = None,
+                     require_animated: bool = False) -> dict[str, object]:
+        """Store an image, animated image (GIF/WebP/APNG/TIFF), SVG or short video onto stock Page 5.
+
+        Single-frame media uses stock B0 (static wallpaper partition); multi-frame media (2..256 frames)
+        uses stock FC (`UB` multi-frame JPEG container in the animation partition).
+
+        Warning: this ERASES AND REWRITES THE SCREEN'S EXTERNAL FLASH (fixed slot, no wear levelling)
+        and replaces the current Page 5 content, which cannot be read back. It runs only when called with
+        `persistent=True`. Do not run it while Aula Hub uploads. Works on stock and patched firmware.
+        """
+        if persistent is not True:
+            raise ValueError("upload_media writes flash: call it with persistent=True")
+        warnings.warn("upload_media erases and rewrites the screen's external flash",
+                      FlashWriteWarning, stacklevel=2)
+        from .media import prepare_stock_media
+
+        if self._entered:
+            self.leave()
+        info = self.info()
+        if not info.supports_jpeg:
+            raise ProtocolError("the device does not report JPEG support")
+        payload = prepare_stock_media(
+            path,
+            size=(info.width, info.height),
+            fit=fit,
+            quality=quality,
+            max_frames=max_frames,
+            speed=speed,
+            max_fps=max_fps,
+            start_s=start_s,
+            max_duration_s=max_duration_s,
+            image_space=info.image_space or None,
+            gif_space=info.gif_space or None,
+            require_animated=require_animated,
+        )
+        self._send_stream(
+            payload.stream_type,
+            payload.stream,
+            persistent=True,
+            on_progress=on_progress,
+            ack_timeout=c.PERSISTENT_ACK_TIMEOUT_S,
+        )
+        wait_s = settle_s if settle_s is not None else (
+            c.GIF_SETTLE_S if payload.stream_type == c.STREAM_GIF else c.WALLPAPER_SETTLE_S
+        )
+        if wait_s > 0:
+            time.sleep(wait_s)
+        space = info.gif_space if payload.stream_type == c.STREAM_GIF else info.image_space
+        return payload.summary(space=space)
+
+    def upload_gif(self, path: str | os.PathLike, *, persistent: bool = False, fit: Fit = "cover",
+                   quality: int = 85, max_frames: int = c.STOCK_GIF_MAX_FRAMES, speed: float = 1.0,
+                   max_fps: float | None = None, start_s: float = 0.0,
+                   max_duration_s: float | None = 15.0, settle_s: float | None = None,
+                   on_progress: Callable[[int, int], None] | None = None) -> dict[str, object]:
+        """Store an animated GIF / WebP / APNG / video onto stock Page 5 via stock FC. Requires `persistent=True`."""
+        return self.upload_media(
+            path, persistent=persistent, fit=fit, quality=quality, max_frames=max_frames,
+            speed=speed, max_fps=max_fps, start_s=start_s, max_duration_s=max_duration_s,
+            settle_s=settle_s, on_progress=on_progress, require_animated=True,
+        )

@@ -23,6 +23,7 @@ from urllib.parse import parse_qsl, quote, urlencode
 from ..live import library
 
 _PHOTO_EXT = ["jpg", "jpeg", "png", "webp", "gif", "svg", "bmp"]
+_MEDIA_EXT = ["gif", "webp", "apng", "png", "mp4", "webm", "mov", "m4v", "mkv", "avi", "ogv", "jpg", "jpeg", "bmp", "svg"]
 
 BUILTIN: dict[str, dict] = {
     "neos_clock": {"title": "时钟", "description": "星期、日期、周数，下方大字时间（原厂 Page 3 计时器底图）"},
@@ -40,6 +41,21 @@ BUILTIN: dict[str, dict] = {
             {"key": "full", "type": "bool", "label": "全屏（不显示左侧装饰条）", "on": "1", "off": "", "default": False},
             {"key": "fit", "type": "select", "label": "缩放", "default": "cover",
              "choices": [["cover", "填满裁切"], ["contain", "完整显示"]]},
+            {"key": "pill", "type": "bool", "label": "显示页码", "on": "", "off": "0", "default": True},
+        ],
+    },
+    "neos_media": {
+        "title": "动图 / 视频",
+        "description": "播放动图或短视频（GIF / WebP / APNG / MP4 / WebM / MOV 等）；本地动图预解码缓存到内存流畅推送，并支持持久保存到键盘 Page 5 离线播放",
+        "options": [
+            {"key": "src", "type": "file", "label": "动图 / 视频 / 图片", "accept": _MEDIA_EXT},
+            {"key": "full", "type": "bool", "label": "全屏（不显示左侧装饰条）", "on": "1", "off": "", "default": False},
+            {"key": "fit", "type": "select", "label": "缩放", "default": "cover",
+             "choices": [["cover", "填满裁切"], ["contain", "完整显示"]]},
+            {"key": "speed", "type": "select", "label": "播放倍速", "default": "1",
+             "choices": [["0.5", "0.5×"], ["1", "1×"], ["1.5", "1.5×"], ["2", "2×"]]},
+            {"key": "fps", "type": "select", "label": "帧率上限", "default": "20",
+             "choices": [["10", "10 fps"], ["15", "15 fps"], ["20", "20 fps"], ["30", "30 fps"]]},
             {"key": "pill", "type": "bool", "label": "显示页码", "on": "", "off": "0", "default": True},
         ],
     },

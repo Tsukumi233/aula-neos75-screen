@@ -97,6 +97,8 @@ class FakeScreen:
         self.send_events = send_events
         self.nack_block = nack_block
         self.unknown_subs = unknown_subs
+        self.image_space = IMAGE_SPACE
+        self.gif_space = GIF_SPACE
 
         self.log: list[bytes] = []
         self.shown: list[Image.Image] = []
@@ -106,6 +108,10 @@ class FakeScreen:
         self.brightness = 3
         self.clock: bytes | None = None
         self.wallpaper: bytes | None = None
+        self.gif_stream: bytes | None = None
+        self.gif_frames: list[Image.Image] = []
+        self.gif_delays_ms: list[int] = []
+        self.page5_mode: str | None = None
         self.realtime = False              # the realtime page is visible
         self.armed = False
         self.knob_events: list[int] = []
@@ -315,10 +321,14 @@ class FakeScreen:
             ok = crc == zlib.crc32(bytes(rx.data[-4096:])) and self.blocks != self.nack_block
             self.blocks += 1
             rx.block_fill = 0
-            replies.append(ack(0xFE if ok else 0x01))
+            # Stock 0x31A6C only sends a block ACK when received < total (no ACK on an exact 4096-byte end).
+            stock_final = rx.stream_type in (0xB0, 0xFC) and len(rx.data) == rx.length
             if not ok:
+                replies.append(ack(0x01))
                 self._abort(rx)
                 return replies
+            if not stock_final:
+                replies.append(ack(0xFE))
         else:
             assert not any(report[2 + n:]), "padding must be zero"
         assert len(rx.data) <= rx.length, "more data than announced"
@@ -336,6 +346,36 @@ class FakeScreen:
     def _finish(self, rx: _Rx) -> None:
         if rx.stream_type == 0xB0:
             self.wallpaper = bytes(rx.data)
+            self.page5_mode = "static"
+            return
+        if rx.stream_type == 0xFC:
+            stream = bytes(rx.data)
+            assert len(stream) <= self.gif_space, f"GIF stream {len(stream)} exceeds gif_space {self.gif_space}"
+            assert len(stream) >= 8, "truncated UB multi-frame header"
+            magic, width, height, count = struct.unpack_from(">2sHHH", stream)
+            assert magic == b"\x55\x42", f"expected UB magic, got {magic!r}"
+            assert 2 <= count <= 256, f"invalid stock animation frame count {count}"
+            assert width <= 320 and height <= 320 and width % 2 == 0 and height % 2 == 0, f"bad size {width}x{height}"
+            delays_off = 8
+            lens_off = delays_off + count
+            payload_off = lens_off + 4 * count
+            assert len(stream) >= payload_off, "truncated UB tables"
+            delays = list(stream[delays_off:lens_off])
+            lengths = [struct.unpack_from(">I", stream, lens_off + 4 * i)[0] for i in range(count)]
+            assert payload_off + sum(lengths) == len(stream), "UB frame lengths do not match stream size"
+            frames: list[Image.Image] = []
+            pos = payload_off
+            for jlen in lengths:
+                assert 0 < jlen <= 0x2A304, f"frame JPEG size {jlen} out of bounds"
+                img = Image.open(io.BytesIO(stream[pos:pos + jlen]))
+                img.load()
+                assert img.size == (width, height) and not img.info.get("progressive"), "frame must be baseline JPEG"
+                frames.append(img.convert("RGB"))
+                pos += jlen
+            self.gif_stream = stream
+            self.gif_frames = frames
+            self.gif_delays_ms = [(100 if d == 0 else d * 10) for d in delays]
+            self.page5_mode = "animated"
             return
         if not self.realtime:
             self._abort(rx)

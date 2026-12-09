@@ -176,6 +176,29 @@ class Service:
             except RuntimeError as exc:
                 raise ApiError(409, str(exc)) from exc
             return {"ok": True}
+        if (method, path) in (("POST", "/api/screen/page5"), ("POST", "/api/screen/gif")):
+            from ..errors import DeviceNotFound, Neos75Error
+            b = body if isinstance(body, dict) else {}
+            media_path = str(_field(b, "path", str)).strip()
+            if not media_path:
+                raise ApiError(400, "'path' is required")
+            try:
+                return e.upload_page5_media(
+                    media_path,
+                    fit=str(b.get("fit") or "cover"),
+                    quality=int(b["quality"]) if b.get("quality") is not None else 85,
+                    max_frames=int(b["max_frames"]) if b.get("max_frames") is not None else 256,
+                    speed=float(b["speed"]) if b.get("speed") is not None else 1.0,
+                    max_fps=float(b["max_fps"]) if b.get("max_fps") is not None else None,
+                    start_s=float(b["start_s"]) if b.get("start_s") is not None else 0.0,
+                    max_duration_s=float(b["max_duration_s"]) if b.get("max_duration_s") is not None else 15.0,
+                )
+            except (FileNotFoundError, ValueError, TypeError) as exc:
+                raise ApiError(400, str(exc)) from exc
+            except (PermissionError, DeviceNotFound) as exc:
+                raise ApiError(409, str(exc)) from exc
+            except (Neos75Error, OSError) as exc:
+                raise ApiError(502, f"写入键盘 Page 5 失败：{exc}") from exc
         if (method, path) == ("POST", "/api/fake/keyboard"):
             try:
                 e.set_fake_keyboard(int(body.get("battery", 76)), bool(body.get("charging")), int(body.get("link", 4)))

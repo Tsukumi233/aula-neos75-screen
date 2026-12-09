@@ -345,10 +345,83 @@
   <div class="d-entry"><span class="dim">条目</span><code id="d-entry"></code></div>
   <div class="drawer-actions">
     <button class="pill primary" id="d-primary">添加到旋钮</button>
+    <button class="pill hidden" id="d-save-page5" type="button">持久保存到 Page 5…</button>
     <button class="pill" id="d-remove">从旋钮移除</button>
     <button class="pill ghost" id="d-file">打开文件位置</button>
   </div>
 </aside>
+
+<!-- persistent stock Page 5 media upload modal (native <dialog>, no role="dialog"/aria-modal) -->
+<dialog class="p5-dialog" id="page5-dialog" closedby="any" aria-labelledby="p5-title">
+  <div class="p5-head">
+    <h1 id="p5-title">持久保存到键盘 Page 5</h1>
+    <button type="button" class="pill ghost round" id="p5-x" aria-label="关闭">×</button>
+  </div>
+  <p class="dim p5-desc">写入键盘外置闪存（320×320），断连电脑或 2.4G / 蓝牙无线模式下也能在原厂 Page 5 流畅循环播放。支持 GIF / WebP / APNG / MP4 / WebM / MOV / 静图（动图与视频自动封装为 2–256 帧；写入会覆盖原厂 Page 5 现有图片或动图）。</p>
+  <div class="p5-form">
+    <div class="opt">
+      <label class="lbl" for="p5-path">媒体文件（动图 / 视频 / 图片）</label>
+      <div class="file-row">
+        <input class="field" id="p5-path" type="text" placeholder="请选择 GIF / WebP / APNG / MP4 / WebM / MOV / 图片">
+        <button type="button" class="pill" id="p5-pick">选择文件…</button>
+      </div>
+    </div>
+    <div class="p5-grid">
+      <div class="opt">
+        <label class="lbl" for="p5-fit">缩放模式</label>
+        <select class="field" id="p5-fit">
+          <option value="cover">填满裁切（320×320）</option>
+          <option value="contain">完整显示（黑边留白）</option>
+        </select>
+      </div>
+      <div class="opt">
+        <label class="lbl" for="p5-speed">播放倍速</label>
+        <select class="field" id="p5-speed">
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×（原速）</option>
+          <option value="1.5">1.5×</option>
+          <option value="2">2×</option>
+        </select>
+      </div>
+      <div class="opt">
+        <label class="lbl" for="p5-fps">帧率上限</label>
+        <select class="field" id="p5-fps">
+          <option value="">自动（视频默认 15 fps）</option>
+          <option value="10">10 fps</option>
+          <option value="15">15 fps</option>
+          <option value="20">20 fps</option>
+          <option value="25">25 fps</option>
+        </select>
+      </div>
+      <div class="opt">
+        <label class="lbl" for="p5-quality">画质（30–95，超容自动适配）</label>
+        <input class="field" id="p5-quality" type="number" min="30" max="95" step="1" value="85">
+      </div>
+    </div>
+    <div class="p5-grid hidden" id="p5-video-row">
+      <div class="opt">
+        <label class="lbl" for="p5-start">视频起始时间（秒）</label>
+        <input class="field" id="p5-start" type="number" min="0" step="0.5" value="0">
+      </div>
+      <div class="opt">
+        <label class="lbl" for="p5-duration">最长截取时长（秒，最多 256 帧）</label>
+        <input class="field" id="p5-duration" type="number" min="1" max="30" step="1" value="15">
+      </div>
+    </div>
+  </div>
+  <div class="fw-progress hidden" id="p5-progress">
+    <div class="fw-progress-bar" id="p5-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="p5-fill"></i></div>
+    <div class="fw-progress-meta">
+      <span id="p5-progress-text">正在准备…</span>
+      <span class="dim" id="p5-progress-pct">0%</span>
+    </div>
+  </div>
+  <div class="p5-status dim hidden" id="p5-status" role="status" aria-live="polite"></div>
+  <div class="p5-actions">
+    <button type="button" class="pill" id="p5-cancel" autofocus>取消</button>
+    <button type="button" class="pill primary" id="p5-submit">开始写入 Page 5</button>
+  </div>
+</dialog>
 
 <div class="toast hidden" id="toast"></div>
 <script src="keyboard.js"></script>

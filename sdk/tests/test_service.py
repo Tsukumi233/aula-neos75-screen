@@ -402,6 +402,7 @@ def test_builtin_geometry_and_media_states_offline() -> None:
         "neos_hifi_meters": ".vu,.fader,.fader .track",
         "neos_hifi_player": "#title,#artist,#state,.spec,.track,.scale,.tr",
         "neos_nixie": ".veil,.ghost,.digits,.sec",
+        "neos_media": ".strip,.empty,.badge-row",
         "neos_photo": ".strip,.empty",
         "neos_player": "#title,#artist,#state,.track",
         "hifi_clock": ".clock,.side,.rule,.next,.dial__center",

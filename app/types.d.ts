@@ -205,6 +205,7 @@ interface NeosBridge {
   platform: string;
   info: () => Promise<AppInfo>;
   pickImage: () => Promise<string | null>;
+  pickMedia: () => Promise<string | null>;
   pickFile: (extensions?: string[]) => Promise<string | null>;
   pickFolder: () => Promise<string | null>;
   appSettings: () => Promise<AppSettings>;

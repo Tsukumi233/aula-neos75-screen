@@ -42,7 +42,7 @@ from PIL import Image, ImageChops
 from .. import constants as c
 from ..errors import DeviceLost, FrameRejected, Neos75Error
 from ..imaging import encode_jpeg
-from . import cdp, library
+from . import cdp, library, media_source
 from .regions import dirty_regions
 from .providers import MediaProvider, SpectrumProvider, SystemProvider
 
@@ -179,6 +179,9 @@ class WidgetRunner:
         self._config_at = time.monotonic()
         self._file_stamps: dict[library.Widget, tuple[int, int] | None] = {}
         self._file_check_at = time.monotonic()
+        self._media_encode_cache: OrderedDict[tuple, tuple[list[tuple[int, int, int, int]] | None, list[bytes]]] = OrderedDict()
+        self._media_encode_bytes = 0
+        self._media_encode_lock = threading.Lock()
 
     def _keyboard_status(self) -> dict:
         """kb_battery (None until the keyboard reports), kb_charging, kb_link; {} without support (the
@@ -285,96 +288,125 @@ class WidgetRunner:
         self._sender = _Sender(self)
         self._sender.start()
         stats_at, stats = time.monotonic(), (0, 0, 0)
+        browser: cdp.Browser | None = None
+        tabs: dict[library.Widget, object] = {}
+        sources: dict[library.Widget, media_source.MediaSource] = {}
         try:
             # --process-per-site: the pages (all file://) share one renderer process. Measured with five Néos
             # pages: 1.2 GB with a renderer per tab, 0.55 GB shared; capturing the shown page stays at 17-25 ms.
             # The browser is driven over DevTools directly (live/cdp.py), without Playwright's Node.js driver.
-            args = ["--allow-file-access-from-files", "--autoplay-policy=no-user-gesture-required",
-                    "--process-per-site"]
-            with contextlib.closing(cdp.launch(args)) as browser:
-                # Every widget is loaded once, in its own tab, so a switch only changes which tab is captured:
-                # no reload, no font wait, and a knob event wakes the loop instead of waiting it out.
-                tabs: dict[library.Widget, object] = {}
-                self._sync_tabs(browser, tabs)
-                self._register()
-                while end is None or time.monotonic() < end:
-                    started = time.monotonic()
-                    self._wake.clear()
-                    if self.screen is not None and (lost := self.screen.lost) is not None:
-                        raise DeviceLost(lost)   # unplugged or the keyboard reconnected: the caller opens it again
-                    changed = self._config_changed()
-                    if changed is not None:
-                        current = self.pages[self.index]
-                        self.pages = changed
-                        self._sync_tabs(browser, tabs)
-                        self._register()
-                        if not self.paged:
-                            self.index = changed.index(current) if current in changed else 0
-                        self._target = None
-                        self._force.set()
-                    elif self._reload_edited_tabs(tabs):
-                        self._last_png = None
-                        self._last_frame = None
-                        self._force.set()
-                    index = self._next_index()
-                    if index is not None:
-                        self.index = index
-                        self._last_png = None
-                        self._last_frame = None
-                        self._force.set()
-                        self.log(f"widget -> {self.pages[self.index].name}")
-                    page = tabs[self.pages[self.index]]
-                    hidden = self._hidden and self.screen is not None
-                    audio = self.pages[self.index] in self._audio and not hidden
-                    if audio and spectrum is None:
-                        spectrum = SpectrumProvider().start()
-                    elif not audio and spectrum is not None:
-                        spectrum.stop()
-                        spectrum = None
-                    data = {"now": time.time() * 1000, **system.snapshot(), **media.snapshot(),
-                            **(spectrum.snapshot() if spectrum is not None else {}),
-                            **self._keyboard_status(), "page_label": library.page_label(self.index)}
-                    if hidden:
-                        # a stock page is on the screen: nothing to render; keep the page cache fresh so a knob
-                        # turn back still shows the page at once, and wait for the visibility event
-                        self._refresh_cache(tabs, data, 1.0)
-                        self._wake.wait(max(0.0, 1.0 - (time.monotonic() - started)))
-                        continue
-                    cdp.update_widget(page, data)
-                    raw_png = page.screenshot()
+            # Native PC-RAM media pages (local GIF/WebP/APNG/images) skip Chrome entirely.
+            browser_args = ["--allow-file-access-from-files", "--autoplay-policy=no-user-gesture-required",
+                            "--process-per-site"]
+            browser = self._sync_tabs(browser, tabs, sources, browser_args)
+            self._register()
+            while end is None or time.monotonic() < end:
+                started = time.monotonic()
+                self._wake.clear()
+                if self.screen is not None and (lost := self.screen.lost) is not None:
+                    raise DeviceLost(lost)   # unplugged or the keyboard reconnected: the caller opens it again
+                changed = self._config_changed()
+                if changed is not None:
+                    current = self.pages[self.index]
+                    self.pages = changed
+                    browser = self._sync_tabs(browser, tabs, sources, browser_args)
+                    self._register()
+                    if not self.paged:
+                        self.index = changed.index(current) if current in changed else 0
+                    self._target = None
+                    self._force.set()
+                elif self._reload_edited_tabs(tabs, sources):
+                    self._last_png = None
+                    self._last_frame = None
+                    self._force.set()
+                index = self._next_index()
+                if index is not None:
+                    self.index = index
+                    self._last_png = None
+                    self._last_frame = None
+                    self._force.set()
+                    if (src := sources.get(self.pages[self.index])) is not None:
+                        src.reset_clock()
+                    self.log(f"widget -> {self.pages[self.index].name}")
+                widget = self.pages[self.index]
+                hidden = self._hidden and self.screen is not None
+                audio = widget in self._audio and not hidden
+                if audio and spectrum is None:
+                    spectrum = SpectrumProvider().start()
+                elif not audio and spectrum is not None:
+                    spectrum.stop()
+                    spectrum = None
+                data = {"now": time.time() * 1000, **system.snapshot(), **media.snapshot(),
+                        **(spectrum.snapshot() if spectrum is not None else {}),
+                        **self._keyboard_status(), "page_label": library.page_label(self.index)}
+                if hidden:
+                    # a stock page is on the screen: nothing to render; keep the page cache fresh so a knob
+                    # turn back still shows the page at once, and wait for the visibility event
+                    self._refresh_cache(tabs, data, 1.0, sources=sources)
+                    self._wake.wait(max(0.0, 1.0 - (time.monotonic() - started)))
+                    continue
+                if widget in sources:
+                    source = sources[widget]
+                    frame, _, wait_s = source.current(started, library.page_label(self.index))
                     force = self._force.is_set()
                     self._force.clear()
-                    if not force and raw_png == self._last_png and self._last_frame is not None:
-                        frame = self._last_frame
-                        frame_changed = False
-                    else:
-                        frame = Image.open(io.BytesIO(raw_png)).convert("RGB")
-                        frame_changed = (
-                            force
-                            or self._last_frame is None
-                            or self._last_frame.size != frame.size
-                            or ImageChops.difference(self._last_frame, frame).getbbox() is not None
-                        )
-                        if frame_changed:
-                            self._changed_at = time.monotonic()
-                        self._last_png = raw_png
+                    frame_changed = force or self._last_frame is not frame
+                    if frame_changed:
+                        self._changed_at = time.monotonic()
+                        self._last_png = None
                         self._last_frame = frame
                     if self._target is not None:
-                        continue   # the knob moved while this was rendered: it shows the page it left
+                        continue
                     if frame_changed or self._sender.shown is None:
                         self._sender.post(frame, force, self.index if self.paged else None)
                     if time.monotonic() - stats_at >= STATS_S:
                         now = time.monotonic(); dt = now - stats_at
                         f, g, b = self.frames - stats[0], self.regions - stats[1], self.bytes - stats[2]
-                        self.log(f"{self.pages[self.index].name}: {f / dt:.1f} full + {g / dt:.1f} region frames/s, "
+                        self.log(f"{widget.name}: {f / dt:.1f} full + {g / dt:.1f} region frames/s, "
                                  f"{b / dt / 1000:.1f} KB/s")
                         stats_at, stats = now, (self.frames, self.regions, self.bytes)
-                    period = 1.0 / self._fps.get(self.pages[self.index], 1.0 / self.interval)
-                    if time.monotonic() - self._changed_at >= IDLE_AFTER_S:
-                        period = max(period, 1.0 / IDLE_FPS)      # nothing moves: render less often
-                    self._refresh_cache(tabs, data, period)
-                    self._wake.wait(max(0.0, period - (time.monotonic() - started)))
+                    self._refresh_cache(tabs, data, wait_s, sources=sources)
+                    self._wake.wait(max(0.0, wait_s - (time.monotonic() - started)))
+                    continue
+                page = tabs[widget]
+                cdp.update_widget(page, data)
+                raw_png = page.screenshot()
+                force = self._force.is_set()
+                self._force.clear()
+                if not force and raw_png == self._last_png and self._last_frame is not None:
+                    frame = self._last_frame
+                    frame_changed = False
+                else:
+                    frame = Image.open(io.BytesIO(raw_png)).convert("RGB")
+                    frame_changed = (
+                        force
+                        or self._last_frame is None
+                        or self._last_frame.size != frame.size
+                        or ImageChops.difference(self._last_frame, frame).getbbox() is not None
+                    )
+                    if frame_changed:
+                        self._changed_at = time.monotonic()
+                    self._last_png = raw_png
+                    self._last_frame = frame
+                if self._target is not None:
+                    continue   # the knob moved while this was rendered: it shows the page it left
+                if frame_changed or self._sender.shown is None:
+                    self._sender.post(frame, force, self.index if self.paged else None)
+                if time.monotonic() - stats_at >= STATS_S:
+                    now = time.monotonic(); dt = now - stats_at
+                    f, g, b = self.frames - stats[0], self.regions - stats[1], self.bytes - stats[2]
+                    self.log(f"{widget.name}: {f / dt:.1f} full + {g / dt:.1f} region frames/s, "
+                             f"{b / dt / 1000:.1f} KB/s")
+                    stats_at, stats = now, (self.frames, self.regions, self.bytes)
+                period = 1.0 / self._fps.get(widget, 1.0 / self.interval)
+                if time.monotonic() - self._changed_at >= IDLE_AFTER_S:
+                    period = max(period, 1.0 / IDLE_FPS)      # nothing moves: render less often
+                self._refresh_cache(tabs, data, period, sources=sources)
+                self._wake.wait(max(0.0, period - (time.monotonic() - started)))
         finally:
+            if browser is not None:
+                with contextlib.suppress(Exception):
+                    browser.close()
             if self._sender is not None:
                 self._sender.stop()
                 self._sender = None
@@ -396,7 +428,8 @@ class WidgetRunner:
             self.bytes += len(jpeg)
 
     def _refresh_cache(self, tabs: dict, data: dict, period: float,
-                       upload: Callable[[int, bytes], None] | None = None) -> None:
+                       upload: Callable[[int, bytes], None] | None = None,
+                       sources: dict[library.Widget, media_source.MediaSource] | None = None) -> None:
         """Keep the device's page cache (page cache firmware): every page's current picture, so a knob turn
         shows it at once. All pages after (re)registering; then the stalest page, nearest the shown one
         first, at most one per second, or one per CACHE_REFRESH_S while a fast page (meters) is shown."""
@@ -413,11 +446,16 @@ class WidgetRunner:
         due = [i for i in range(n) if now - self._cached.get(i, float("-inf")) >= CACHE_REFRESH_S]
         due.sort(key=lambda i: min((i - self.index) % n, (self.index - i) % n))
         shown_live = not (self._hidden and screen is not None)
+        sources = sources or {}
         for i in due if self._warm else due[:1]:
-            if i == self.index and shown_live and self._last_png is not None and self._last_frame is not None:
+            widget = self.pages[i]
+            if widget in sources:
+                img, fkey = sources[widget].preview_frame(library.page_label(i))
+                raw_png = f"media:{fkey[0]}:{fkey[1]}".encode()
+            elif i == self.index and shown_live and self._last_png is not None and self._last_frame is not None:
                 raw_png, img = self._last_png, self._last_frame
             else:
-                tab = tabs[self.pages[i]]
+                tab = tabs[widget]
                 cdp.update_widget(tab, {**data, "page_label": library.page_label(i)})
                 raw_png = tab.screenshot()
                 img = None
@@ -463,14 +501,34 @@ class WidgetRunner:
         else:
             self._quality.pop(widget, None)
 
-    def _reload_edited_tabs(self, tabs: dict) -> bool:
-        """Hot-reload any active widget tab whose HTML file changed on disk (checked once a second)."""
+    def _clear_media_encode_cache(self) -> None:
+        with self._media_encode_lock:
+            self._media_encode_cache.clear()
+            self._media_encode_bytes = 0
+
+    def _reload_edited_tabs(self, tabs: dict,
+                            sources: dict[library.Widget, media_source.MediaSource] | None = None) -> bool:
+        """Hot-reload any active widget tab or local media file that changed on disk (checked once a second)."""
         now = time.monotonic()
         if now - self._file_check_at < CONFIG_CHECK_S:
             return False
         self._file_check_at = now
         reloaded = False
+        sources = sources or {}
         for i, widget in enumerate(self.pages):
+            if widget in sources:
+                if sources[widget].file_changed():
+                    try:
+                        sources[widget].reload()
+                    except Exception as exc:  # noqa: BLE001
+                        self.log(f"reload media {widget.name}: {exc}")
+                        continue
+                    self._clear_media_encode_cache()
+                    self._cached.pop(i, None)
+                    self._cache_jpeg.pop(i, None)
+                    self.log(f"reloaded edited media: {widget.name}")
+                    reloaded = True
+                continue
             if widget not in tabs:
                 continue
             stamp = self._file_stamp(widget.path)
@@ -489,17 +547,53 @@ class WidgetRunner:
             reloaded = True
         return reloaded
 
-    def _sync_tabs(self, browser: cdp.Browser, tabs: dict) -> None:
-        """Open a tab for every selected widget that has none, close tabs of widgets no longer selected."""
-        for path in [p for p in tabs if p not in self.pages]:
+    def _sync_tabs(self, browser: cdp.Browser | None, tabs: dict,
+                   sources: dict[library.Widget, media_source.MediaSource] | None = None,
+                   browser_args: Sequence[str] = ()) -> cdp.Browser | None:
+        """Open native PC-RAM sources for local `neos_media` raster files, and browser tabs for the rest."""
+        if sources is None:
+            sources = {}
+        wanted = set(self.pages)
+        sources_changed = False
+        for path in [p for p in sources if p not in wanted]:
+            sources.pop(path, None)
+            sources_changed = True
+        for path in [p for p in tabs if p not in wanted]:
             tabs.pop(path).close()
             self._file_stamps.pop(path, None)
+        need_browser: list[library.Widget] = []
         for path in self.pages:
+            if path in sources:
+                continue
+            src_path = media_source.resolve_local_src(path)
+            if src_path is not None:
+                try:
+                    sources[path] = media_source.MediaSource(path, src_path)
+                    sources_changed = True
+                    if path in tabs:
+                        tabs.pop(path).close()
+                        self._file_stamps.pop(path, None)
+                    self.log(f"RAM media cache: {path.name} ({len(sources[path]._base_frames)} frame(s))")
+                    continue
+                except Exception as exc:  # noqa: BLE001 - fall back to HTML page error view
+                    self.log(f"RAM media load failed for {path.name}, falling back to browser: {exc}")
             if path not in tabs:
+                need_browser.append(path)
+        if need_browser:
+            if browser is None:
+                browser = cdp.launch(browser_args)
+            for path in need_browser:
                 tabs[path] = browser.new_page()
                 self._open(tabs[path], path)
                 self._read_page_attrs(tabs[path], path)
                 self._file_stamps[path] = self._file_stamp(path.path)
+        elif not tabs and browser is not None:
+            with contextlib.suppress(Exception):
+                browser.close()
+            browser = None
+        if sources_changed:
+            self._clear_media_encode_cache()
+        return browser
 
     def _open(self, page, widget: library.Widget) -> None:  # noqa: ANN001
         """Open each tab once. Fonts are awaited after injecting the actual page data."""
@@ -508,6 +602,19 @@ class WidgetRunner:
         if webamp:
             time.sleep(2.5)  # Webamp also loads its skin asynchronously
 
+    def _cache_media_encode(self, key: tuple, rects: list[tuple[int, int, int, int]] | None,
+                            jpegs: list[bytes]) -> None:
+        size = sum(len(b) for b in jpegs)
+        with self._media_encode_lock:
+            old = self._media_encode_cache.pop(key, None)
+            if old is not None:
+                self._media_encode_bytes -= sum(len(b) for b in old[1])
+            self._media_encode_cache[key] = (rects, jpegs)
+            self._media_encode_bytes += size
+            while len(self._media_encode_cache) > 512 or self._media_encode_bytes > 16 * 1024 * 1024:
+                _, (_, dropped) = self._media_encode_cache.popitem(last=False)
+                self._media_encode_bytes -= sum(len(b) for b in dropped)
+
     def _show(self, frame: Image.Image, shown: Image.Image | None) -> bool:
         """Bring the screen from `shown` to `frame`: nothing if equal, region frames for the changed parts
         when the firmware has them (`capabilities.region`) and they are small, a full frame otherwise. True
@@ -515,6 +622,34 @@ class WidgetRunner:
         if shown is frame:
             return True
         region_ok = self.screen is not None and self.screen.capabilities.region
+        quality = self._quality.get(self.pages[self.index], self.quality)
+        curr_key = frame.info.get("neos_media_key")
+        prev_key = shown.info.get("neos_media_key") if shown is not None else None
+        cache_key = (prev_key, curr_key, quality, region_ok) if curr_key is not None and (shown is None or prev_key is not None) else None
+        if cache_key is not None:
+            with self._media_encode_lock:
+                cached = self._media_encode_cache.get(cache_key)
+                if cached is not None:
+                    self._media_encode_cache.move_to_end(cache_key)
+            if cached is not None:
+                cached_rects, cached_jpegs = cached
+                if cached_rects is not None:
+                    try:
+                        for (x, y, _, _), jpeg in zip(cached_rects, cached_jpegs):
+                            if not self._still_on(self._sending_page):
+                                return False
+                            result = self.screen.show_region(jpeg, x, y)
+                            if result.hidden or result.status == c.FRAME_SUPERSEDED:
+                                return False
+                            self.regions += 1
+                            self.bytes += len(jpeg)
+                        return True
+                    except FrameRejected as exc:
+                        if exc.status != c.FRAME_NO_CANVAS:
+                            raise
+                        # Fall through to send a full frame when canvas is absent.
+                else:
+                    return self._send(cached_jpegs[0])
         if region_ok:
             rects = dirty_regions(shown, frame)
             if rects == []:
@@ -525,21 +660,27 @@ class WidgetRunner:
             rects = None
         if rects:
             try:
-                quality = self._quality.get(self.pages[self.index], self.quality)
+                encoded_regions: list[bytes] = []
                 for x, y, w, h in rects:
                     if not self._still_on(self._sending_page):
                         return False
                     jpeg = encode_jpeg(frame.crop((x, y, x + w, y + h)), quality, optimize=True)
+                    encoded_regions.append(jpeg)
                     result = self.screen.show_region(jpeg, x, y)
                     if result.hidden or result.status == c.FRAME_SUPERSEDED:
                         return False
                     self.regions += 1
                     self.bytes += len(jpeg)
+                if cache_key is not None:
+                    self._cache_media_encode(cache_key, rects, encoded_regions)
                 return True
             except FrameRejected as exc:
                 if exc.status != c.FRAME_NO_CANVAS:
                     raise
-        return self._send(encode_jpeg(frame, self.quality, optimize=True))
+        full_jpeg = encode_jpeg(frame, quality, optimize=True)
+        if cache_key is not None:
+            self._cache_media_encode(cache_key, None, [full_jpeg])
+        return self._send(full_jpeg)
 
     def _send(self, jpeg: bytes) -> bool:
         self.frames += 1

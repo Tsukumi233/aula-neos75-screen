@@ -149,9 +149,10 @@ FIRST_PACKET_ACK = True
 
 STREAM_JPEG = 0x5A           # RAM JPEG frame
 STREAM_RGB565 = 0x5B         # RAM RGB565 frame
-STREAM_WALLPAPER = 0xB0      # stock persistent wallpaper; erases external flash
-STREAM_GIF = 0xFC            # stock GIF upload; never sent by the SDK
+STREAM_WALLPAPER = 0xB0      # stock persistent static image; erases external flash
+STREAM_GIF = 0xFC            # stock persistent animation (2..256 frames); erases external flash
 REALTIME_STREAM_TYPES = frozenset({STREAM_JPEG, STREAM_RGB565})
+PERSISTENT_STREAM_TYPES = frozenset({STREAM_WALLPAPER, STREAM_GIF})
 # Types the firmware recognises in `BA 06 AA <type>`: a data packet must never match this signature.
 BA_START_TYPES = frozenset({STREAM_JPEG, STREAM_RGB565, STREAM_WALLPAPER, STREAM_GIF})
 
@@ -165,6 +166,11 @@ STREAM_FRAME_COUNT = 1
 STREAM_FRAME_DELAY = 0
 JPEG_STREAM_HEADER_SIZE = 13     # magic, W, H, count, delay, jpeg_len
 RGB565_STREAM_HEADER_SIZE = 9    # magic, W, H, count, delay
+STOCK_GIF_MIN_FRAMES = 2         # N=1 routes to static partition; 2..256 routes to animation partition
+STOCK_GIF_MAX_FRAMES = 256       # stock 0x33AC8 frame index is u8 (0..255); N>256 wraps
+STOCK_GIF_DELAY_UNIT_MS = 10     # per-frame delay table unit (1..255 => 10..2550 ms; 0 means 100 ms)
+STOCK_GIF_MAX_DELAY_UNITS = 255
+STOCK_GIF_MAX_FRAME_BYTES = 0x2A304  # stock hardware JPEG input scratch cap (172,804 B)
 
 # --- Defaults ---------------------------------------------------------------------------------------
 STOCK_IMAGE_SIZE = (320, 320)    # stock API size and v1 realtime image; fallback when HELLO has no answer
@@ -172,6 +178,8 @@ PANEL_SIZE = (480, 360)          # physical panel; v2 realtime image; default fo
 REPLY_TIMEOUT_S = 1.0
 HELLO_TIMEOUT_S = 0.5            # no magic within this time -> stock firmware
 ACK_TIMEOUT_S = 1.5
+PERSISTENT_ACK_TIMEOUT_S = 3.0   # external SPI NOR 4 KiB sector erase + program can take longer than RAM
 FRAME_DONE_TIMEOUT_S = 2.0       # v1 flow control
 WALLPAPER_SETTLE_S = 0.4         # Aula Hub waits this long after the last packet
+GIF_SETTLE_S = 3.5               # stock 0x344F0 commits header and restores Page 5 ~3 s after last data
 READ_POLL_MS = 100

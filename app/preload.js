@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("neos", {
   platform: process.platform,
   info: () => ipcRenderer.invoke("info"),
   pickImage: () => ipcRenderer.invoke("pick-image"),
+  pickMedia: () => ipcRenderer.invoke("pick-media"),
   pickFile: extensions => ipcRenderer.invoke("pick-file", extensions),
   pickFolder: () => ipcRenderer.invoke("pick-folder"),
   appSettings: () => ipcRenderer.invoke("app-settings"),

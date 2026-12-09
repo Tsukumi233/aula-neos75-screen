@@ -223,6 +223,34 @@ def cmd_screenshot(args: argparse.Namespace) -> None:
     _out(args, {"jpg": str(out.resolve()), "bytes": len(jpeg)}, str(out.resolve()))
 
 
+def cmd_page5(args: argparse.Namespace) -> None:
+    api = _client()
+    payload: dict[str, object] = {
+        "path": str(Path(args.file).expanduser().resolve()),
+        "fit": args.fit,
+        "quality": args.quality,
+        "max_frames": args.max_frames,
+        "speed": args.speed,
+        "start_s": args.start,
+        "max_duration_s": args.duration,
+    }
+    if args.fps is not None:
+        payload["max_fps"] = args.fps
+    try:
+        res = api.post("/api/screen/page5", payload, timeout=300.0)
+    except ApiFailure as exc:
+        raise CliError(str(exc)) from exc
+    kb = res.get("bytes", 0) / 1024
+    if res.get("mode") == "animated":
+        dur = (res.get("duration_ms") or 0) / 1000
+        clip_note = "（已截取片段）" if res.get("clipped") else ""
+        msg = (f"已写入键盘 Page 5 动图{clip_note}：{res.get('frames')} 帧 · {dur:.1f} s · "
+               f"{res.get('width')}×{res.get('height')} · 画质 {res.get('quality')} · {kb:.1f} KB")
+    else:
+        msg = f"已写入键盘 Page 5 静图：{res.get('width')}×{res.get('height')} · {kb:.1f} KB"
+    _out(args, res, msg)
+
+
 def cmd_runner(args: argparse.Namespace) -> None:
     api = _client()
     result = api.post(f"/api/runner/{args.command}")
@@ -786,6 +814,16 @@ def _parser() -> argparse.ArgumentParser:
     pv.add_argument("--offline", action="store_true", help="render in this process, not in the service")
     sc = add("screenshot", cmd_screenshot, "the frame the screen shows now (JPEG)")
     sc.add_argument("-o", "--output")
+    p5 = add("page5", cmd_page5,
+             "save an image, animated image (GIF/WebP/APNG) or short video persistently to stock Page 5")
+    p5.add_argument("file", help="path to image / animated image / video file")
+    p5.add_argument("--fit", default="cover", choices=["cover", "contain", "stretch"])
+    p5.add_argument("--quality", type=int, default=85, help="JPEG quality 30..95 (auto-steps down if needed)")
+    p5.add_argument("--max-frames", type=int, default=256, help="max animation frames 2..256")
+    p5.add_argument("--speed", type=float, default=1.0, help="playback speed multiplier (e.g. 0.5, 1, 1.5, 2)")
+    p5.add_argument("--fps", type=float, help="max frame rate (default auto / 15 fps for videos)")
+    p5.add_argument("--start", type=float, default=0.0, help="video start offset in seconds")
+    p5.add_argument("--duration", type=float, default=15.0, help="max video clip duration in seconds")
     for name, text in (("start", "start the widget runner"), ("stop", "stop it (releases the device)"),
                        ("restart", "restart it")):
         add(name, cmd_runner, text)

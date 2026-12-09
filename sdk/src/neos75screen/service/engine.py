@@ -198,6 +198,8 @@ class Engine:
         self.log_lines: collections.deque[dict] = collections.deque(maxlen=LOG_LINES)
         self._log_stdout = log_stdout
         self._lock = threading.RLock()
+        self._upload_lock = threading.Lock()
+        self._uploading = False
         self._want_run = False
         self._interrupt = threading.Event()   # set by stop(): ends the waits between connection attempts
         self._thread: threading.Thread | None = None
@@ -298,6 +300,8 @@ class Engine:
     # --- runner lifecycle ----------------------------------------------------------------------------
 
     def start(self) -> None:
+        if self._uploading:
+            raise RuntimeError("正在向键盘 Page 5 写入媒体，请等待完成后再启动实时显示")
         if not self.fake and _flash_lock_active(data_dir()):
             raise RuntimeError("正在刷写屏幕固件或处于 20 秒重启静默保护期，请等待刷写完成后再启动显示")
         with self._lock:
@@ -542,6 +546,101 @@ class Engine:
         items = [(p["entry"], p["label"]) for p in self.selection()]
         items += [(w["name"], "Page 7") for w in self.widgets()]
         return self.previewer.warm(items, self.preview_data())
+
+    # --- persistent stock Page 5 media upload --------------------------------------------------------
+
+    def upload_page5_media(self, path: str, *, fit: str = "cover", quality: int = 85,
+                           max_frames: int = 256, speed: float = 1.0,
+                           max_fps: float | None = None, start_s: float = 0.0,
+                           max_duration_s: float | None = 15.0) -> dict:
+        """Upload an image, animated image (GIF/WebP/APNG/TIFF), SVG or short video persistently to
+        stock Page 5 (B0 static or FC multi-frame animation in external SPI NOR flash).
+
+        Stops the live runner first so this upload owns the HID link exclusively, works on both stock
+        and patched firmware, publishes `media_upload` progress events, and restores the runner afterward.
+        """
+        if not self.fake and (_flash_lock_active(data_dir()) or _flash_lock_active(self.config.parent)):
+            raise PermissionError("正在刷写屏幕固件或处于重启保护期，请等待完成后再写入 Page 5")
+        media_path = Path(path).expanduser()
+        if not media_path.is_file():
+            raise FileNotFoundError(f"找不到媒体文件：{media_path}")
+        if fit not in ("cover", "contain", "stretch"):
+            raise ValueError(f"无效的缩放模式：{fit}")
+        if not 30 <= int(quality) <= 95:
+            raise ValueError("画质必须在 30–95 之间")
+        if not 2 <= int(max_frames) <= 256:
+            raise ValueError("最大帧数必须在 2–256 之间")
+        if not 0 < float(speed) <= 8:
+            raise ValueError("播放倍速必须在 0–8 之间")
+        if float(start_s) < 0:
+            raise ValueError("起始时间不能为负数")
+        if max_duration_s is not None and float(max_duration_s) <= 0:
+            raise ValueError("最大截取时长必须大于 0")
+        if not self._upload_lock.acquire(blocking=False):
+            raise PermissionError("已有 Page 5 媒体正在写入，请等待当前任务完成")
+
+        self._uploading = True
+        was_running = self._want_run
+        screen = None
+        fake_dev = None
+        last_pct = -1
+
+        def publish(state: str, **extra: object) -> None:
+            self.bus.publish("media_upload", {"state": state, **extra})
+
+        def on_progress(sent: int, total: int) -> None:
+            nonlocal last_pct
+            pct = 100 if total <= 0 else min(100, int(sent * 100 / total))
+            if pct != last_pct:
+                last_pct = pct
+                publish("uploading", sent=sent, total=total, percent=pct,
+                        message=f"正在写入键盘 Page 5 闪存… {pct}%")
+
+        try:
+            publish("preparing", percent=0, message="正在解码并准备写入 Page 5…")
+            if was_running:
+                self.stop()
+            screen = self._open_screen()
+            if self.fake:
+                fake_dev = self._fake_device
+            self.log(f"Page 5 写入开始：{media_path.name} (fit={fit}, quality={quality}, speed={speed})")
+            result = screen.upload_media(
+                media_path,
+                persistent=True,
+                fit=fit,  # type: ignore[arg-type]
+                quality=int(quality),
+                max_frames=int(max_frames),
+                speed=float(speed),
+                max_fps=float(max_fps) if max_fps else None,
+                start_s=float(start_s),
+                max_duration_s=float(max_duration_s) if max_duration_s is not None else None,
+                settle_s=0.05 if self.fake else None,
+                on_progress=on_progress,
+            )
+            publish("done", percent=100, message="已写入键盘 Page 5", result=result)
+            self.log(f"Page 5 写入完成：{result['mode']} {result['frames']} 帧，{result['bytes']} 字节")
+            return {"ok": True, **result}
+        except Exception as exc:  # noqa: BLE001
+            publish("error", percent=0, message=str(exc), error=str(exc))
+            self.log(f"Page 5 写入失败：{exc}")
+            raise
+        finally:
+            if screen is not None:
+                try:
+                    screen.close()
+                except Exception as exc:  # noqa: BLE001
+                    self.log(f"close after page5 upload: {exc}")
+            if fake_dev is not None:
+                fake_dev.stop()
+                if self._fake_device is fake_dev:
+                    self._fake_device = None
+            self._uploading = False
+            self._upload_lock.release()
+            if was_running and not self._closed.is_set():
+                try:
+                    self.start()
+                except Exception as exc:  # noqa: BLE001
+                    self.log(f"resume runner after page5 upload: {exc}")
 
     # --- fake device controls ------------------------------------------------------------------------
 

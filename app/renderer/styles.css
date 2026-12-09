@@ -552,12 +552,17 @@ button.pill:disabled { opacity: .45; cursor: default; }
 .agent-hint p { margin: 0; font-size: 12.5px; line-height: 1.6; }
 
 /* --- knob cycle ----------------------------------------------------------------------------------- */
-.stock-strip { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; color: var(--dim); font-size: 12.5px; }
+.stock-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; margin-bottom: 18px; color: var(--dim); font-size: 12.5px; }
 .stock-thumbs { display: flex; gap: 6px; }
 .stock-mini { position: relative; width: 64px; aspect-ratio: 4 / 3; border-radius: 5px; overflow: hidden; border: 1px solid var(--line);
-  background: #050506; opacity: .72; }
+  background: #050506; opacity: .72; padding: 0; font: inherit; }
 .stock-mini img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .stock-mini span { position: absolute; left: 4px; bottom: 1px; font-size: 10.5px; color: #e2e2e2; text-shadow: 0 0 3px #000; }
+.stock-mini.stock-page5 { opacity: .96; border-color: var(--accent-border); cursor: pointer; transition: border-color .15s, transform .12s; }
+.stock-mini.stock-page5:hover { border-color: var(--text-strong); transform: translateY(-1px); }
+.stock-mini.stock-page5 b { position: absolute; right: 3px; top: 3px; padding: 0 4px; border-radius: 4px; font-size: 9px; font-weight: 500;
+  line-height: 14px; background: rgba(16, 18, 22, .82); color: #f2f4f7; border: 1px solid var(--accent-border); }
+.stock-page5-btn { height: 26px; padding: 0 11px; font-size: 12px; }
 .stock-arrow { color: var(--dim); }
 .user-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 18px 16px; }
 .slot { position: relative; min-width: 0; }
@@ -611,7 +616,7 @@ img.ready + .loading, .loading.done { display: none; }
 /* --- drawer ----------------------------------------------------------------------------------------- */
 .scrim { position: fixed; inset: 0; background: var(--scrim); z-index: 10; }
 .drawer { position: fixed; right: 0; top: 0; bottom: 0; width: 470px; z-index: 11; background: var(--drawer-bg); border-left: 1px solid var(--hair);
-  padding: 20px 26px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  padding: 20px 26px 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; }
 .bezel.small { padding: 8px; border-radius: 14px; }
 .d-meta { font-size: 12px; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -628,9 +633,32 @@ img.ready + .loading, .loading.done { display: none; }
 .seg { display: flex; gap: 6px; }
 .seg .pill { height: 28px; font-size: 13px; }
 .d-entry span { flex: none; }
-.d-entry { display: flex; gap: 10px; align-items: baseline; font-size: 12px; word-break: break-all; }
-.drawer-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: auto; padding-top: 16px; }
+.d-entry { display: flex; gap: 10px; align-items: baseline; font-size: 12px; }
+.d-entry code { overflow-wrap: anywhere; word-break: normal; min-width: 0; }
+.drawer-actions { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 10px; margin: auto -26px 0;
+  padding: 14px 26px 18px; background: var(--drawer-bg); border-top: 1px solid var(--line); z-index: 1; }
 .drawer-actions .pill { height: 36px; border-radius: 18px; padding: 0 20px; }
+
+/* --- persistent Page 5 upload modal (<dialog>) ------------------------------------------------------ */
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { overflow: hidden; overscroll-behavior: contain; background: var(--scrim); }
+dialog.p5-dialog {
+  width: min(540px, calc(100vw - 40px)); max-height: calc(100vh - 48px); margin: auto; padding: 22px 24px;
+  border: 1px solid var(--hair-strong); border-radius: 16px; background: var(--drawer-bg); color: var(--text);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .48); overflow-y: auto;
+}
+dialog.p5-dialog[open] { display: flex; flex-direction: column; gap: 14px; }
+.p5-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.p5-head h1 { margin: 0; font-size: 17px; font-weight: 500; color: var(--text-strong); }
+.p5-desc { margin: 0; font-size: 12.5px; line-height: 1.6; }
+.p5-form { display: grid; gap: 12px; }
+.p5-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.p5-form select.field option { background: var(--inset); color: var(--text); }
+.p5-status { font-size: 12.5px; line-height: 1.5; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--inset); }
+.p5-status.ok { border-color: var(--green); color: var(--text-strong); }
+.p5-status.err { border-color: var(--red); color: var(--red); }
+.p5-actions { display: flex; justify-content: flex-end; gap: 10px; padding-top: 4px; }
+.p5-actions .pill { height: 36px; border-radius: 18px; padding: 0 20px; }
 
 /* --- switch: a hairline track with a metallic knob -------------------------------------------------- */
 .switch { position: relative; width: 46px; height: 26px; flex: none; }

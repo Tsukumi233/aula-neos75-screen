@@ -507,6 +507,17 @@ ipcMain.handle("pick-image", async () => {
     filters: [{ name: "图片", extensions: ["jpg", "jpeg", "png", "webp", "gif", "svg", "bmp"] }] });
   return r.canceled ? null : r.filePaths[0].replace(/\\/g, "/");
 });
+ipcMain.handle("pick-media", async () => {
+  if (!win) return null;
+  const r = await dialog.showOpenDialog(win, { title: "选择动图、视频或图片", properties: ["openFile"],
+    filters: [
+      { name: "动图、视频与图片", extensions: ["gif", "webp", "apng", "png", "mp4", "webm", "mov", "m4v", "mkv", "avi", "ogv", "jpg", "jpeg", "bmp", "svg"] },
+      { name: "动图（GIF / WebP / APNG）", extensions: ["gif", "webp", "apng", "png"] },
+      { name: "视频（MP4 / WebM / MOV / MKV）", extensions: ["mp4", "webm", "mov", "m4v", "mkv", "avi", "ogv"] },
+      { name: "静态图片", extensions: ["jpg", "jpeg", "png", "webp", "bmp", "svg"] },
+    ] });
+  return r.canceled ? null : r.filePaths[0].replace(/\\/g, "/");
+});
 ipcMain.handle("pick-file", async (_e, extensions) => {
   const r = await dialog.showOpenDialog({ properties: ["openFile"],
     filters: extensions && extensions.length ? [{ name: "文件", extensions }] : [] });

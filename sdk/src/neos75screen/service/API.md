@@ -27,6 +27,7 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `POST /api/pages/replace` | `{index, entry}` | new selection (e.g. changed options) |
 | `GET /api/preview?entry=&label=&width=&fresh=1` | | PNG of the entry with sample data (cached on disk) |
 | `GET /api/screen.jpg` | | the frame the screen shows now (as rendered) |
+| `POST /api/screen/page5` (alias `/api/screen/gif`) | `{path, fit?, quality?, max_frames?, speed?, max_fps?, start_s?, max_duration_s?}` | persistently save an image, animated image (GIF/WebP/APNG/TIFF), SVG or short video (MP4/WebM/MOV/...) onto stock Page 5 in external flash (`B0` static or `FC` 2–256 frame `UB` animation). Stops and resumes the live runner automatically; returns `{ok, mode, kind, frames, width, height, duration_ms, quality, bytes, space, clipped, extractor}` |
 | `POST /api/runner/start` · `/stop` · `/restart` | | `{ok, runner}` |
 | `GET /api/settings` · `PUT /api/settings` | changes | `{run_on_start, interval, quality, extra_dirs}` |
 | `GET /api/log` | | `[{time, message}]` (last 300) |
@@ -86,6 +87,7 @@ knob is on a stock page (nothing is sent then).
 | `selection` | `pages` (also when the selection file was edited by someone else) |
 | `runner`, `device` | `state`, `error` (+ `info` for device) |
 | `settings` | `settings` |
+| `media_upload` | `state` (`preparing`/`uploading`/`done`/`error`), `percent`, `sent?`, `total?`, `message`, `result?`, `error?` |
 | `log` | `message` |
 
 A `: ping` comment every 15 s keeps idle connections open.

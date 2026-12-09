@@ -7,6 +7,7 @@ from __future__ import annotations
 import binascii
 import struct
 import zlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -407,6 +408,33 @@ def build_jpeg_stream(jpeg: bytes, width: int, height: int) -> bytes:
     return _stream_header(c.JPEG_STREAM_MAGIC, width, height) + struct.pack(">I", len(jpeg)) + jpeg
 
 
+def build_gif_stream(frames: Sequence[bytes], delays_10ms: Sequence[int], width: int, height: int) -> bytes:
+    """Stock Page 5 multi-frame `UB` JPEG container for type FC:
+    `55 42 | W_be16 | H_be16 | N_be16 | delay[N] (10 ms units) | jpeg_len_be32[N] | jpeg_0 ... jpeg_{N-1}`.
+    """
+    n = len(frames)
+    if not c.STOCK_GIF_MIN_FRAMES <= n <= c.STOCK_GIF_MAX_FRAMES:
+        raise ValueError(
+            f"stock animation requires {c.STOCK_GIF_MIN_FRAMES}..{c.STOCK_GIF_MAX_FRAMES} frames, got {n}")
+    if len(delays_10ms) != n:
+        raise ValueError(f"delay count {len(delays_10ms)} does not match frame count {n}")
+    if width <= 0 or height <= 0 or width % 2 or height % 2:
+        raise ValueError(f"frame size {width}x{height} must be positive and even")
+    delays = bytearray(n)
+    lengths = bytearray()
+    for i, (jpeg, delay) in enumerate(zip(frames, delays_10ms)):
+        if not 1 <= delay <= c.STOCK_GIF_MAX_DELAY_UNITS:
+            raise ValueError(f"frame {i} delay {delay} out of range (1..{c.STOCK_GIF_MAX_DELAY_UNITS} x 10 ms)")
+        if not jpeg:
+            raise ValueError(f"frame {i} JPEG is empty")
+        if len(jpeg) > c.STOCK_GIF_MAX_FRAME_BYTES:
+            raise ValueError(f"frame {i} JPEG is {len(jpeg)} bytes, exceeds {c.STOCK_GIF_MAX_FRAME_BYTES}")
+        delays[i] = delay
+        lengths += struct.pack(">I", len(jpeg))
+    header = c.JPEG_STREAM_MAGIC + struct.pack(">HHH", width, height, n)
+    return header + bytes(delays) + bytes(lengths) + b"".join(frames)
+
+
 def build_region_stream(jpeg: bytes, x: int, y: int, width: int, height: int) -> bytes:
     """A region frame: `jpeg` (width x height) replaces that rectangle of the shown full frame at (x, y)."""
     return c.REGION_STREAM_MAGIC + struct.pack(">HHHHI", width, height, x, y, len(jpeg)) + jpeg
@@ -463,16 +491,24 @@ def _segment_chunks(segment: bytes) -> list[bytes]:
 def split_ba_packets(stream_type: int, stream: bytes, page: int | None = None) -> list[BaPacket]:
     """Split a stream into BA packets. The length byte counts data bytes only (at most 62); the last packet
     of every full 4096-byte block carries the block's CRC-32 (little-endian, not counted in the length)
-    and waits for an ACK; the shorter tail has neither. No data packet looks like a stream start."""
+    and waits for an ACK; the shorter tail has neither. No data packet looks like a stream start.
+
+    Stock persistent uploads (B0 / FC) only ACK a full 4096-byte block while `received < total` (stock
+    0x31A6C): when `len(stream)` is an exact multiple of 4096, the final block still carries its CRC-32
+    but produces no ACK. Realtime streams (5A / 5B) always ACK every full block.
+    """
     packets = [BaPacket(build_ba_start(stream_type, len(stream), page), c.FIRST_PACKET_ACK)]
+    stock_persistent = stream_type in c.PERSISTENT_STREAM_TYPES
     whole = len(stream) - len(stream) % c.BA_BLOCK
     for start in range(0, whole, c.BA_BLOCK):
         block = stream[start:start + c.BA_BLOCK]
         crc = struct.pack("<I", zlib.crc32(block))
         chunks = _segment_chunks(block)
+        final_block = start + c.BA_BLOCK == len(stream)
         for i, chunk in enumerate(chunks):
             last = i == len(chunks) - 1
-            packets.append(BaPacket(_ba_data(chunk, crc if last else b""), last))
+            needs_ack = last and not (stock_persistent and final_block)
+            packets.append(BaPacket(_ba_data(chunk, crc if last else b""), needs_ack))
     packets += [BaPacket(_ba_data(chunk), False) for chunk in _segment_chunks(stream[whole:])]
     return packets
 

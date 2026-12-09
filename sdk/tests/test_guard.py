@@ -74,7 +74,7 @@ def test_allowed_commands_pass(wired: tuple[MockTransport, FakeScreen]) -> None:
     assert transport.written == allowed and len(fake.log) == len(allowed)
 
 
-@pytest.mark.parametrize("stream_type, persistent", [(0xFC, True), (0xB0, False), (0x00, False), (0x5C, False)])
+@pytest.mark.parametrize("stream_type, persistent", [(0xFC, False), (0xB0, False), (0x00, False), (0x5C, False)])
 def test_stream_types_refused(stream_type: int, persistent: bool, wired: tuple[MockTransport, FakeScreen]) -> None:
     transport, fake = wired
     with transport.stream_session(persistent=persistent), pytest.raises(ForbiddenPacket):
@@ -82,11 +82,12 @@ def test_stream_types_refused(stream_type: int, persistent: bool, wired: tuple[M
     assert transport.written == [] and fake.log == []
 
 
-def test_wallpaper_type_needs_persistent(wired: tuple[MockTransport, FakeScreen]) -> None:
+@pytest.mark.parametrize("stream_type", [0xB0, 0xFC])
+def test_persistent_stream_types_allowed_only_with_persistent(stream_type: int, wired: tuple[MockTransport, FakeScreen]) -> None:
     transport, _ = wired
     with transport.stream_session(persistent=True):
-        transport.write(p.build_ba_start(0xB0, 100))
-    assert transport.written[0][3] == 0xB0
+        transport.write(p.build_ba_start(stream_type, 100))
+    assert transport.written[0][3] == stream_type
 
 
 def test_stream_session_limits_data_to_announced_length(wired: tuple[MockTransport, FakeScreen]) -> None:
@@ -140,14 +141,20 @@ def test_nested_sessions_refused(wired: tuple[MockTransport, FakeScreen]) -> Non
             pass
 
 
-def test_screen_wallpaper_requires_explicit_persistent(connect) -> None:  # type: ignore[no-untyped-def]
+def test_screen_wallpaper_requires_explicit_persistent(connect, tmp_path) -> None:  # type: ignore[no-untyped-def]
     screen, fake, transport = connect(patched=False)
+    sample = tmp_path / "img.png"
+    gradient().save(sample)
     before = len(transport.written)
     with pytest.raises(ValueError):
         screen.upload_wallpaper(gradient())
     with pytest.raises(ValueError):
         screen.upload_wallpaper(gradient(), persistent=1)  # type: ignore[arg-type]
-    assert len(transport.written) == before and fake.wallpaper is None
+    with pytest.raises(ValueError):
+        screen.upload_media(sample)
+    with pytest.raises(ValueError):
+        screen.upload_gif(sample, persistent=1)  # type: ignore[arg-type]
+    assert len(transport.written) == before and fake.wallpaper is None and fake.gif_stream is None
 
 
 
@@ -169,8 +176,8 @@ def test_knob_injection_request_allowed_only_with_a_step() -> None:
 def test_page_tag_only_on_realtime_starts() -> None:
     from neos75screen.guard import PacketGuard
     from neos75screen.errors import ForbiddenPacket
-    for stream_type, tag, ok in ((0x5A, 1, True), (0x5A, 8, True), (0x5A, 9, False), (0xB0, 1, False)):
-        guard = PacketGuard(); guard.open_stream(persistent=stream_type == 0xB0)
+    for stream_type, tag, ok in ((0x5A, 1, True), (0x5A, 8, True), (0x5A, 9, False), (0xB0, 1, False), (0xFC, 1, False)):
+        guard = PacketGuard(); guard.open_stream(persistent=stream_type in (0xB0, 0xFC))
         start = bytearray(p.build_ba_start(stream_type, 100)); start[8] = tag
         try:
             guard.check(bytes(start)); passed = True

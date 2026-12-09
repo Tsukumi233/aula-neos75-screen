@@ -4,10 +4,10 @@ Allowed:
 - A5 `41` queries of the known kinds, `39` with data 01/02/A1/A2, `38` time sync, `3B` realtime requests;
 - 11-class `11 01` / `11 02` with a valid CRC;
 - BA packets only inside a stream session opened by the SDK: the first packet must be type 5A or 5B
-  (B0 only when the session was opened with persistent=True), followed by exactly the announced number
-  of data bytes, in data packets that cannot be mistaken for a stream start.
+  (B0 or FC only when the session was opened with persistent=True), followed by exactly the announced
+  number of data bytes, in data packets that cannot be mistaken for a stream start.
 
-Everything else (`34 xx`, `13 xx`, `FE`, other A5 commands, BA type FC, ...) raises ForbiddenPacket.
+Everything else (`34 xx`, `13 xx`, `FE`, other A5 commands, unknown BA types, ...) raises ForbiddenPacket.
 """
 from __future__ import annotations
 
@@ -110,9 +110,9 @@ class PacketGuard:
             if start is None:
                 raise ForbiddenPacket("first BA packet must be a stream start")
             stream_type, length = start
-            if stream_type == c.STREAM_WALLPAPER and not stream.persistent:
-                raise ForbiddenPacket("BA type B0 (flash wallpaper) requires persistent=True")
-            if stream_type not in c.REALTIME_STREAM_TYPES and stream_type != c.STREAM_WALLPAPER:
+            if stream_type in c.PERSISTENT_STREAM_TYPES and not stream.persistent:
+                raise ForbiddenPacket(f"BA type {stream_type:02X} (flash media) requires persistent=True")
+            if stream_type not in c.REALTIME_STREAM_TYPES and stream_type not in c.PERSISTENT_STREAM_TYPES:
                 raise ForbiddenPacket(f"BA stream type 0x{stream_type:02X} is not allowed")
             if length == 0:
                 raise ForbiddenPacket("empty BA stream")

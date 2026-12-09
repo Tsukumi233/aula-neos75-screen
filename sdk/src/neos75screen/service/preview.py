@@ -24,13 +24,15 @@ from concurrent.futures import Future
 from pathlib import Path
 import struct
 
+from urllib.parse import parse_qsl
+
 from PIL import Image
 
-from ..live import cdp, library
+from ..live import cdp, library, media_source
 
 SHARED = [library.ROOT / "design" / "widgets" / "data.js", library.ROOT / "design" / "neos" / "status.js",
           library.ROOT / "design" / "neos" / "neos.css"]
-SETTLE_S = {"hifi_player": 2.5, "neos_hifi_player": 0.35, "neos_cassette": 0.35}
+SETTLE_S = {"hifi_player": 2.5, "neos_hifi_player": 0.35, "neos_cassette": 0.35, "neos_media": 0.25}
 REFRESH_S = 120            # a cached render older than this is served, then rendered again in the background
 IDLE_S = 60                # the preview browser (about 0.4 GB) closes after this long without work
 KEEP_S = 3 * 24 * 3600     # cached renders not touched for this long are deleted at start
@@ -66,6 +68,22 @@ class Previewer:
             if png:
                 if age > REFRESH_S:
                     self._submit(widget, label, data, key, REFRESH)   # the next request gets a current one
+                return png
+        # Native fast-path for local raster `neos_media` files: instant first-frame preview without Chrome.
+        if (src_path := media_source.resolve_local_src(widget)) is not None:
+            try:
+                png = media_source.MediaSource(widget, src_path).preview_png(label)
+            except Exception as exc:  # noqa: BLE001 - fall back to HTML page error placeholder
+                self.log(f"preview media fast-path {widget.name}: {exc}")
+            else:
+                if path is not None:
+                    try:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        tmp = path.with_name(f"{path.stem}.{threading.get_ident()}.tmp")
+                        tmp.write_bytes(png)
+                        tmp.replace(path)
+                    except OSError as exc:
+                        self.log(f"preview cache: {exc}")
                 return png
         return self._submit(widget, label, data, key, WAIT).result(timeout)
 
@@ -134,6 +152,14 @@ class Previewer:
 
     def _key(self, widget: library.Widget, label: str | None, data: dict | None) -> str:
         stamps = [f"{p}:{p.stat().st_mtime_ns}" for p in [widget.path, *SHARED] if p.exists()]
+        if widget.query:
+            src = dict(parse_qsl(widget.query, keep_blank_values=True)).get("src", "").strip()
+            if src and not src.startswith(("http://", "https://", "data:")):
+                try:
+                    st = Path(src).expanduser().stat()
+                    stamps.append(f"src:{st.st_mtime_ns}:{st.st_size}")
+                except OSError:
+                    pass
         raw = "|".join([widget.name, str(widget.path), label or "", repr(sorted((data or {}).items())), *stamps])
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
