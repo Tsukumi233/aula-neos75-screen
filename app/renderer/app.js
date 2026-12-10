@@ -1801,7 +1801,7 @@ const MAC_PERMISSIONS = [
   ["audio_capture", "系统音频采集", "读取系统输出，为 Hi-Fi 播放器页生成 24 段实时频谱。"],
   ["input_monitoring", "输入监控", "识别音量旋钮和双旋钮的按下手势。"],
   ["accessibility", "辅助功能", "发送自定义快捷键，以及按需拦截媒体键。"],
-  ["automation", "自动化", "从正在运行的 Apple Music 或 Spotify 读取曲目。"],
+  ["automation", "自动化", "系统媒体信息未启用时，从运行中的 Apple Music 或 Spotify 读取曲目。"],
 ];
 
 const MAC_AUDIO_PAGES = new Set(["neos_hifi_player"]);
@@ -2118,6 +2118,12 @@ function renderMacPermissions() {
   panel.classList.toggle("needs-attention", macNeedsAttention(macProbe, providers));
   if (S.view !== "settings") return;
   const list = $("#s-mac-perms");
+  // Automation is only the Apple Music / Spotify fallback: hide it once the system source is installed,
+  // and keep it out of the way while no such player is running or denied.
+  const systemInstalled = S.systemMedia?.installed === true;
+  const automationVisible = !systemInstalled
+    && (providers?.media?.native_state === "permission_denied"
+        || ["com.apple.Music", "com.spotify.client"].includes(providers?.media?.source || ""));
   for (const [pane, title, purpose] of MAC_PERMISSIONS) {
     let row = list.querySelector(`[data-pane="${pane}"]`);
     if (!row) {
@@ -2132,6 +2138,7 @@ function renderMacPermissions() {
       row.append(copy, states, button);
       list.append(row);
     }
+    row.classList.toggle("hidden", pane === "automation" && !automationVisible);
     let permission = macProbe.permissions?.[pane];
     if (pane === "audio_capture" && providers?.audio?.state === "running") permission = true;
     if (pane === "audio_capture" && providers?.audio?.state === "permission_denied") permission = false;
