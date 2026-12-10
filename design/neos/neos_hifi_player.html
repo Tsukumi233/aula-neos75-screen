@@ -28,7 +28,7 @@
 <div class="artist" id="artist"></div>
 <div class="spec" id="spec"></div>
 <div class="scale" id="scale"></div>
-<div class="track" style="left:124px;width:336px;top:244px"><i id="bar"></i><b id="dot"></b></div>
+<div class="track" id="track" style="left:124px;width:336px;top:244px"><i id="bar"></i><b id="dot"></b></div>
 <div class="abs dim" style="left:124px;top:254px;font-size:13px;font-weight:300" id="pos"></div>
 <div class="abs dim" style="right:20px;top:254px;font-size:13px;font-weight:300" id="dur"></div>
 <div class="tr" style="left:226px;top:293px"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M3 2v10M12 2 5 7l7 5z" fill="#ededed" stroke="#ededed" stroke-width="1.2"/></svg></div>
@@ -64,8 +64,9 @@ window.render = () => {
     widgetDOM.style(peak, "bottom", `${Math.round(peaks[b]) + 2}px`); widgetDOM.style(peak, "display", peaks[b] > 2 ? "" : "none");
   });
   const p = DATA.dur ? Math.min(1, DATA.pos / DATA.dur) : 0;
+  widgetDOM.style(track, "display", DATA.has_media && !DATA.dur ? "none" : "");   // a stream has no ratio to draw
   widgetDOM.style(bar, "width", `${p * 100}%`); widgetDOM.style(dot, "left", `${p * 100}%`); widgetDOM.style(dot, "display", DATA.dur ? "" : "none");
-  widgetDOM.text(pos, mmss(DATA.pos)); widgetDOM.text(dur, DATA.dur ? mmss(DATA.dur) : "--:--");
+  widgetDOM.text(pos, mmss(DATA.pos)); widgetDOM.text(dur, DATA.dur ? mmss(DATA.dur) : DATA.has_media ? "LIVE" : "--:--");
   widgetDOM.markup(play, DATA.playing ? PAUSE : PLAY);
 };
 render();

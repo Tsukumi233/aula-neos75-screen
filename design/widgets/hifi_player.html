@@ -26,7 +26,7 @@ body { position: relative; background:
 #webamp-host { position: absolute; left: 0; top: 0; }
 </style></head><body>
 <div class="panel"><div class="title" id="title"></div><div class="artist" id="artist"></div>
-  <div class="row"><span class="state" id="state"></span><span id="pos"></span><span class="track"><i id="prog"></i></span><span id="dur"></span></div></div>
+  <div class="row"><span class="state" id="state"></span><span id="pos"></span><span class="track" id="track"><i id="prog"></i></span><span id="dur"></span></div></div>
 <script src="data.js"></script>
 <script>
 const skin = Q.get("skin") || "53d192b798c9294602bf113e7405e403";
@@ -49,7 +49,8 @@ window.render = () => {
   widgetDOM.text(title, DATA.has_media ? DATA.title : "—");
   widgetDOM.text(artist, DATA.has_media ? [DATA.artist, DATA.album].filter(Boolean).join(" · ") : "Nothing playing");
   widgetDOM.text(state, !DATA.has_media ? "STOP" : DATA.playing ? "PLAY" : "PAUSE");
-  widgetDOM.text(pos, mmss(DATA.pos)); widgetDOM.text(dur, DATA.dur ? mmss(DATA.dur) : "--:--");
+  widgetDOM.text(pos, mmss(DATA.pos)); widgetDOM.text(dur, DATA.dur ? mmss(DATA.dur) : DATA.has_media ? "LIVE" : "--:--");
+  widgetDOM.style(track, "display", DATA.has_media && !DATA.dur ? "none" : "");   // a stream has no ratio to draw
   widgetDOM.style(prog, "width", `${DATA.dur ? Math.min(100, DATA.pos / DATA.dur * 100) : 0}%`);
   // Winamp's marquee: ASCII only in the skin font, so give it the artist/title when they are ASCII
   if (!player) return;
