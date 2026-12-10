@@ -530,6 +530,15 @@ class KnobMapper:
         """The screen (re)connected: takeover has to be sent again."""
         self._queue.put(("resync", None))
 
+    def refresh_permissions(self, wait: float = 2.0) -> None:
+        """Retry a failed input hook and recycle the macOS action sender after OS permissions change."""
+        if self._thread is None:
+            return
+        done = threading.Event()
+        self._queue.put(("refresh_permissions", done))
+        if wait:
+            done.wait(wait)
+
     # --- worker ---
 
     def _work(self) -> None:
@@ -553,6 +562,13 @@ class KnobMapper:
                     if kind == "resync":
                         self._takeover = None
                     self._apply()
+                elif kind == "refresh_permissions":
+                    try:
+                        if self._mac and hasattr(self._sender, "close"):
+                            self._sender.close()
+                        self._apply()
+                    finally:
+                        arg.set()
                 elif kind == "screen_turn":
                     self._do(self.machine.turn("screen", arg))
                 elif kind == "reset":

@@ -498,3 +498,47 @@ def test_native_shortcut_codes_match_mac_validation():
         assert match and int(match.group(1), 0) == code
     media_codes = re.search(r'let mediaCodes = \[(.*?)\]', swift, re.S)
     assert set(re.findall(r'"(\w+)":', media_codes.group(1))) == knob_mac.MEDIA_KEYS
+
+
+def test_knob_mapper_refresh_permissions_retries_failed_hook_and_recycles_sender(monkeypatch):
+    import time
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    attempts = 0
+    started_hooks = []
+
+    class FakeHook:
+        def __init__(self, on_event, **kwargs):
+            self.stopped = False
+
+        def start(self):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise knob_mac.KnobError("permission_denied", "请授予输入监控权限")
+            started_hooks.append(self)
+
+        def stop(self):
+            self.stopped = True
+
+    sender = Mock()
+    cfg = knobmap.default_config()
+    cfg["volume"]["press"] = {"action": "play_pause"}
+    mapper = knobmap.KnobMapper(cfg, sender=sender, hook_factory=FakeHook)
+    mapper.start()
+    try:
+        # Wait for initial failed start to finish.
+        deadline = time.monotonic() + 2.0
+        while mapper.hook_error_code != "permission_denied" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert mapper.status()["hook"] is False
+        assert mapper.hook_error_code == "permission_denied"
+
+        # After permissions are granted, refresh_permissions recycles the macOS sender and starts the hook.
+        mapper.refresh_permissions()
+        assert sender.close.call_count == 1
+        assert mapper.status()["hook"] is True
+        assert mapper.hook_error_code is None
+        assert len(started_hooks) == 1
+    finally:
+        mapper.stop()

@@ -72,8 +72,13 @@ function createMacGuideController(deps) {
   let pollTimer = null;
   /** @type {NodeJS.Timeout | null} */
   let autoCloseTimer = null;
+  /** @type {NodeJS.Timeout | null} */
+  let dragHintTimer = null;
   let polling = false;
   let generation = 0;
+  let dragged = false;
+  let dragCheckReady = false;
+  let staleAfterDrag = false;
   /** @type {string | null} */
   let bundlePath = null;
   /** @type {Electron.NativeImage | null} */
@@ -105,6 +110,7 @@ function createMacGuideController(deps) {
       canDrag: Boolean(bundlePath && dragIcon && !dragIcon.isEmpty()),
       granted,
       mismatch,
+      staleAfterDrag: !granted && !mismatch && staleAfterDrag,
       probe: lastProbe,
       systemMedia: lastSystemMedia,
     };
@@ -118,11 +124,20 @@ function createMacGuideController(deps) {
   function stopTimers() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     if (autoCloseTimer) { clearTimeout(autoCloseTimer); autoCloseTimer = null; }
+    if (dragHintTimer) { clearTimeout(dragHintTimer); dragHintTimer = null; }
+  }
+
+  function resetDragState() {
+    dragged = false;
+    dragCheckReady = false;
+    staleAfterDrag = false;
+    if (dragHintTimer) { clearTimeout(dragHintTimer); dragHintTimer = null; }
   }
 
   function close() {
     generation++;
     stopTimers();
+    resetDragState();
     const win = guideWin;
     guideWin = null;
     if (win && !win.isDestroyed()) win.close();
@@ -152,11 +167,17 @@ function createMacGuideController(deps) {
         lastProbeKey = key;
         onPermissionsUpdated?.(probe);
       }
-      pushState();
       if (isPaneGranted(activePane, probe)) {
+        resetDragState();
+        pushState();
         stopTimers();
         onGranted?.(activePane);
         autoCloseTimer = setTimeout(() => { close(); }, 1800);
+      } else {
+        if (dragged && dragCheckReady && !staleAfterDrag) {
+          staleAfterDrag = true;
+        }
+        pushState();
       }
     } catch { /* ignore transient probe errors */ }
     finally { polling = false; }
@@ -181,6 +202,23 @@ function createMacGuideController(deps) {
     try {
       event.sender.startDrag({ file: bundlePath, icon: dragIcon });
     } catch { /* ignore drag cancellation */ }
+    if (activePane === "accessibility" || activePane === "input_monitoring") {
+      const dragGen = generation;
+      dragged = true;
+      dragCheckReady = false;
+      staleAfterDrag = false;
+      if (dragHintTimer) clearTimeout(dragHintTimer);
+      pushState();
+      // After dragging an ad-hoc updated app onto an existing TCC entry, macOS keeps the old
+      // cdhash unless the user removes the stale row with "-" first. Surface a clear hint if
+      // probing still reports unauthorized shortly after the drag.
+      dragHintTimer = setTimeout(() => {
+        dragHintTimer = null;
+        if (dragGen !== generation || !guideWin || guideWin.isDestroyed()) return;
+        dragCheckReady = true;
+        if (!polling) void pollOnce();
+      }, 2600);
+    }
   });
 
   ipcMain.handle("mac-guide:open-settings", async (event, pane) => {
@@ -237,6 +275,7 @@ function createMacGuideController(deps) {
       const targetPane = /** @type {PrivacyPane} */ (pane);
       const current = ++generation;
       stopTimers();
+      resetDragState();
 
       const req = await platform.requestSystemPermission(targetPane, getPaths());
       if (current !== generation) return { ok: true, guideOpened: false };
@@ -271,7 +310,7 @@ function createMacGuideController(deps) {
       if (!guideWin || guideWin.isDestroyed()) {
         const win = new BrowserWindow({
           width: 356,
-          height: 566,
+          height: 592,
           resizable: false,
           maximizable: false,
           minimizable: false,

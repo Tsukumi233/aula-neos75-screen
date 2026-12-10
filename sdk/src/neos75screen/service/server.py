@@ -194,6 +194,15 @@ class Service:
                 return e.set_knob_settings(body.get("config", body))
             except ValueError as exc:
                 raise ApiError(400, str(exc)) from exc
+        if (method, path) == ("POST", "/api/permissions/refresh"):
+            b = body if isinstance(body, dict) else {}
+            pane = b.get("pane")
+            if pane is not None and not isinstance(pane, str):
+                raise ApiError(400, "'pane' must be a string")
+            try:
+                return e.refresh_permissions(pane)
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from exc
         if (method, path) == ("GET", "/api/log"):
             return list(e.log_lines)
         if (method, path) == ("POST", "/api/knob"):

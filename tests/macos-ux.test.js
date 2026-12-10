@@ -260,6 +260,220 @@ test("macOS floating guide resolves .app bundle, starts native drag, and closes 
   assert.equal(createdWin.isDestroyed(), false);
   controller.close();
 });
+test("macOS guide surfaces stale-after-drag warning and clears it once permission is granted", async t => {
+  const handlers = new Map();
+  const listeners = new Map();
+  const pushed = [];
+  const grantedPanes = [];
+  let createdWin = null;
+  let imGranted = false;
+
+  class FakeBrowserWindow {
+    constructor() {
+      this.destroyed = false;
+      this.visible = false;
+      this.events = new Map();
+      this.webContents = {
+        mainFrame: { id: 1 },
+        send: (ch, payload) => pushed.push([ch, payload]),
+        startDrag() {},
+      };
+      createdWin = this;
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    getSize() { return [356, 592]; }
+    setPosition() {}
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    showInactive() { this.visible = true; }
+    setBackgroundColor() {}
+    on(evt, cb) { this.events.set(evt, cb); }
+    once(evt, cb) { this.events.set(evt, cb); }
+    async loadFile() { this.events.get("ready-to-show")?.(); }
+    close() { this.destroyed = true; this.events.get("closed")?.(); }
+  }
+
+  const fakeIcon = { isEmpty: () => false, resize: () => fakeIcon };
+  const temp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "neos75-stale-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const fakeAppBundle = path.join(temp, "Neos75Screen.app");
+  fs.mkdirSync(fakeAppBundle);
+
+  const controller = createMacGuideController({
+    BrowserWindow: FakeBrowserWindow,
+    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), on: (ch, fn) => listeners.set(ch, fn) },
+    screen: {
+      getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+    },
+    app: { isPackaged: true, relaunch() {}, quit() {} },
+    nativeImage: { createFromPath: () => fakeIcon },
+    shell: { showItemInFolder() {} },
+    platform: {
+      requestSystemPermission: async () => ({ ok: true, granted: imGranted, openedSettings: !imGranted }),
+      platformCapabilities: async () => ({
+        platform: "darwin",
+        helperReady: true,
+        permissions: { accessibility: false, input_monitoring: imGranted },
+      }),
+      openSystemSettings: async () => ({ ok: true }),
+    },
+    appDir: path.join(root, "app"),
+    execPath: path.join(fakeAppBundle, "Contents", "MacOS", "Neos75Screen"),
+    getPaths: () => ({ repo: root, resourcesPath: root, packaged: false }),
+    getTheme: () => ({ id: "hades", bg: "#08090b" }),
+    onGranted: pane => grantedPanes.push(pane),
+  });
+
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  t.after(() => controller.close());
+
+  await controller.open("input_monitoring");
+  const event = { sender: createdWin.webContents, senderFrame: createdWin.webContents.mainFrame };
+  listeners.get("mac-guide:start-drag")(event);
+  assert.equal(pushed.at(-1)[1].staleAfterDrag, false);
+
+  // Dragging over a stale post-update entry does not change TCC; after the grace window, warn the user.
+  t.mock.timers.tick(2600);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pushed.at(-1)[1].staleAfterDrag, true);
+
+  // Once the user removes "-" and re-adds, polling clears the warning, invokes onGranted, and auto-closes.
+  imGranted = true;
+  t.mock.timers.tick(1200);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pushed.at(-1)[1].granted, true);
+  assert.equal(pushed.at(-1)[1].staleAfterDrag, false);
+  assert.deepEqual(grantedPanes, ["input_monitoring"]);
+  t.mock.timers.tick(1800);
+  assert.equal(createdWin.isDestroyed(), true);
+});
+
+test("mac-guide renderer explains post-update removal and renders stale-after-drag warning", () => {
+  const nodes = new Map();
+  const makeNode = id => {
+    const el = new Element("div");
+    el.id = id;
+    el.addEventListener = () => {};
+    el.setAttribute = (k, v) => { el[k] = v; };
+    nodes.set(id, el);
+    return el;
+  };
+  for (const id of [
+    "g-title", "g-desc", "g-pane-path", "g-steps", "g-alt", "g-alt-desc", "g-alt-enable",
+    "g-drag-card", "g-drag-title", "g-drag-sub", "g-reveal", "g-status", "g-status-text",
+    "g-relaunch", "g-done", "g-close", "g-open-settings",
+  ]) makeNode(id);
+  const meta = { setAttribute() {} };
+  let onStateCb = null;
+  const ctx = vm.createContext({
+    document: {
+      documentElement: { dataset: {} },
+      createElement: tag => new Element(tag),
+      getElementById: id => nodes.get(id) || null,
+      querySelector: sel => sel === 'meta[name="color-scheme"]' ? meta : null,
+    },
+    window: {
+      neosGuide: {
+        onState: cb => { onStateCb = cb; },
+        getState: () => new Promise(() => {}),
+      },
+    },
+  });
+  vm.runInContext(read("app/renderer/mac-guide.js"), ctx);
+  for (const pane of ["accessibility", "input_monitoring", "audio_capture"]) {
+    onStateCb({ pane, theme: "hades", appName: "Neos75 屏幕", bundlePath: "/Applications/Neos75Screen.app",
+      canDrag: true, granted: false, mismatch: false, staleAfterDrag: false, probe: null, systemMedia: null });
+    assert.match(nodes.get("g-steps").text, /「-」移除/);
+  }
+  onStateCb({ pane: "input_monitoring", theme: "hades", appName: "Neos75 屏幕", bundlePath: "/Applications/Neos75Screen.app",
+    canDrag: true, granted: false, mismatch: false, staleAfterDrag: true, probe: null, systemMedia: null });
+  assert.ok(nodes.get("g-status").classList.contains("warn"));
+  assert.match(nodes.get("g-status-text").textContent, /拖入后仍未生效.*「-」移除/);
+  assert.ok(nodes.get("g-relaunch").classList.contains("hidden"));
+});
+
+test("refreshMacPermissions retries denied audio only on explicit user refresh", async () => {
+  const { context, run } = renderer("darwin");
+  const panel = new Element("section");
+  const refreshBtn = new Element("button");
+  const extra = new Element("div");
+  const origQs = context.document.querySelector;
+  context.document.querySelector = sel => {
+    if (sel === "#s-mac-panel") return panel;
+    if (sel === "#s-mac-refresh") return refreshBtn;
+    if (sel === "#s-mac-extra") return extra;
+    return origQs(sel);
+  };
+  const apiCalls = [];
+  context.window.neos.platformCapabilities = async () => ({
+    platform: "darwin",
+    helperReady: true,
+    coreAudioTapSupported: true,
+    knobHelper: true,
+    permissions: { accessibility: false, input_monitoring: true, post_events: false, audio_capture: "prompt_on_use" },
+  });
+  context.setTimeout = () => 0;
+  context.api = async (method, route, body) => {
+    apiCalls.push([method, route, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
+    if (route === "/api/status") return { providers: { audio: { state: "permission_denied" }, media: { state: "idle" } } };
+    if (route === "/api/media/system") return { installed: false };
+    return { ok: true };
+  };
+  run('S.base = "http://127.0.0.1:47575"; S.view = "settings"; S.status = { providers: { audio: { state: "permission_denied" } } };');
+
+  // Passive refresh (e.g. switching to Settings or window focus) must NOT trigger an audio prompt.
+  await run("refreshMacPermissions()");
+  assert.equal(apiCalls.some(([m, r]) => m === "POST" && r === "/api/permissions/refresh"), false);
+
+  // Explicit click on "刷新状态" retries denied audio and granted knobs.
+  apiCalls.length = 0;
+  await run("refreshMacPermissions({ retryDenied: true })");
+  assert.deepEqual(
+    apiCalls.filter(([m, r]) => m === "POST" && r === "/api/permissions/refresh"),
+    [
+      ["POST", "/api/permissions/refresh", { pane: "audio_capture" }],
+      ["POST", "/api/permissions/refresh", { pane: "input_monitoring" }],
+    ],
+  );
+});
+
+test("main process notifies service once when a macOS permission transitions from denied to granted", async t => {
+  const h = loadMain({ platform: "darwin" });
+  t.after(() => fs.rmSync(h.tempRoot, { recursive: true, force: true }));
+  const requests = [];
+  vm.runInContext('service = { port: 47575, token: "tok" }', h.context);
+  h.context.request = async (port, method, route, token, body) => {
+    requests.push([port, method, route, token, JSON.parse(JSON.stringify(body))]);
+    return { ok: true };
+  };
+  const sync = h.context.syncMacPermissionTransitions;
+  // Initial denied state records baseline without calling refresh.
+  sync({ platform: "darwin", helperReady: true, mainAccessibility: false,
+    permissions: { accessibility: false, input_monitoring: false } });
+  assert.deepEqual(requests, []);
+
+  // Transitioning input_monitoring false -> true refreshes the running service once.
+  sync({ platform: "darwin", helperReady: true, mainAccessibility: false,
+    permissions: { accessibility: false, input_monitoring: true } });
+  assert.deepEqual(requests, [[47575, "POST", "/api/permissions/refresh", "tok", { pane: "input_monitoring" }]]);
+
+  // Repeated true probes do not spam the service.
+  sync({ platform: "darwin", helperReady: true, mainAccessibility: false,
+    permissions: { accessibility: false, input_monitoring: true } });
+  assert.equal(requests.length, 1);
+
+  // Accessibility grant only triggers when both helper and mainAccessibility succeed.
+  sync({ platform: "darwin", helperReady: true, mainAccessibility: false,
+    permissions: { accessibility: true, input_monitoring: true } });
+  assert.equal(requests.length, 1);
+  sync({ platform: "darwin", helperReady: true, mainAccessibility: true,
+    permissions: { accessibility: true, input_monitoring: true } });
+  assert.deepEqual(requests.at(-1), [47575, "POST", "/api/permissions/refresh", "tok", { pane: "accessibility" }]);
+});
 
 // The renderer uses only these DOM operations for the cards. Run the actual event handlers in a VM.
 class Element {

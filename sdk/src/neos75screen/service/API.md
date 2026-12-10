@@ -60,6 +60,7 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `GET /api/keyboard/via/battery` | | `{battery: {percent, charging} \| null}` from the keyboard |
 | `GET /api/knobs` | | what the two knobs do: `config` (`enabled`, optional `suppress_media`, `screen`/`volume` → gesture → `{action, keys?, target?}`), `catalog` (knobs, gestures, actions, what `default` does), `status` (`hook`, `hook_error`, `hook_error_code`, `capabilities`, `via_enhanced`, `via_enhanced_keys`, `suppress_media`, `takeover`, `firmware_takeover`, `connected`, `held`) |
 | `PUT /api/knobs` | `{config}` | change it (validated, 400 for an unknown action or key; saved in `knobs.json`; applies at once) |
+| `POST /api/permissions/refresh` | `{pane?}` | 权限变更后热恢复失败的本机旋钮监听 / 快捷键发送（`accessibility` / `input_monitoring`）或因 `permission_denied` 停止的系统音频频谱采集（`audio_capture`）；返回 `{ok, retried, knobs, providers}` |
 | `POST /api/knob` | `{direction: -1/0/1}` | turn the screen knob one step, as a person would (the keyboard needs `device.capabilities.test_knob`); press (0) only on the fake device |
 | `POST /api/fake/keyboard` | `{battery, charging, link}` | fake device only |
 | `POST /api/shutdown` | | stops the runner (releases the device) and the service |

@@ -18,7 +18,7 @@ const GUIDE_COPY = {
     path: "系统设置 → 隐私与安全性 → 辅助功能",
     steps: [
       "在左侧「系统设置」列表中找到 Neos75 屏幕 并打开开关。",
-      "若列表里没有，或重装后开关开着但未生效（先选中点「-」移除），直接把下方图标拖入列表。",
+      "若列表中没有，把下方图标拖入列表；更新版本后若开关开着仍未生效，先选中旧项点左下角「-」移除再拖入。",
     ],
     showDrag: true,
   },
@@ -28,7 +28,7 @@ const GUIDE_COPY = {
     path: "系统设置 → 隐私与安全性 → 输入监控",
     steps: [
       "在左侧「系统设置」列表中找到 Neos75 屏幕 并打开开关。",
-      "若列表里没有，直接把下方图标拖入列表中即可。",
+      "若列表中没有，把下方图标拖入列表；更新版本后若开关开着仍未生效，先选中旧项点左下角「-」移除再拖入。",
     ],
     showDrag: true,
   },
@@ -38,7 +38,7 @@ const GUIDE_COPY = {
     path: "系统设置 → 隐私与安全性 → 屏幕与系统音频录制",
     steps: [
       "在「仅系统音频录制」栏中找到 Neos75 屏幕 并打开开关（无需勾选屏幕录制）。",
-      "若列表中没有，可直接把下方图标拖入「仅系统音频录制」栏。",
+      "若列表中没有，把下方图标拖入该栏；更新版本后若开关开着仍未生效，先选中旧项点「-」移除再拖入。",
     ],
     showDrag: true,
   },
@@ -125,6 +125,11 @@ function renderGuide(state) {
     statusBox.classList.add("warn");
     statusText.textContent = "检测到主程序已授权但后台助手未生效：请先点「-」移除旧项再拖入，或重启应用。";
     relaunchBtn.classList.remove("hidden");
+    doneBtn.className = "pill";
+    doneBtn.textContent = "稍后";
+  } else if (state.staleAfterDrag) {
+    statusBox.classList.add("warn");
+    statusText.textContent = "拖入后仍未生效：更新版本后直接拖入不会覆盖旧记录，请先在列表中选中「Neos75 屏幕」点「-」移除，再重新拖入。";
     doneBtn.className = "pill";
     doneBtn.textContent = "稍后";
   } else {

@@ -55,6 +55,7 @@ interface MacGuideState {
   canDrag: boolean;
   granted: boolean;
   mismatch: boolean;
+  staleAfterDrag: boolean;
   probe: PlatformCapabilities | null;
   systemMedia: SystemMediaStatus | null;
 }

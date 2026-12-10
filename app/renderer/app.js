@@ -2226,21 +2226,35 @@ function renderSystemMediaRow(providers) {
   });
 }
 
-async function refreshMacPermissions() {
+async function refreshMacPermissions({ retryDenied = false } = {}) {
   if (window.neos?.platform !== "darwin") return;
   $("#s-mac-panel").classList.remove("hidden");
   const refresh = $("#s-mac-refresh");
   if (refresh.disabled) return;
   refresh.disabled = true;
   refresh.textContent = "正在刷新…";
+  let retriedAudio = false;
   try {
-    const [probe] = await Promise.all([window.neos.platformCapabilities(), refreshMacProviders()]);
+    const probe = await window.neos.platformCapabilities();
     macProbe = probe;
+    if (retryDenied && S.base) {
+      if (S.status?.providers?.audio?.state === "permission_denied") {
+        retriedAudio = true;
+        await api("POST", "/api/permissions/refresh", { pane: "audio_capture" }).catch(() => {});
+      }
+      if (probe?.permissions?.input_monitoring === true || probe?.permissions?.accessibility === true) {
+        await api("POST", "/api/permissions/refresh", { pane: "input_monitoring" }).catch(() => {});
+      }
+    }
+    await refreshMacProviders();
   } catch (e) { macProbe = { platform: "darwin", helperReady: false, error: errMessage(e) }; }
   finally {
     refresh.disabled = false;
     refresh.textContent = "刷新状态";
     applyMacProbeUpdate(macProbe);
+    if (retriedAudio && S.view === "settings" && S.status?.providers?.audio?.state !== "running") {
+      setTimeout(() => { void refreshMacProviders(); }, 600);
+    }
   }
 }
 
@@ -3146,7 +3160,7 @@ function wire() {
   $("#s-run").onchange = e => saveSetting({ run_on_start: e.target.checked });
   $("#s-interval").onchange = e => saveSetting({ interval: Number(e.target.value) });
   $("#s-quality").onchange = e => saveSetting({ quality: Number(e.target.value) });
-  $("#s-mac-refresh").onclick = refreshMacPermissions;
+  $("#s-mac-refresh").onclick = () => { void refreshMacPermissions({ retryDenied: true }); };
   $("#s-mac-guide").onclick = () => openMacSetupDialog();
   wireMacSetupDialog();
   if (window.neos?.onMacPermissionsUpdated) {

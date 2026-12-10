@@ -1220,3 +1220,42 @@ def test_cli_status_labels_model_and_stock_firmware_clearly(
     assert "已连接（原厂固件）" in out
     assert "型号 ZG06_2.31_V2.0" in out
     assert "出错  ZG06" not in out
+
+
+def test_api_permissions_refresh_retries_knobs_and_audio(service, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN001
+    svc, client = service
+    knob_calls: list[bool] = []
+    monkeypatch.setattr(svc.engine.knobs, "refresh_permissions", lambda: knob_calls.append(True))
+
+    with pytest.raises(ApiFailure) as exc:
+        client.post("/api/permissions/refresh", {"pane": "invalid_pane"})
+    assert exc.value.status == 400
+
+    res = client.post("/api/permissions/refresh", {"pane": "input_monitoring"})
+    assert res["ok"] is True
+    assert res["retried"] == ["knobs"]
+    assert len(knob_calls) == 1
+
+    # Audio capture retries only when a runner's spectrum stopped on permission_denied.
+    class FakeSpectrum:
+        def __init__(self, state: str) -> None:
+            self.status = {"backend": "core_audio_tap", "state": state, "error": None, "signal_active": False}
+
+    runner = runner_module.WidgetRunner.__new__(runner_module.WidgetRunner)
+    runner._retry_audio = threading.Event()
+    runner._wake = threading.Event()
+    runner.media = None
+    runner.spectrum = FakeSpectrum("running")
+    monkeypatch.setattr(svc.engine, "_runner", runner)
+    try:
+        res_running = client.post("/api/permissions/refresh", {"pane": "audio_capture"})
+        assert res_running["retried"] == []
+        assert not runner._retry_audio.is_set()
+
+        runner.spectrum = FakeSpectrum("permission_denied")
+        res_denied = client.post("/api/permissions/refresh", {"pane": "audio_capture"})
+        assert res_denied["retried"] == ["audio"]
+        assert runner._retry_audio.is_set()
+        assert runner._wake.is_set()
+    finally:
+        svc.engine._runner = None

@@ -164,6 +164,7 @@ class WidgetRunner:
         self.index = 0
         self._wake = threading.Event()          # a knob/page/visibility event: do not wait out the interval
         self._force = threading.Event()
+        self._retry_audio = threading.Event()   # restart spectrum capture after permission_denied
         self._hidden = False                          # the screen shows a stock page, not our slot
         self._audio: set[library.Widget] = set()      # pages that read the spectrum (`<body data-audio>`)
         self._last_frame: Image.Image | None = None   # the last render of the shown page and when it changed
@@ -231,6 +232,15 @@ class WidgetRunner:
         if event.visible:
             self._force.set()
             self._wake.set()
+
+    def retry_audio(self) -> bool:
+        """Schedule a restart when the spectrum provider stopped on permission_denied."""
+        spectrum = self.spectrum
+        if spectrum is None or spectrum.status.get("state") != "permission_denied":
+            return False
+        self._retry_audio.set()
+        self._wake.set()
+        return True
 
     def _still_on(self, page: int | None) -> bool:
         """The screen still shows host page `page` (always true without host pages). Screen.page follows the
@@ -354,6 +364,11 @@ class WidgetRunner:
                 widget = self.pages[self.index]
                 hidden = self._hidden and self.screen is not None
                 audio = widget in self._audio and not hidden
+                if self._retry_audio.is_set():
+                    self._retry_audio.clear()
+                    if spectrum is not None and spectrum.status.get("state") == "permission_denied":
+                        spectrum.stop()
+                        self.spectrum = spectrum = None
                 if audio and spectrum is None:
                     self.spectrum = spectrum = SpectrumProvider().start()
                 elif not audio and spectrum is not None:

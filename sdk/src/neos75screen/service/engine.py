@@ -881,6 +881,26 @@ class Engine:
         self.log("已关闭系统媒体信息，回退 Apple Music / Spotify")
         return result
 
+    def refresh_permissions(self, pane: str | None = None) -> dict:
+        """Retry macOS helpers whose previous attempt failed due to missing OS permissions."""
+        if pane is not None and pane not in ("accessibility", "input_monitoring", "audio_capture", "automation"):
+            raise ValueError(f"unknown permission pane: {pane!r}")
+        retried: list[str] = []
+        if pane in (None, "accessibility", "input_monitoring"):
+            self.knobs.refresh_permissions()
+            retried.append("knobs")
+            self.bus.publish("knobs", {"config": self.knobs.config})
+        if pane in (None, "audio_capture"):
+            runner = self._runner
+            if runner is not None and runner.retry_audio():
+                retried.append("audio")
+        return {
+            "ok": True,
+            "retried": retried,
+            "knobs": self.knobs.status(),
+            "providers": self.provider_status(),
+        }
+
     def provider_status(self):
         runner = self._runner
         audio = runner.spectrum if runner else None

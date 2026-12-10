@@ -88,6 +88,31 @@ function resolveThemeChrome(pref) {
 }
 /** @type {ReturnType<typeof createMacGuideController> | null} */
 let macGuide = null;
+/** @type {{ accessibility?: boolean, input_monitoring?: boolean }} */
+let lastMacPerms = {};
+
+/** @param {PrivacyPane} pane */
+function notifyServicePermissionRefresh(pane) {
+  if (!MAC || !service) return;
+  request(service.port, "POST", "/api/permissions/refresh", service.token, { pane }).catch(() => {});
+}
+
+/** @param {PlatformCapabilities | null | undefined} probe */
+function syncMacPermissionTransitions(probe) {
+  if (!MAC || !probe || !probe.helperReady || !probe.permissions) return;
+  /** @type {PrivacyPane[]} */
+  const panes = ["accessibility", "input_monitoring"];
+  /** @type {PrivacyPane | null} */
+  let grantedPane = null;
+  for (const pane of panes) {
+    const current = pane === "accessibility"
+      ? probe.permissions.accessibility === true && probe.mainAccessibility !== false
+      : probe.permissions[pane] === true;
+    if (lastMacPerms[pane] === false && current) grantedPane = pane;
+    lastMacPerms[pane] = current;
+  }
+  if (grantedPane) notifyServicePermissionRefresh(grantedPane);
+}
 /** @param {string} pref */
 function applyWindowTheme(pref) {
   const id = resolveThemeId(pref);
@@ -801,9 +826,11 @@ ipcMain.handle("copy-text", (e, text) => {
   clipboard.writeText(String(text || ""));
   return { ok: true };
 });
-ipcMain.handle("platform-capabilities", e => {
+ipcMain.handle("platform-capabilities", async e => {
   if (!isMainWindowFrame(e)) return { platform: process.platform, helperReady: false, error: "未授权的调用来源" };
-  return platform.platformCapabilities({ repo: ROOT, resourcesPath: process.resourcesPath, packaged: PACKAGED });
+  const probe = await platform.platformCapabilities({ repo: ROOT, resourcesPath: process.resourcesPath, packaged: PACKAGED });
+  syncMacPermissionTransitions(probe);
+  return probe;
 });
 ipcMain.handle("open-system-settings", (e, pane) => isMainWindowFrame(e)
   ? platform.openSystemSettings(pane) : { ok: false, error: "未授权的调用来源" });
@@ -952,6 +979,7 @@ if (!app.requestSingleInstanceLock()) {
           return request(running.port, "POST", "/api/media/system", running.token, {}, 20000);
         },
         onPermissionsUpdated: probe => {
+          syncMacPermissionTransitions(probe);
           if (win && !win.isDestroyed()) {
             try { win.webContents.send("mac-permissions-updated", probe); } catch { /* ignore */ }
           }
