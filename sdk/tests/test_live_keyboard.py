@@ -61,6 +61,7 @@ def test_library_selection_roundtrip(tmp_path) -> None:  # noqa: ANN001
     import pytest
     from neos75screen.live import library
     config = tmp_path / "pages.json"
+    assert library.DEFAULT_PAGES == ["neos_hifi_player", "neos_cassette", "neos_hifi_meters", "neos_hifi_clock"]
     assert library.load(config) == library.DEFAULT_PAGES          # no file yet
     library.save(config, ["neos_system", "neos_clock"])
     assert library.load(config) == ["neos_system", "neos_clock"]
