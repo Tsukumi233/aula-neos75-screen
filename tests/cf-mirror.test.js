@@ -302,13 +302,20 @@ test("cf-mirror renders official website with interactive LCD, 4 themes, favicon
     },
   ];
 
-  const res = await handleRequest(new Request("https://keyboard.hotaron.top/"), {}, null, {
-    fetchFn: async () => new Response(JSON.stringify(releases), { status: 200 }),
-    cache,
-  });
+  const res = await handleRequest(
+    new Request("https://keyboard.hotaron.top/"),
+    { BAIDU_PAN_URL: "https://pan.baidu.com/s/1ki_WR2AyOboMhMaExLJwYQ?pwd=vc84", BAIDU_PAN_CODE: "vc84" },
+    null,
+    {
+      fetchFn: async () => new Response(JSON.stringify(releases), { status: 200 }),
+      cache,
+    },
+  );
   assert.equal(res.status, 200);
   const html = await res.text();
   assert.match(html, /AULA Neos75 屏幕 · 开源桌面控制软件官网/);
+  assert.match(html, /https:\/\/pan\.baidu\.com\/s\/1ki_WR2AyOboMhMaExLJwYQ\?pwd=vc84/);
+  assert.match(html, /提取码：vc84/);
   assert.match(html, /data-t="hades"/);
   assert.match(html, /data-t="selene"/);
   assert.match(html, /data-t="venus"/);

@@ -21,7 +21,7 @@
 
 ### 1. 下载安装
 
-前往 [**项目官网（国内高速直连）**](https://keyboard.hotaron.top/) 或 [**GitHub Releases**](https://github.com/Tsukumi233/aula-neos75-screen/releases/latest)：
+前往 [**项目官网（国内镜像）**](https://keyboard.hotaron.top/)、[**百度网盘备用**](https://pan.baidu.com/s/1ki_WR2AyOboMhMaExLJwYQ?pwd=vc84)（提取码 `vc84`）或 [**GitHub Releases**](https://github.com/Tsukumi233/aula-neos75-screen/releases/latest)：
 
 - **Windows 10 / 11（64 位）**：运行 `Neos75Screen-Setup-<版本>.exe`（当前用户安装，无需管理员权限；首次遇 SmartScreen 点「更多信息 → 仍要运行」）。
 - **macOS（Apple Silicon arm64）**：打开 `Neos75Screen-<版本>-arm64.dmg` 拖入「应用程序」。首次打开若提示无法验证，终端执行一次：

@@ -21,7 +21,7 @@ No Python or Node.js required for end users.
 
 ### 1. Download & Install
 
-Download from the [**Official Website (China-friendly mirror)**](https://keyboard.hotaron.top/) or [**GitHub Releases**](https://github.com/Tsukumi233/aula-neos75-screen/releases/latest):
+Download from the [**Official Website (China mirror)**](https://keyboard.hotaron.top/), [**Baidu Netdisk**](https://pan.baidu.com/s/1ki_WR2AyOboMhMaExLJwYQ?pwd=vc84) (code `vc84`), or [**GitHub Releases**](https://github.com/Tsukumi233/aula-neos75-screen/releases/latest):
 
 - **Windows 10 / 11 (x64)**: Run `Neos75Screen-Setup-<version>.exe` (per-user install, no admin required; click **More info → Run anyway** if SmartScreen prompts).
 - **macOS (Apple Silicon arm64)**: Open `Neos75Screen-<version>-arm64.dmg` and drag `Neos75Screen.app` into **Applications**. On first launch (ad-hoc signed), run once:

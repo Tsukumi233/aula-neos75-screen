@@ -87,9 +87,10 @@ function formatDateCn(iso) {
   return m ? m[1] : "";
 }
 
-/** @param {string} repoSlug @param {string} tag @param {string} assetName */
-function mirrorDownloadPath(repoSlug, tag, assetName) {
-  return `/${repoSlug}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(assetName)}`;
+/** @param {string} repoSlug @param {string} tag @param {string} assetName @param {string} [downloadOrigin] */
+function mirrorDownloadPath(repoSlug, tag, assetName, downloadOrigin = "") {
+  const prefix = downloadOrigin ? downloadOrigin.replace(/\/+$/, "") : "";
+  return `${prefix}/${repoSlug}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(assetName)}`;
 }
 
 /** @param {any} rel */
@@ -221,14 +222,14 @@ function pickReleasesForPage(list, requestedTag) {
   return { latestStable, latestBeta, highlighted, recent: valid.slice(0, 6) };
 }
 
-/** @param {any} rel @param {string} repoSlug @param {{ badge: string, isPre: boolean, primary?: boolean }} opts */
-function renderReleaseCard(rel, repoSlug, { badge, isPre, primary = false }) {
+/** @param {any} rel @param {string} repoSlug @param {{ badge: string, isPre: boolean, primary?: boolean, downloadOrigin?: string }} opts */
+function renderReleaseCard(rel, repoSlug, { badge, isPre, primary = false, downloadOrigin = "" }) {
   const { tag, ver, winAsset, macAsset } = extractReleaseAssets(rel);
   const date = formatDateCn(rel.published_at);
 
   const rows = [];
   if (winAsset) {
-    const href = mirrorDownloadPath(repoSlug, tag, winAsset.name);
+    const href = mirrorDownloadPath(repoSlug, tag, winAsset.name, downloadOrigin);
     const size = formatBytesMb(winAsset.size);
     rows.push(`
       <a class="dl-row" data-os="win" href="${escapeHtml(href)}" title="${escapeHtml(winAsset.name)}">
@@ -240,7 +241,7 @@ function renderReleaseCard(rel, repoSlug, { badge, isPre, primary = false }) {
       </a>`);
   }
   if (macAsset) {
-    const href = mirrorDownloadPath(repoSlug, tag, macAsset.name);
+    const href = mirrorDownloadPath(repoSlug, tag, macAsset.name, downloadOrigin);
     const size = formatBytesMb(macAsset.size);
     rows.push(`
       <a class="dl-row" data-os="mac" href="${escapeHtml(href)}" title="${escapeHtml(macAsset.name)}">
@@ -272,8 +273,8 @@ function renderReleaseCard(rel, repoSlug, { badge, isPre, primary = false }) {
     </article>`;
 }
 
-/** @param {any[]} recent @param {string} repoSlug */
-function renderHistoryDisclosure(recent, repoSlug) {
+/** @param {any[]} recent @param {string} repoSlug @param {string} [downloadOrigin] */
+function renderHistoryDisclosure(recent, repoSlug, downloadOrigin = "") {
   if (recent.length <= 1) return "";
   const items = recent.map(rel => {
     const { tag, ver, winAsset, macAsset } = extractReleaseAssets(rel);
@@ -282,10 +283,10 @@ function renderHistoryDisclosure(recent, repoSlug) {
     const date = formatDateCn(rel.published_at);
     const links = [];
     if (winAsset) {
-      links.push(`<a href="${escapeHtml(mirrorDownloadPath(repoSlug, tag, winAsset.name))}">Windows</a>`);
+      links.push(`<a href="${escapeHtml(mirrorDownloadPath(repoSlug, tag, winAsset.name, downloadOrigin))}">Windows</a>`);
     }
     if (macAsset) {
-      links.push(`<a href="${escapeHtml(mirrorDownloadPath(repoSlug, tag, macAsset.name))}">macOS</a>`);
+      links.push(`<a href="${escapeHtml(mirrorDownloadPath(repoSlug, tag, macAsset.name, downloadOrigin))}">macOS</a>`);
     }
     return `
       <div class="hist-row">
@@ -324,8 +325,21 @@ const DEMO_PAGES = [
  * @param {any[] | null} params.releases
  * @param {string | null} [params.requestedTag]
  * @param {string | null} [params.error]
+ * @param {string | null} [params.panUrl]
+ * @param {string | null} [params.panCode]
+ * @param {string} [params.downloadOrigin]
+ * @param {boolean} [params.preferPan]
  */
-export function renderOfficialSite({ repoSlug, releases, requestedTag = null, error = null }) {
+export function renderOfficialSite({
+  repoSlug,
+  releases,
+  requestedTag = null,
+  error = null,
+  panUrl = null,
+  panCode = null,
+  downloadOrigin = "",
+  preferPan = false,
+}) {
   const picked = releases ? pickReleasesForPage(releases, requestedTag) : {
     latestStable: null,
     latestBeta: null,
@@ -338,10 +352,10 @@ export function renderOfficialSite({ repoSlug, releases, requestedTag = null, er
   const heroVerLabel = heroInfo ? `v${heroInfo.ver}` : "";
 
   const winHref = heroInfo && heroInfo.winAsset
-    ? mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.winAsset.name)
+    ? mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.winAsset.name, downloadOrigin)
     : "#download";
   const macHref = heroInfo && heroInfo.macAsset
-    ? mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.macAsset.name)
+    ? mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.macAsset.name, downloadOrigin)
     : "#download";
 
   let downloadCardsHtml = "";
@@ -364,20 +378,23 @@ export function renderOfficialSite({ repoSlug, releases, requestedTag = null, er
         badge: isPre ? "指定测试版" : "指定版本",
         isPre,
         primary: true,
+        downloadOrigin,
       }));
     }
     if (latestStable) {
       cards.push(renderReleaseCard(latestStable, repoSlug, {
         badge: "最新正式版",
         isPre: false,
-        primary: !highlighted,
+        primary: !highlighted && !preferPan,
+        downloadOrigin,
       }));
     }
     if (latestBeta) {
       cards.push(renderReleaseCard(latestBeta, repoSlug, {
         badge: "最新测试版",
         isPre: true,
-        primary: !highlighted && !latestStable,
+        primary: !highlighted && !latestStable && !preferPan,
+        downloadOrigin,
       }));
     }
     downloadCardsHtml = cards.length
@@ -387,6 +404,26 @@ export function renderOfficialSite({ repoSlug, releases, requestedTag = null, er
 
   const pageTabsHtml = DEMO_PAGES.map((p, i) => `
     <button type="button" class="page-tab${i === 0 ? " active" : ""}" data-page-idx="${i}">${escapeHtml(p.short)}</button>`).join("");
+
+  const safePanUrl = typeof panUrl === "string" && /^https:\/\/pan\.baidu\.com\//i.test(panUrl.trim())
+    ? panUrl.trim()
+    : null;
+  const safePanCode = typeof panCode === "string" && panCode.trim() ? panCode.trim() : "";
+  const panRowHtml = safePanUrl ? `
+        <a class="dl-row pan-row" href="${escapeHtml(safePanUrl)}" target="_blank" rel="noopener noreferrer">
+          <span class="dl-info">
+            <strong>${preferPan ? "百度网盘高速下载（Windows & macOS）" : "百度网盘备用下载"}</strong>
+            <span class="dim">${safePanCode ? `提取码：${escapeHtml(safePanCode)} · ` : ""}${preferPan ? "国内免代理直接下载安装包" : "国内无法直连下载时使用"}</span>
+          </span>
+          <span class="pill ${preferPan ? "primary" : ""}">打开网盘 ↗</span>
+        </a>` : "";
+  const heroCtaHtml = preferPan && safePanUrl ? `
+        <a class="pill primary lg" href="${escapeHtml(safePanUrl)}" target="_blank" rel="noopener noreferrer">百度网盘下载${safePanCode ? `（提取码 ${escapeHtml(safePanCode)}）` : ""}</a>
+        <a class="pill lg" href="#download">其他下载方式</a>
+        <a class="pill ghost lg" href="https://github.com/${escapeHtml(repoSlug)}" rel="noopener noreferrer">源码 ↗</a>` : `
+        <a class="pill primary lg" id="hero-dl-win" href="${escapeHtml(winHref)}">下载 Windows 版</a>
+        <a class="pill lg" id="hero-dl-mac" href="${escapeHtml(macHref)}">下载 macOS 版</a>
+        <a class="pill ghost lg" href="https://github.com/${escapeHtml(repoSlug)}" rel="noopener noreferrer">源码 ↗</a>`;
 
   return `<!doctype html>
 <html lang="zh-CN" data-theme="hades">
@@ -858,6 +895,8 @@ export function renderOfficialSite({ repoSlug, releases, requestedTag = null, er
       transition: border-color .15s, background .15s;
     }
     .dl-row:hover { border-color: var(--hair); background: var(--elevated); text-decoration: none; }
+    .pan-row { margin: 0 0 14px; background: var(--card); border-radius: 16px; }
+    .dl-card + .pan-row { margin: 14px 0 0; }
     .dl-info { display: flex; flex-direction: column; gap: 2px; }
     .dl-info strong { font-size: 15px; font-weight: 500; color: var(--text-strong); }
     .dl-info .dim { font-size: 13px; }
@@ -950,11 +989,7 @@ export function renderOfficialSite({ repoSlug, releases, requestedTag = null, er
     <section id="screen" class="hero">
       <h1>AULA Neos75 桌面端</h1>
       <p class="hero-sub">480×360 实时网页上屏，与 1:1 实物键盘控制。</p>
-      <div class="cta-row">
-        <a class="pill primary lg" id="hero-dl-win" href="${escapeHtml(winHref)}">下载 Windows 版</a>
-        <a class="pill lg" id="hero-dl-mac" href="${escapeHtml(macHref)}">下载 macOS 版</a>
-        <a class="pill ghost lg" href="https://github.com/${escapeHtml(repoSlug)}" rel="noopener noreferrer">源码 ↗</a>
-      </div>
+      <div class="cta-row">${heroCtaHtml}</div>
       <div class="hero-meta">${heroVerLabel ? `${escapeHtml(heroVerLabel)} · ` : ""}GPL-3.0 开源免费 · 国内直连</div>
 
       <div class="screen-stage">
@@ -1011,7 +1046,7 @@ export function renderOfficialSite({ repoSlug, releases, requestedTag = null, er
         <p>国内高速直连，安装后支持应用内自动更新。</p>
       </div>
       <div class="dl-wrap">
-        ${downloadCardsHtml}
+        ${preferPan ? `${panRowHtml}\n        ${downloadCardsHtml}` : `${downloadCardsHtml}\n        ${panRowHtml}`}
         <div class="quiet-folds">
           <details class="quiet-fold">
             <summary>macOS 首次打开提示「无法验证」？</summary>
@@ -1023,7 +1058,7 @@ export function renderOfficialSite({ repoSlug, releases, requestedTag = null, er
               </div>
             </div>
           </details>
-          ${renderHistoryDisclosure(recent, repoSlug)}
+          ${renderHistoryDisclosure(recent, repoSlug, downloadOrigin)}
         </div>
       </div>
     </section>

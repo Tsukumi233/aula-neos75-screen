@@ -1,0 +1,8 @@
+{
+  "name": "neos75-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node export-static.mjs"
+  }
+}

@@ -139,10 +139,12 @@ async function fetchCachedUpstream({
     try {
       const hit = await cache.match(cacheReq);
       if (hit) {
-        const res = new Response(hit.body, hit);
-        res.headers.set("X-Neos75-Mirror", "cf-worker");
-        res.headers.set("X-Neos75-Cache", "HIT");
-        return res;
+        /** @type {Record<string, string>} */
+        const hitHeaders = {};
+        hit.headers.forEach((v, k) => { hitHeaders[k.toLowerCase()] = v; });
+        hitHeaders["x-neos75-mirror"] = "cf-worker";
+        hitHeaders["x-neos75-cache"] = "HIT";
+        return new Response(hit.body, { status: hit.status, headers: hitHeaders });
       }
     } catch {
       // Ignore cache read error and proceed to upstream.
@@ -155,15 +157,17 @@ async function fetchCachedUpstream({
     redirect: "follow",
   });
 
-  const outHeaders = new Headers();
-  outHeaders.set("Content-Type", upstream.headers.get("content-type") || contentTypeFallback);
+  /** @type {Record<string, string>} */
+  const outHeaders = {
+    "Content-Type": upstream.headers.get("content-type") || contentTypeFallback,
+    "X-Neos75-Mirror": "cf-worker",
+    "X-Neos75-Cache": "MISS",
+  };
   const etag = upstream.headers.get("etag");
-  if (etag) outHeaders.set("ETag", etag);
-  outHeaders.set("X-Neos75-Mirror", "cf-worker");
-  outHeaders.set("X-Neos75-Cache", "MISS");
+  if (etag) outHeaders.ETag = etag;
 
   if (upstream.status === 200) {
-    outHeaders.set("Cache-Control", `public, max-age=${ttlSeconds}, s-maxage=${ttlSeconds}`);
+    outHeaders["Cache-Control"] = `public, max-age=${ttlSeconds}, s-maxage=${ttlSeconds}`;
     const body = await upstream.arrayBuffer();
     const response = new Response(body, { status: 200, headers: outHeaders });
     if (cache) {
@@ -174,7 +178,7 @@ async function fetchCachedUpstream({
     return response;
   }
 
-  outHeaders.set("Cache-Control", "no-store");
+  outHeaders["Cache-Control"] = "no-store";
   return new Response(upstream.body, { status: upstream.status, headers: outHeaders });
 }
 
@@ -199,10 +203,12 @@ async function proxyReleaseAsset(request, repoSlug, tag, filename, { fetchFn, ca
     try {
       const hit = await cache.match(new Request(cacheKeyUrl, { method: "GET" }));
       if (hit) {
-        const res = new Response(hit.body, hit);
-        res.headers.set("X-Neos75-Mirror", "cf-worker");
-        res.headers.set("X-Neos75-Cache", "HIT");
-        return res;
+        /** @type {Record<string, string>} */
+        const hitHeaders = {};
+        hit.headers.forEach((v, k) => { hitHeaders[k.toLowerCase()] = v; });
+        hitHeaders["x-neos75-mirror"] = "cf-worker";
+        hitHeaders["x-neos75-cache"] = "HIT";
+        return new Response(hit.body, { status: hit.status, headers: hitHeaders });
       }
     } catch {
       // Ignore cache miss/error.
@@ -255,7 +261,8 @@ async function proxyReleaseAsset(request, repoSlug, tag, filename, { fetchFn, ca
     return new Response("Upstream asset unavailable", { status: 502 });
   }
 
-  const outHeaders = new Headers();
+  /** @type {Record<string, string>} */
+  const outHeaders = {};
   for (const h of [
     "content-type",
     "content-length",
@@ -266,16 +273,16 @@ async function proxyReleaseAsset(request, repoSlug, tag, filename, { fetchFn, ca
     "content-disposition",
   ]) {
     const val = upstream.headers.get(h);
-    if (val) outHeaders.set(h, val);
+    if (val) outHeaders[h] = val;
   }
-  if (!outHeaders.has("content-disposition") && !isYml) {
-    outHeaders.set("Content-Disposition", `attachment; filename="${filename}"`);
+  if (!outHeaders["content-disposition"] && !isYml) {
+    outHeaders["content-disposition"] = `attachment; filename="${filename}"`;
   }
-  outHeaders.set("X-Neos75-Mirror", "cf-worker");
+  outHeaders["X-Neos75-Mirror"] = "cf-worker";
 
   if (cacheableYml && upstream.status === 200) {
-    outHeaders.set("Cache-Control", `public, max-age=${YML_CACHE_TTL_SECONDS}, s-maxage=${YML_CACHE_TTL_SECONDS}`);
-    outHeaders.set("X-Neos75-Cache", "MISS");
+    outHeaders["Cache-Control"] = `public, max-age=${YML_CACHE_TTL_SECONDS}, s-maxage=${YML_CACHE_TTL_SECONDS}`;
+    outHeaders["X-Neos75-Cache"] = "MISS";
     const buf = await upstream.arrayBuffer();
     const response = new Response(buf, { status: 200, headers: outHeaders });
     if (cache) {
@@ -287,9 +294,9 @@ async function proxyReleaseAsset(request, repoSlug, tag, filename, { fetchFn, ca
   }
 
   if (upstream.status === 200 || upstream.status === 206) {
-    outHeaders.set("Cache-Control", isYml ? `public, max-age=${YML_CACHE_TTL_SECONDS}` : "public, max-age=3600");
+    outHeaders["Cache-Control"] = isYml ? `public, max-age=${YML_CACHE_TTL_SECONDS}` : "public, max-age=3600";
   } else {
-    outHeaders.set("Cache-Control", "no-store");
+    outHeaders["Cache-Control"] = "no-store";
   }
 
   return new Response(method === "HEAD" ? null : upstream.body, {
@@ -317,7 +324,19 @@ export async function handleRequest(request, env = {}, ctx = null, deps = {}) {
     ? env.GITHUB_REPO.trim()
     : DEFAULT_REPO_SLUG;
   const fetchFn = deps.fetchFn || fetch;
-  const cache = deps.cache !== undefined ? deps.cache : (typeof caches !== "undefined" ? caches.default : null);
+  let cache = deps.cache;
+  if (cache === undefined) {
+    if (typeof caches !== "undefined") {
+      if (caches.default) cache = caches.default;
+      else if (typeof caches.open === "function") {
+        try { cache = await caches.open("neos75-mirror"); } catch { cache = null; }
+      } else {
+        cache = null;
+      }
+    } else {
+      cache = null;
+    }
+  }
   const url = new URL(request.url);
   const pathname = url.pathname;
 
@@ -355,6 +374,8 @@ export async function handleRequest(request, env = {}, ctx = null, deps = {}) {
   if (pathname === "/" || pathname === "/index.html" || pathname === "/download") {
     const rawTag = url.searchParams.get("tag");
     const requestedTag = rawTag && SAFE_TAG_RE.test(rawTag.trim()) ? rawTag.trim() : null;
+    const panUrl = env && typeof env.BAIDU_PAN_URL === "string" ? env.BAIDU_PAN_URL.trim() : "";
+    const panCode = env && typeof env.BAIDU_PAN_CODE === "string" ? env.BAIDU_PAN_CODE.trim() : "";
     try {
       const apiRes = await fetchCachedUpstream({
         upstreamUrl: `https://api.github.com/repos/${repoSlug}/releases?per_page=20`,
@@ -372,6 +393,8 @@ export async function handleRequest(request, env = {}, ctx = null, deps = {}) {
           origin: url.origin,
           releases: null,
           requestedTag,
+          panUrl,
+          panCode,
           error: `上游 GitHub 返回 HTTP ${apiRes.status}，请稍后再试。`,
         });
         return new Response(request.method === "HEAD" ? null : html, {
@@ -384,7 +407,7 @@ export async function handleRequest(request, env = {}, ctx = null, deps = {}) {
         });
       }
       const releases = await apiRes.json();
-      const html = renderOfficialSite({ repoSlug, origin: url.origin, releases, requestedTag });
+      const html = renderOfficialSite({ repoSlug, origin: url.origin, releases, requestedTag, panUrl, panCode });
       return new Response(request.method === "HEAD" ? null : html, {
         status: 200,
         headers: {
@@ -399,6 +422,8 @@ export async function handleRequest(request, env = {}, ctx = null, deps = {}) {
         origin: url.origin,
         releases: null,
         requestedTag,
+        panUrl,
+        panCode,
         error: "拉取 GitHub Releases 信息失败，请稍后刷新重试。",
       });
       return new Response(request.method === "HEAD" ? null : html, {
@@ -467,7 +492,7 @@ export async function handleRequest(request, env = {}, ctx = null, deps = {}) {
 
   // 5) Friendly redirect for browser release page paths
   if (pathname === `/${repoSlug}/releases` || pathname === `/${repoSlug}/releases/`) {
-    return Response.redirect(`${url.origin}/#download`, 302);
+    return new Response(null, { status: 302, headers: { Location: `${url.origin}/#download` } });
   }
   if (pathname === `/${repoSlug}/releases/latest`) {
     const accept = (request.headers.get("accept") || "").toLowerCase();
@@ -484,7 +509,7 @@ export async function handleRequest(request, env = {}, ctx = null, deps = {}) {
       });
       return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
     }
-    return Response.redirect(`${url.origin}/#download`, 302);
+    return new Response(null, { status: 302, headers: { Location: `${url.origin}/#download` } });
   }
   const tagPrefix = `/${repoSlug}/releases/tag/`;
   if (pathname.startsWith(tagPrefix)) {
@@ -495,7 +520,10 @@ export async function handleRequest(request, env = {}, ctx = null, deps = {}) {
       return new Response("Bad Request", { status: 400 });
     }
     if (SAFE_TAG_RE.test(rawTag)) {
-      return Response.redirect(`${url.origin}/?tag=${encodeURIComponent(rawTag)}#download`, 302);
+      return new Response(null, {
+        status: 302,
+        headers: { Location: `${url.origin}/?tag=${encodeURIComponent(rawTag)}#download` },
+      });
     }
     return new Response("Not Found", { status: 404 });
   }
