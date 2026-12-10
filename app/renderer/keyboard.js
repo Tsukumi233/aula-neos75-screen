@@ -596,10 +596,29 @@ function renderKnobs() {
     box.append(...notes.map(([cls, t]) => el("div", `note ${cls}`, t)));
     if (caps.platform === "darwin" && status.hook_error) {
       const actions = el("div", "mac-states");
-      actions.append(privacyButton("input_monitoring", "输入监控设置"), privacyButton("accessibility", "辅助功能设置"));
+      actions.append(privacyButton("input_monitoring", "开启输入监控"), privacyButton("accessibility", "开启辅助功能"));
       box.append(actions);
     }
     parts.push(box);
+  }
+  if (caps.platform === "darwin" && !status.hook_error && typeof macProbe !== "undefined" && macProbe?.helperReady) {
+    const missingInput = macProbe.permissions?.input_monitoring === false;
+    const missingAx = macProbe.permissions?.accessibility === false;
+    if (missingInput || missingAx) {
+      const bar = el("div", "mac-ctx-bar");
+      const copy = el("div", "mac-ctx-copy");
+      const msg = missingInput && missingAx
+        ? "开启「输入监控」与「辅助功能」后，可在 Mac 上自定义音量旋钮、按压手势及快捷键动作。"
+        : missingInput
+          ? "开启「输入监控」后，可识别音量旋钮旋转及双旋钮按下手势。"
+          : "开启「辅助功能」后，旋钮动作可发送自定义快捷键。";
+      copy.append(el("span", "mac-ctx-dot"), el("span", null, msg));
+      const actions = el("div", "mac-ctx-actions");
+      if (missingInput) actions.append(privacyButton("input_monitoring", "开启输入监控"));
+      if (missingAx) actions.append(privacyButton("accessibility", "开启辅助功能"));
+      bar.append(copy, actions);
+      parts.push(bar);
+    }
   }
 
   const cards = el("div", "knob-cards");

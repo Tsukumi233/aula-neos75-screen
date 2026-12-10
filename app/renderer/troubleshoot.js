@@ -451,8 +451,8 @@ const FAQ_ITEMS = [
       "开源安装包未使用商业苹果签名，首次拖入「应用程序」后若系统提示无法打开，在终端执行一次：xattr -cr /Applications/Neos75Screen.app 即可正常启动。",
       "桌面版内置 Electron 离屏渲染器。系统监控可显示 Apple Silicon GPU 利用率和热状态；温度取决于设备公开的传感器。",
       "「屏幕固件」使用原生免驱 USB DFU。支持的补丁可在没有本机备份时无损还原，写入前会校验原厂镜像摘要。",
-      "macOS 14.2 起可用 Core Audio Tap 显示 24 段频谱。曲目信息来自 Apple Music / Spotify，第三方播放器可通过 POST /api/media/now-playing 上报。",
-      "双旋钮默认仅在本机映射。若音量仍随自定义动作变化，可在「旋钮」启用可还原的 VIA 增强模式。到「应用设置 → macOS 系统能力与权限」查看授权和运行状态。",
+      "macOS 14.2 起可用 Core Audio Tap 显示 24 段频谱。曲目信息支持已运行的 Apple Music / Spotify，其他播放器可通过 POST /api/media/now-playing 上报。",
+      "双旋钮默认仅在本机映射。若音量仍随自定义动作变化，可在「旋钮」启用可还原的 VIA 增强模式。在「应用设置 → macOS 系统权限」或页面提示栏点「开启权限」，会弹出置顶权限引导窗，可直接把应用图标拖入系统设置列表并实时检测生效。",
     ],
     actions: [{ label: "前往应用设置", view: "settings" }],
   },
@@ -521,7 +521,7 @@ function buildDiagnosticReport(ctx) {
   if (st.render_backend) lines.push(`渲染后端: ${st.render_backend}`);
   const providers = st.providers;
   if (providers?.audio) lines.push(`音频: ${providers.audio.backend || "—"} | 状态: ${providers.audio.state || "—"}`);
-  if (providers?.media) lines.push(`媒体来源: ${providers.media.source || "—"} | 状态: ${providers.media.state || "—"}`);
+  if (providers?.media) lines.push(`媒体来源: ${providers.media.app || providers.media.source || "—"} | 状态: ${providers.media.state || "—"}`);
   if (typeof providers?.mac_helper_ready === "boolean")
     lines.push(`macOS Helper: ${providers.mac_helper_ready ? "已就绪" : "未就绪"}`);
   if (r.error) lines.push(`运行器错误: ${r.error}`);

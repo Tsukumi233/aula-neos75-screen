@@ -571,6 +571,10 @@ def smoke(resources: Path = RES) -> None:
         _smoke_service_clean_env(exe, env, sandbox)
         if MAC:
             helper = resources / "helpers/Neos75Helper"
+            adapter = resources / "helpers/media-remote"
+            for name in ("mediaremote-adapter.pl", "MediaRemoteAdapter.framework", "MediaRemoteAdapterTestClient"):
+                if not (adapter / name).exists():
+                    raise RuntimeError(f"missing optional system media asset: {adapter / name}")
             for command, key in (("capabilities", "permissions"), ("sensors", "thermal_state")):
                 payload = json.loads(subprocess.check_output([helper, command], env=env, timeout=10))
                 if not isinstance(payload, dict) or key not in payload:
@@ -779,7 +783,8 @@ def main() -> None:
         shutil.rmtree(RES)   # fails loudly when a file in it is in use
     RES.mkdir(parents=True)
     if MAC:
-        run([sys.executable, ROOT / "tools/build_mac_helper.py", "--output", RES / "helpers/Neos75Helper"])
+        run([sys.executable, ROOT / "tools/build_mac_helper.py", "--packaged", "--output", RES / "helpers/Neos75Helper"])
+        run([sys.executable, ROOT / "tools/build_media_remote.py", "--output", RES / "helpers/media-remote"])
         mac_runtime()
     else:
         python_runtime(venv_version())

@@ -78,6 +78,9 @@ class Client:
     def put(self, path: str, body: object, **kw):  # noqa: ANN003, ANN201
         return self.request("PUT", path, body, **kw)
 
+    def delete(self, path: str, **kw):  # noqa: ANN003, ANN201
+        return self.request("DELETE", path, **kw)
+
     def preview(self, entry: str, label: str = "Page 7", width: int = 480, fresh: bool = False) -> bytes:
         path = f"/api/preview?entry={quote(entry, safe='')}&label={quote(label)}&width={width}" + ("&fresh=1" if fresh else "")
         return self.request("GET", path, raw=True, timeout=120)

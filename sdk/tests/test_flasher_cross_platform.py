@@ -349,9 +349,15 @@ def test_prebuilt_cli_strict_all_targets(tmp_path, monkeypatch, fault):
     for name in ('mac_runtime', 'design', 'build_info', 'icon', 'smoke'):
         monkeypatch.setattr(build_app, name, Mock())
     helper = res / 'helpers/Neos75Helper'
+    media = res / 'helpers/media-remote'
 
     def fake_helper(cmd):
-        assert cmd == [sys.executable, ROOT / 'tools/build_mac_helper.py', '--output', helper]
+        if cmd[1] == ROOT / 'tools/build_media_remote.py':
+            assert cmd == [sys.executable, ROOT / 'tools/build_media_remote.py', '--output', media]
+            media.mkdir(parents=True)
+            (media / 'mediaremote-adapter.pl').touch()
+            return
+        assert cmd == [sys.executable, ROOT / 'tools/build_mac_helper.py', '--packaged', '--output', helper]
         helper.parent.mkdir(parents=True)
         helper.touch(mode=0o755)
 

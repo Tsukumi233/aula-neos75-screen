@@ -18,6 +18,8 @@ const S = { info: null, base: "", token: "", status: null, widgets: [], pages: [
             frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, updateInfo: null, updateProgress: null, fwProbe: null,
             fwJob: null, fwCustomBackupDir: null, page5Busy: false, view: null,
             diagKey: "", faqQuery: "", faqCat: "all", faqOpenIds: new Set(["zg06"]), faqHighlightId: null,
+            /** @type {SystemMediaStatus | null} */
+            systemMedia: null,
             themePref: document.documentElement.dataset.themePref || "hades" };
 const VIDEO_EXT_SET = new Set(["mp4", "webm", "mov", "m4v", "mkv", "avi", "ogv"]);
 const VIDEO_PATH_RE = /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/i;
@@ -606,6 +608,7 @@ function renderCycle() {
   $("#cycle").replaceChildren(strip, grid);
   $("#cycle-count").textContent = `${S.pages.length} / ${MAX_PAGES}`;
   highlightCurrent();
+  renderMacScreenHint();
 }
 
 function highlightCurrent() {
@@ -846,7 +849,396 @@ function openDrawer(spec) {
   $("#scrim").classList.remove("hidden");
   $("#drawer").classList.remove("hidden");
 }
-function closeDrawer() { S.drawer = null; $("#drawer").classList.add("hidden"); $("#scrim").classList.add("hidden"); }
+function closeDrawer() {
+  S.drawer = null;
+  if (drawerCrop) drawerCrop.clear();
+  $("#d-crop-stage")?.classList.add("hidden");
+  $("#d-crop-bar")?.classList.add("hidden");
+  $("#drawer").classList.add("hidden");
+  $("#scrim").classList.add("hidden");
+}
+
+function clampNum(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function parseCropFloat(raw, fallback, lo, hi) {
+  if (raw == null || raw === "") return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? clampNum(n, lo, hi) : fallback;
+}
+function fmtCrop(v, digits) { return v.toFixed(digits).replace(/\.?0+$/, ""); }
+function localMediaUrl(src) {
+  const s = String(src || "").trim();
+  if (!s || /^[a-z]+:\/\//i.test(s)) return "";
+  const norm = s.replace(/\\/g, "/");
+  const encoded = encodeURI(norm).replace(/[#?]/g, encodeURIComponent);
+  return (norm.startsWith("/") ? "file://" : "file:///") + encoded;
+}
+function isDefaultCrop(z, cx, cy) {
+  return Math.abs(z - 1) < 0.005 && Math.abs(cx - 0.5) < 0.002 && Math.abs(cy - 0.5) < 0.002;
+}
+
+/**
+ * Interactive drag-to-pan and wheel/slider zoom crop stage (shared by drawer and Page 5 modal).
+ * @param {{
+ *   stageEl: HTMLElement,
+ *   barEl: HTMLElement,
+ *   sliderEl: HTMLInputElement,
+ *   valEl: HTMLElement,
+ *   resetEl: HTMLButtonElement,
+ *   hintEl: HTMLElement,
+ *   mode: "drawer" | "page5",
+ *   onChange: (crop: { zoom: number, cx: number, cy: number, switchToCover?: boolean }) => void,
+ *   onError?: () => void,
+ * }} cfg
+ */
+function createCropController(cfg) {
+  let state = { src: "", url: "", isVideo: false, full: true, fit: "cover", pill: false, label: "", speed: 1,
+                zoom: 1, cx: 0.5, cy: 0.5, natW: 0, natH: 0 };
+  /** @type {HTMLDivElement | null} */
+  let viewport = null;
+  /** @type {HTMLImageElement | HTMLVideoElement | null} */
+  let mediaEl = null;
+  /** @type {HTMLImageElement | null} */
+  let stripEl = null;
+  /** @type {HTMLDivElement | null} */
+  let pillEl = null;
+
+  function clear() {
+    if (mediaEl instanceof HTMLVideoElement) {
+      mediaEl.pause();
+      mediaEl.removeAttribute("src");
+      mediaEl.load();
+    }
+    cfg.stageEl.replaceChildren();
+    viewport = null;
+    mediaEl = null;
+    stripEl = null;
+    pillEl = null;
+    state.src = "";
+    state.url = "";
+    state.natW = 0;
+    state.natH = 0;
+  }
+
+  function applyTransform() {
+    if (!mediaEl || !viewport) return;
+    const cover = state.fit !== "contain";
+    viewport.classList.toggle("interactive", cover);
+    mediaEl.style.objectFit = cover ? "cover" : "contain";
+    if (cover) {
+      const pos = `${state.cx * 100}% ${state.cy * 100}%`;
+      mediaEl.style.objectPosition = pos;
+      mediaEl.style.transform = state.zoom > 1 ? `scale(${state.zoom})` : "";
+      mediaEl.style.transformOrigin = pos;
+    } else {
+      mediaEl.style.objectPosition = "50% 50%";
+      mediaEl.style.transform = "";
+      mediaEl.style.transformOrigin = "";
+    }
+    const zDisplay = cover ? state.zoom : 1;
+    cfg.sliderEl.value = String(zDisplay);
+    cfg.valEl.textContent = `${zDisplay.toFixed(2)}×`;
+    cfg.resetEl.disabled = !cover || isDefaultCrop(state.zoom, state.cx, state.cy);
+    if (!cover) {
+      cfg.hintEl.textContent = "完整显示不裁切，拖动缩放滑块可切换裁切";
+    } else if (cfg.mode === "page5") {
+      cfg.hintEl.textContent = "320×320 裁剪框：拖动调整位置，滚轮缩放，双击重置";
+    } else {
+      cfg.hintEl.textContent = "拖动画面调整位置，滚轮缩放，双击重置";
+    }
+  }
+
+  function layoutBox() {
+    if (!viewport) return;
+    const isFull = cfg.mode === "page5" || state.full;
+    if (isFull) {
+      Object.assign(viewport.style, { left: "0%", top: "0%", width: "100%", height: "100%" });
+    } else {
+      Object.assign(viewport.style, { left: "29.1667%", top: "5.5556%", width: "66.6667%", height: "88.8889%" });
+    }
+    if (stripEl) stripEl.classList.toggle("hidden", isFull);
+    if (pillEl) {
+      pillEl.textContent = state.label || "Page 7";
+      pillEl.classList.toggle("hidden", cfg.mode === "page5" || !state.pill);
+    }
+  }
+
+  function zoomAround(nextZoom, anchorU, anchorV, switchToCover = false) {
+    const z1 = state.fit === "contain" ? 1 : state.zoom;
+    const z2 = clampNum(nextZoom, 1, 4);
+    const rect = viewport ? viewport.getBoundingClientRect() : null;
+    if (rect && rect.width > 0 && rect.height > 0 && state.natW > 0 && state.natH > 0) {
+      const s0 = Math.max(rect.width / state.natW, rect.height / state.natH);
+      const dw1 = state.natW * s0 * z1, dh1 = state.natH * s0 * z1;
+      const dw2 = state.natW * s0 * z2, dh2 = state.natH * s0 * z2;
+      const overX2 = dw2 - rect.width, overY2 = dh2 - rect.height;
+      if (overX2 > 0.5) {
+        const srcX = (anchorU * rect.width + (dw1 - rect.width) * state.cx) / dw1;
+        state.cx = clampNum((srcX * dw2 - anchorU * rect.width) / overX2, 0, 1);
+      } else {
+        state.cx = 0.5;
+      }
+      if (overY2 > 0.5) {
+        const srcY = (anchorV * rect.height + (dh1 - rect.height) * state.cy) / dh1;
+        state.cy = clampNum((srcY * dh2 - anchorV * rect.height) / overY2, 0, 1);
+      } else {
+        state.cy = 0.5;
+      }
+    }
+    state.zoom = z2;
+    if (switchToCover) state.fit = "cover";
+    applyTransform();
+    cfg.onChange({ zoom: state.zoom, cx: state.cx, cy: state.cy, switchToCover });
+  }
+
+  function resetCrop() {
+    state.zoom = 1;
+    state.cx = 0.5;
+    state.cy = 0.5;
+    applyTransform();
+    cfg.onChange({ zoom: 1, cx: 0.5, cy: 0.5 });
+  }
+
+  function bindViewport(vp) {
+    let dragging = false, startX = 0, startY = 0, startCx = 0.5, startCy = 0.5, overX = 0, overY = 0;
+    vp.addEventListener("pointerdown", e => {
+      if (e.button !== 0 || state.fit === "contain") return;
+      const rect = vp.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      if (state.natW > 0 && state.natH > 0) {
+        const s0 = Math.max(rect.width / state.natW, rect.height / state.natH);
+        overX = state.natW * s0 * state.zoom - rect.width;
+        overY = state.natH * s0 * state.zoom - rect.height;
+      } else {
+        overX = rect.width * Math.max(0.5, state.zoom - 1);
+        overY = rect.height * Math.max(0.5, state.zoom - 1);
+      }
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      startCx = state.cx;
+      startCy = state.cy;
+      vp.classList.add("dragging");
+      try { vp.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+      e.preventDefault();
+    });
+    vp.addEventListener("pointermove", e => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (overX > 0.5) state.cx = clampNum(startCx - dx / overX, 0, 1);
+      if (overY > 0.5) state.cy = clampNum(startCy - dy / overY, 0, 1);
+      applyTransform();
+      cfg.onChange({ zoom: state.zoom, cx: state.cx, cy: state.cy });
+    });
+    const endDrag = e => {
+      if (!dragging) return;
+      dragging = false;
+      vp.classList.remove("dragging");
+      try { vp.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+    };
+    vp.addEventListener("pointerup", endDrag);
+    vp.addEventListener("pointercancel", endDrag);
+    vp.addEventListener("dblclick", e => {
+      if (state.fit === "contain") return;
+      e.preventDefault();
+      resetCrop();
+    });
+    vp.addEventListener("wheel", e => {
+      e.preventDefault();
+      const rect = vp.getBoundingClientRect();
+      const u = rect.width > 0 ? clampNum((e.clientX - rect.left) / rect.width, 0, 1) : 0.5;
+      const v = rect.height > 0 ? clampNum((e.clientY - rect.top) / rect.height, 0, 1) : 0.5;
+      const factor = Math.exp(-e.deltaY * 0.002);
+      const cur = state.fit === "contain" ? 1 : state.zoom;
+      const next = clampNum(cur * factor, 1, 4);
+      const switchToCover = state.fit === "contain" && next > 1.005;
+      if (state.fit === "contain" && !switchToCover) return;
+      zoomAround(next, u, v, switchToCover);
+    }, { passive: false });
+  }
+
+  cfg.sliderEl.addEventListener("input", () => {
+    const next = clampNum(Number(cfg.sliderEl.value) || 1, 1, 4);
+    const switchToCover = state.fit === "contain" && next > 1.005;
+    if (state.fit === "contain" && !switchToCover) return;
+    zoomAround(next, 0.5, 0.5, switchToCover);
+  });
+  cfg.resetEl.addEventListener("click", () => resetCrop());
+
+  function sync(next) {
+    const url = localMediaUrl(next.src);
+    if (!url) { clear(); return false; }
+    const isVideo = VIDEO_PATH_RE.test(next.src);
+    const reload = url !== state.url || isVideo !== state.isVideo || !viewport || !mediaEl;
+    state.src = next.src;
+    state.full = !!next.full;
+    state.fit = next.fit === "contain" ? "contain" : "cover";
+    state.pill = next.pill !== false;
+    state.label = next.label || "Page 7";
+    state.speed = clampNum(Number(next.speed) || 1, 0.25, 4);
+    state.zoom = parseCropFloat(next.zoom, 1, 1, 4);
+    state.cx = parseCropFloat(next.cx, 0.5, 0, 1);
+    state.cy = parseCropFloat(next.cy, 0.5, 0, 1);
+
+    if (reload) {
+      clear();
+      state.src = next.src;
+      state.url = url;
+      state.isVideo = isVideo;
+      if (cfg.mode === "drawer") {
+        const stripSrc = artUrl("page5_bg.jpg");
+        if (stripSrc) {
+          stripEl = /** @type {HTMLImageElement} */ (el("img", "crop-strip"));
+          stripEl.src = stripSrc;
+          stripEl.alt = "";
+          stripEl.draggable = false;
+          cfg.stageEl.append(stripEl);
+        }
+      }
+      viewport = /** @type {HTMLDivElement} */ (el("div", "crop-viewport"));
+      if (isVideo) {
+        const video = /** @type {HTMLVideoElement} */ (el("video", "crop-media"));
+        video.autoplay = true;
+        video.loop = true;
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = "auto";
+        video.playbackRate = state.speed;
+        video.onloadedmetadata = () => {
+          state.natW = video.videoWidth || 0;
+          state.natH = video.videoHeight || 0;
+          video.playbackRate = state.speed;
+          video.play().catch(() => {});
+          applyTransform();
+        };
+        video.onerror = () => { clear(); if (cfg.onError) cfg.onError(); };
+        video.src = url;
+        mediaEl = video;
+      } else {
+        const img = /** @type {HTMLImageElement} */ (el("img", "crop-media"));
+        img.alt = "";
+        img.draggable = false;
+        img.onload = () => {
+          state.natW = img.naturalWidth || 0;
+          state.natH = img.naturalHeight || 0;
+          applyTransform();
+        };
+        img.onerror = () => { clear(); if (cfg.onError) cfg.onError(); };
+        img.src = url;
+        mediaEl = img;
+      }
+      const grid = el("div", "crop-grid");
+      viewport.append(mediaEl, grid);
+      bindViewport(viewport);
+      cfg.stageEl.append(viewport);
+      if (cfg.mode === "drawer") {
+        pillEl = /** @type {HTMLDivElement} */ (el("div", "crop-pill", state.label));
+        cfg.stageEl.append(pillEl);
+      }
+    } else if (mediaEl instanceof HTMLVideoElement) {
+      mediaEl.playbackRate = state.speed;
+    }
+    layoutBox();
+    applyTransform();
+    return true;
+  }
+
+  return { sync, clear };
+}
+
+/** @type {ReturnType<typeof createCropController> | null} */
+let drawerCrop = null;
+/** @type {ReturnType<typeof createCropController> | null} */
+let page5Crop = null;
+const p5CropState = { zoom: 1, cx: 0.5, cy: 0.5, src: "" };
+
+function ensureDrawerCrop() {
+  if (drawerCrop) return drawerCrop;
+  drawerCrop = createCropController({
+    stageEl: $("#d-crop-stage"),
+    barEl: $("#d-crop-bar"),
+    sliderEl: /** @type {HTMLInputElement} */ ($("#d-crop-zoom")),
+    valEl: $("#d-crop-val"),
+    resetEl: /** @type {HTMLButtonElement} */ ($("#d-crop-reset")),
+    hintEl: $("#d-crop-hint"),
+    mode: "drawer",
+    onChange: ({ zoom, cx, cy, switchToCover }) => {
+      const d = S.drawer;
+      if (!d) return;
+      if (switchToCover && d.options.fit === "contain") {
+        delete d.options.fit;
+        renderOptions();
+      }
+      if (Math.abs(zoom - 1) < 0.005) delete d.options.zoom;
+      else d.options.zoom = fmtCrop(zoom, 2);
+      if (Math.abs(cx - 0.5) < 0.002) delete d.options.cx;
+      else d.options.cx = fmtCrop(cx, 3);
+      if (Math.abs(cy - 0.5) < 0.002) delete d.options.cy;
+      else d.options.cy = fmtCrop(cy, 3);
+      $("#d-entry").textContent = currentEntry();
+    },
+    onError: () => {
+      $("#d-crop-stage")?.classList.add("hidden");
+      $("#d-crop-bar")?.classList.add("hidden");
+      renderServerDrawerPreview(true);
+    },
+  });
+  return drawerCrop;
+}
+
+function ensurePage5Crop() {
+  if (page5Crop) return page5Crop;
+  page5Crop = createCropController({
+    stageEl: $("#p5-crop-stage"),
+    barEl: $("#p5-crop-bar"),
+    sliderEl: /** @type {HTMLInputElement} */ ($("#p5-crop-zoom")),
+    valEl: $("#p5-crop-val"),
+    resetEl: /** @type {HTMLButtonElement} */ ($("#p5-crop-reset")),
+    hintEl: $("#p5-crop-hint"),
+    mode: "page5",
+    onChange: ({ zoom, cx, cy, switchToCover }) => {
+      p5CropState.zoom = zoom;
+      p5CropState.cx = cx;
+      p5CropState.cy = cy;
+      if (switchToCover) {
+        const fitEl = /** @type {HTMLSelectElement | null} */ ($("#p5-fit"));
+        if (fitEl && fitEl.value === "contain") fitEl.value = "cover";
+      }
+    },
+    onError: () => {
+      $("#p5-crop-wrap")?.classList.add("hidden");
+    },
+  });
+  return page5Crop;
+}
+
+function syncPage5Crop(resetIfChanged = false) {
+  const wrap = $("#p5-crop-wrap");
+  if (!wrap) return;
+  const pathVal = ($("#p5-path").value || "").trim();
+  if (resetIfChanged && pathVal !== p5CropState.src) {
+    p5CropState.zoom = 1;
+    p5CropState.cx = 0.5;
+    p5CropState.cy = 0.5;
+  }
+  p5CropState.src = pathVal;
+  if (!pathVal || !localMediaUrl(pathVal)) {
+    wrap.classList.add("hidden");
+    if (page5Crop) page5Crop.clear();
+    return;
+  }
+  const ok = ensurePage5Crop().sync({
+    src: pathVal,
+    full: true,
+    fit: $("#p5-fit").value || "cover",
+    pill: false,
+    speed: Number($("#p5-speed").value) || 1,
+    zoom: p5CropState.zoom,
+    cx: p5CropState.cx,
+    cy: p5CropState.cy,
+  });
+  wrap.classList.toggle("hidden", !ok);
+}
 
 function boolValue(opt, options) {
   if (opt.key in options) return options[opt.key] === (opt.on ?? "1");
@@ -861,7 +1253,15 @@ function renderOptions() {
     const row = el("div", "opt");
     const lbl = el("label", "lbl", opt.label || opt.key);
     row.append(lbl);
-    const set = value => { d.options[opt.key] = value; updateDrawerPreview(); };
+    const set = value => {
+      if (opt.key === "src" && value !== d.options.src) {
+        delete d.options.zoom;
+        delete d.options.cx;
+        delete d.options.cy;
+      }
+      d.options[opt.key] = value;
+      updateDrawerPreview();
+    };
     const value = d.options[opt.key];
     if (opt.type === "bool") {
       lbl.className = "";
@@ -914,11 +1314,10 @@ function renderOptions() {
 
 let drawerPreviewTimer = null;
 function currentEntry() { return joinEntry(S.drawer.name, S.drawer.options); }
-function updateDrawerPreview(now = false) {
+function renderServerDrawerPreview(now = false) {
   const d = S.drawer;
   if (!d) return;
   const entry = currentEntry();
-  $("#d-entry").textContent = entry;
   clearTimeout(drawerPreviewTimer);
   drawerPreviewTimer = setTimeout(() => {
     const img = $("#d-preview");
@@ -928,6 +1327,39 @@ function updateDrawerPreview(now = false) {
     img.onerror = () => { img.classList.add("ready"); $("#d-loading").classList.add("done"); };
     img.src = previewUrl(entry, d.label, 480);
   }, now ? 0 : 350);
+}
+function updateDrawerPreview(now = false) {
+  const d = S.drawer;
+  if (!d) return;
+  const entry = currentEntry();
+  $("#d-entry").textContent = entry;
+  const isMedia = d.name === "neos_media" || d.name === "neos_photo";
+  const src = String(d.options.src || "").trim();
+  const stageEl = $("#d-crop-stage"), barEl = $("#d-crop-bar");
+  if (isMedia && src && localMediaUrl(src)) {
+    clearTimeout(drawerPreviewTimer);
+    const ok = ensureDrawerCrop().sync({
+      src,
+      full: d.options.full === "1",
+      fit: d.options.fit === "contain" ? "contain" : "cover",
+      pill: d.options.pill !== "0",
+      label: d.label,
+      speed: Number(d.options.speed) || 1,
+      zoom: d.options.zoom,
+      cx: d.options.cx,
+      cy: d.options.cy,
+    });
+    if (ok) {
+      stageEl?.classList.remove("hidden");
+      barEl?.classList.remove("hidden");
+      $("#d-loading")?.classList.add("done");
+      return;
+    }
+  }
+  if (drawerCrop) drawerCrop.clear();
+  stageEl?.classList.add("hidden");
+  barEl?.classList.add("hidden");
+  renderServerDrawerPreview(now);
 }
 
 async function drawerPrimary() {
@@ -961,7 +1393,7 @@ function setPage5Busy(busy) {
   const dlg = $("#page5-dialog");
   if (dlg) dlg.setAttribute("closedby", busy ? "none" : "any");
   for (const id of ["#p5-path", "#p5-pick", "#p5-fit", "#p5-speed", "#p5-fps", "#p5-quality",
-                    "#p5-start", "#p5-duration", "#p5-submit", "#p5-cancel", "#p5-x"]) {
+                    "#p5-start", "#p5-duration", "#p5-crop-zoom", "#p5-crop-reset", "#p5-submit", "#p5-cancel", "#p5-x"]) {
     const node = $(id);
     if (node) node.disabled = busy;
   }
@@ -1016,12 +1448,17 @@ function openPage5Dialog(preset = {}) {
   $("#p5-quality").value = String(preset.quality || 85);
   $("#p5-start").value = "0";
   $("#p5-duration").value = "15";
+  p5CropState.src = preset.path || "";
+  p5CropState.zoom = parseCropFloat(preset.zoom, 1, 1, 4);
+  p5CropState.cx = parseCropFloat(preset.cx, 0.5, 0, 1);
+  p5CropState.cy = parseCropFloat(preset.cy, 0.5, 0, 1);
   $("#p5-progress").classList.add("hidden");
   const st = $("#p5-status");
   st.textContent = "";
   st.className = "p5-status dim hidden";
   syncPage5VideoRow();
   setPage5Busy(false);
+  syncPage5Crop(false);
   if (!dlg.open) dlg.showModal();
   const pathInput = $("#p5-path");
   if (pathInput && pathInput.value) requestAnimationFrame(() => { pathInput.scrollLeft = pathInput.scrollWidth; });
@@ -1044,6 +1481,9 @@ async function submitPage5Upload() {
     speed: Number($("#p5-speed").value) || 1,
     quality,
     max_frames: 256,
+    zoom: Number(fmtCrop(p5CropState.zoom, 3)),
+    cx: Number(fmtCrop(p5CropState.cx, 4)),
+    cy: Number(fmtCrop(p5CropState.cy, 4)),
   };
   const fpsVal = Number($("#p5-fps").value);
   if (fpsVal > 0) payload.max_fps = fpsVal;
@@ -1074,13 +1514,16 @@ function wirePage5Dialog() {
   $("#p5-x").onclick = tryClose;
   $("#p5-cancel").onclick = tryClose;
   $("#p5-submit").onclick = () => submitPage5Upload();
-  $("#p5-path").oninput = syncPage5VideoRow;
+  $("#p5-path").oninput = () => { syncPage5VideoRow(); syncPage5Crop(true); };
+  $("#p5-fit").onchange = () => syncPage5Crop(false);
+  $("#p5-speed").onchange = () => syncPage5Crop(false);
   $("#p5-pick").onclick = async () => {
     const picked = window.neos.pickMedia ? await window.neos.pickMedia() : await window.neos.pickImage();
     if (picked) {
       const pathInput = $("#p5-path");
       pathInput.value = picked;
       syncPage5VideoRow();
+      syncPage5Crop(true);
       requestAnimationFrame(() => { pathInput.scrollLeft = pathInput.scrollWidth; });
     }
   };
@@ -1089,6 +1532,7 @@ function wirePage5Dialog() {
   });
   dlg.addEventListener("close", () => {
     dlg.returnValue = "";
+    if (page5Crop) page5Crop.clear();
   });
   if (!("closedBy" in HTMLDialogElement.prototype)) {
     const outside = (e, node) => {
@@ -1352,21 +1796,243 @@ async function runUpdateCheck({ force = false, quiet = false } = {}) {
 }
 
 // --- settings and log ------------------------------------------------------------------------------------
+/** @type {Array<[PrivacyPane, string, string]>} */
 const MAC_PERMISSIONS = [
-  ["audio_capture", "系统音频采集", "读取系统输出，为频谱页生成 24 段实时频谱。"],
+  ["audio_capture", "系统音频采集", "读取系统输出，为 Hi-Fi 播放器页生成 24 段实时频谱。"],
   ["input_monitoring", "输入监控", "识别音量旋钮和双旋钮的按下手势。"],
-  ["accessibility", "辅助功能", "发送自定义快捷键，或按需拦截系统媒体键。"],
+  ["accessibility", "辅助功能", "发送自定义快捷键，以及按需拦截媒体键。"],
   ["automation", "自动化", "从正在运行的 Apple Music 或 Spotify 读取曲目。"],
 ];
 
-function privacyButton(pane, title) {
-  const button = el("button", "pill ghost", title);
+const MAC_AUDIO_PAGES = new Set(["neos_hifi_player"]);
+
+const MAC_MEDIA_SOURCES = {
+  "com.apple.Music": "Apple Music",
+  "com.spotify.client": "Spotify",
+};
+
+let macGrantPollTimer = null;
+function scheduleMacPermissionPoll() {
+  if (macGrantPollTimer) clearInterval(macGrantPollTimer);
+  let left = 20;
+  macGrantPollTimer = setInterval(() => {
+    left -= 1;
+    if (left <= 0 || (S.view !== "settings" && !$("#mac-setup-dialog")?.open)) {
+      clearInterval(macGrantPollTimer);
+      macGrantPollTimer = null;
+      return;
+    }
+    void probeMacPermissions();
+  }, 1500);
+}
+
+/** @param {PrivacyPane} pane */
+async function openMacPermissionGuide(pane) {
+  if (typeof window.neos?.openPermissionGuide === "function") {
+    const result = await window.neos.openPermissionGuide(pane);
+    if (!result.ok) throw new Error(result.error);
+    if (result.granted) {
+      toast("权限已生效");
+      void probeMacPermissions();
+    } else {
+      scheduleMacPermissionPoll();
+    }
+    return result;
+  }
+  if (typeof window.neos?.requestSystemPermission === "function") {
+    const result = await window.neos.requestSystemPermission(pane);
+    if (!result.ok) throw new Error(result.error);
+    if (result.granted) {
+      toast("权限已生效");
+      void probeMacPermissions();
+    } else {
+      scheduleMacPermissionPoll();
+    }
+    return result;
+  }
+  const result = await window.neos.openSystemSettings(pane);
+  if (!result.ok) throw new Error(result.error);
+  return result;
+}
+
+/** @param {PrivacyPane} pane @param {string} title @param {{ request?: boolean }} [opts] */
+function privacyButton(pane, title, { request = true } = {}) {
+  const button = el("button", request ? "pill" : "pill ghost", title);
   button.type = "button";
   button.onclick = () => act(async () => {
+    if (request) {
+      await openMacPermissionGuide(pane);
+      return;
+    }
     const result = await window.neos.openSystemSettings(pane);
     if (!result.ok) throw new Error(result.error);
   });
   return button;
+}
+
+/** @param {string} key */
+function isMacHintDismissed(key) {
+  try { return localStorage.getItem(`neos75-mac-hint-${key}`) === "1"; } catch { return false; }
+}
+/** @param {string} key */
+function dismissMacHint(key) {
+  try { localStorage.setItem(`neos75-mac-hint-${key}`, "1"); } catch { /* ignore */ }
+}
+
+function macNeedsAttention(probe, providers) {
+  if (!probe || !probe.helperReady) return false;
+  const perms = probe.permissions || {};
+  return perms.accessibility === false
+    || perms.input_monitoring === false
+    || providers?.audio?.state === "permission_denied";
+}
+
+function renderMacScreenHint() {
+  const bar = $("#mac-screen-hint");
+  if (!bar) return;
+  if (window.neos?.platform !== "darwin" || !macProbe?.helperReady || S.info?.shots) {
+    bar.classList.add("hidden");
+    return;
+  }
+  const pageNames = new Set((S.pages || []).map(p => String(p.name || p.entry || "").split("?")[0]));
+  const providers = S.status?.providers;
+  const hasAudioPage = [...pageNames].some(n => MAC_AUDIO_PAGES.has(n));
+
+  /** @type {{ key: string, pane: PrivacyPane, warn?: boolean, text: string } | null} */
+  let hint = null;
+  if (hasAudioPage && providers?.audio?.state === "permission_denied" && !isMacHintDismissed("audio_capture")) {
+    hint = {
+      key: "audio_capture",
+      pane: "audio_capture",
+      warn: true,
+      text: "「系统音频采集」未开启，Hi-Fi 播放器页无法获取 24 段实时频谱。",
+    };
+  }
+
+  if (!hint) {
+    bar.classList.add("hidden");
+    bar.replaceChildren();
+    return;
+  }
+  bar.className = `mac-ctx-bar${hint.warn ? " warn" : ""}`;
+  const copy = el("div", "mac-ctx-copy");
+  copy.append(el("span", "mac-ctx-dot"), el("span", null, hint.text));
+  const actions = el("div", "mac-ctx-actions");
+  const openBtn = privacyButton(hint.pane, "开启权限", { request: true });
+  const closeBtn = el("button", "pill ghost round", "×");
+  closeBtn.type = "button";
+  closeBtn.title = "不再提示";
+  closeBtn.setAttribute("aria-label", "不再提示");
+  closeBtn.onclick = () => {
+    dismissMacHint(hint.key);
+    renderMacScreenHint();
+  };
+  actions.append(openBtn, closeBtn);
+  bar.replaceChildren(copy, actions);
+}
+
+function renderMacSetupDialog() {
+  const dlg = /** @type {HTMLDialogElement | null} */ ($("#mac-setup-dialog"));
+  const rowsWrap = $("#ms-rows");
+  if (!dlg || !rowsWrap) return;
+  const perms = macProbe?.permissions || {};
+  const providers = S.status?.providers;
+  const audioDenied = providers?.audio?.state === "permission_denied";
+  const audioRunning = providers?.audio?.state === "running" || perms.audio_capture === true;
+
+  /** @type {Array<{ pane: PrivacyPane, title: string, tag: string, desc: string, granted: boolean, autoOnUse?: boolean }>} */
+  const items = [
+    {
+      pane: "accessibility",
+      title: "自定义旋钮快捷键",
+      tag: "辅助功能",
+      desc: "旋钮触发自定义键盘快捷键，或按需拦截系统媒体键。",
+      granted: perms.accessibility === true,
+    },
+    {
+      pane: "input_monitoring",
+      title: "音量旋钮与双旋钮按下手势",
+      tag: "输入监控",
+      desc: "在本机自定义音量旋钮旋转及双旋钮按压动作。",
+      granted: perms.input_monitoring === true,
+    },
+    {
+      pane: "audio_capture",
+      title: "24 段实时音频频谱",
+      tag: "系统音频采集",
+      desc: "切换到 Hi-Fi 播放器页时由系统自动提示，无需提前设置。",
+      granted: audioRunning,
+      autoOnUse: !audioRunning && !audioDenied,
+    },
+  ];
+
+  rowsWrap.replaceChildren(...items.map(item => {
+    const row = el("div", "ms-row");
+    const info = el("div");
+    const title = el("div", "ms-row-title");
+    title.append(document.createTextNode(item.title), el("span", "chip", item.tag));
+    info.append(title, el("div", "ms-row-desc", item.desc));
+    let right;
+    if (item.granted) {
+      right = el("span", "ms-done-badge", "已开启 ✓");
+    } else if (item.autoOnUse) {
+      right = el("span", "chip", "使用时提示");
+    } else {
+      right = privacyButton(item.pane, "开启权限", { request: true });
+    }
+    row.append(info, right);
+    return row;
+  }));
+
+  if (S.systemMedia) {
+    const row = el("div", "ms-row");
+    const info = el("div");
+    const title = el("div", "ms-row-title");
+    title.append(el("span", null, "系统媒体信息"), el("span", "chip", "可选"));
+    info.append(title, el("div", "ms-row-desc", "读取所有播放器，一次启用即可，不必逐项授权。"));
+    let right;
+    if (S.systemMedia.installed) {
+      right = el("span", "ms-done-badge", "已启用 ✓");
+    } else {
+      right = el("button", "pill", "启用");
+      right.type = "button";
+      right.onclick = () => act(async () => {
+        S.systemMedia = await api("POST", "/api/media/system", {});
+        if (S.systemMedia?.installed) toast("已启用系统媒体信息");
+        renderMacSetupDialog();
+        renderMacPermissions();
+        void refreshMacProviders();
+      });
+    }
+    row.append(info, right);
+    rowsWrap.append(row);
+  }
+}
+
+function openMacSetupDialog() {
+  const dlg = /** @type {HTMLDialogElement | null} */ ($("#mac-setup-dialog"));
+  if (!dlg || window.neos?.platform !== "darwin") return;
+  renderMacSetupDialog();
+  if (!dlg.open) dlg.showModal();
+}
+
+async function finishMacOnboarding() {
+  const dlg = /** @type {HTMLDialogElement | null} */ ($("#mac-setup-dialog"));
+  if (dlg?.open) dlg.close();
+  if (S.appSettings && !S.appSettings.macOnboardingDone) {
+    try {
+      S.appSettings = await window.neos.setAppSettings({ macOnboardingDone: true });
+    } catch { /* ignore */ }
+  }
+}
+
+function wireMacSetupDialog() {
+  const dlg = /** @type {HTMLDialogElement | null} */ ($("#mac-setup-dialog"));
+  if (!dlg) return;
+  $("#ms-x").onclick = () => { void finishMacOnboarding(); };
+  $("#ms-skip").onclick = () => { void finishMacOnboarding(); };
+  $("#ms-start").onclick = () => { void finishMacOnboarding(); };
+  dlg.addEventListener("cancel", () => { void finishMacOnboarding(); });
 }
 
 function macRuntimeState(pane, probe, providers) {
@@ -1375,13 +2041,15 @@ function macRuntimeState(pane, probe, providers) {
     permission_denied: "系统拒绝访问", device_error: "设备读取失败", unavailable: "服务不可用",
     unsupported: "当前系统不支持", not_running: "播放器未运行" };
   if (pane === "automation" && media?.state === "ok" && media.source) {
-    if (media.source === "com.apple.Music") return "Apple Music";
-    if (media.source === "com.spotify.client") return "Spotify";
-    return media.source;
+    return media.app || MAC_MEDIA_SOURCES[media.source] || media.source;
   }
   if (!probe.helperReady) return "Helper 未就绪";
   if (pane === "input_monitoring") return probe.knobHelper ? "屏幕旋钮固件转动免权限" : "旋钮监听不可用";
-  if (pane === "accessibility") return probe.permissions?.post_events ? "可发送快捷键" : "快捷键发送未就绪";
+  if (pane === "accessibility") {
+    if (probe.mainAccessibility === true && !probe.permissions?.accessibility)
+      return "主程序已授权，Helper 未继承（请移除重加后重启）";
+    return probe.permissions?.post_events ? "可发送快捷键" : "无法发送快捷键";
+  }
   if (providers?.mac_helper_ready === false) return "服务未找到 Helper";
   if (pane === "automation") return states[media?.native_state] || "Apple Music / Spotify";
   if (!probe.coreAudioTapSupported) return "需要 macOS 14.2 或更高版本";
@@ -1394,10 +2062,13 @@ let macProbe = null, macProviderTimer = null, macProviderRequest = null;
 function refreshMacProviders() {
   if (S.view !== "settings" || document.hidden || !S.base) return;
   if (macProviderRequest) return macProviderRequest;
-  macProviderRequest = api("GET", "/api/status").then(status => {
-    if (S.status) S.status.providers = status.providers;
-    else S.status = status;
-  }).catch(() => {
+  macProviderRequest = Promise.all([
+    api("GET", "/api/status").then(status => {
+      if (S.status) S.status.providers = status.providers;
+      else S.status = status;
+    }),
+    api("GET", "/api/media/system").then(system => { S.systemMedia = system; }).catch(() => { /* macOS only */ }),
+  ]).catch(() => {
     if (S.status) S.status.providers = null;
   }).finally(() => {
     macProviderRequest = null;
@@ -1406,10 +2077,47 @@ function refreshMacProviders() {
   return macProviderRequest;
 }
 
+function applyMacProbeUpdate(probe) {
+  macProbe = probe;
+  renderMacPermissions();
+  renderMacScreenHint();
+  renderMacSetupDialog();
+  if (S.view === "knobs" && typeof renderKb === "function" && typeof KB !== "undefined" && KB.state) {
+    renderKb();
+  }
+}
+
+let macOnboardingChecked = false;
+async function probeMacPermissions({ maybeOnboard = false } = {}) {
+  if (window.neos?.platform !== "darwin") return;
+  try {
+    const probe = await window.neos.platformCapabilities();
+    applyMacProbeUpdate(probe);
+    if (maybeOnboard && !macOnboardingChecked) {
+      macOnboardingChecked = true;
+      const done = Boolean(S.appSettings?.macOnboardingDone);
+      if (!done && !S.info?.shots && probe.helperReady) {
+        const missing = probe.permissions?.accessibility === false || probe.permissions?.input_monitoring === false;
+        if (missing) {
+          setTimeout(() => { openMacSetupDialog(); }, 450);
+        } else if (probe.permissions?.accessibility === true && probe.permissions?.input_monitoring === true) {
+          void window.neos.setAppSettings({ macOnboardingDone: true }).then(s => { S.appSettings = s; }).catch(() => {});
+        }
+      }
+    }
+  } catch (e) {
+    applyMacProbeUpdate({ platform: "darwin", helperReady: false, error: errMessage(e) });
+  }
+}
+
 function renderMacPermissions() {
-  if (!macProbe || S.view !== "settings") return;
-  const list = $("#s-mac-perms");
+  renderMacScreenHint();
+  const panel = $("#s-mac-panel");
+  if (!macProbe || !panel) return;
   const providers = S.status?.providers;
+  panel.classList.toggle("needs-attention", macNeedsAttention(macProbe, providers));
+  if (S.view !== "settings") return;
+  const list = $("#s-mac-perms");
   for (const [pane, title, purpose] of MAC_PERMISSIONS) {
     let row = list.querySelector(`[data-pane="${pane}"]`);
     if (!row) {
@@ -1419,8 +2127,8 @@ function renderMacPermissions() {
       copy.append(el("small", null, purpose));
       const states = el("div", "mac-states");
       states.append(el("span", "mac-state"), el("span", "mac-state"));
-      const button = privacyButton(pane, "前往系统设置");
-      button.setAttribute("aria-label", `前往系统设置：${title}`);
+      const button = privacyButton(pane, "开启权限", { request: true });
+      button.setAttribute("aria-label", `开启权限：${title}`);
       row.append(copy, states, button);
       list.append(row);
     }
@@ -1440,7 +2148,75 @@ function renderMacPermissions() {
     if (system.textContent !== grant) system.textContent = grant;
     if (runtime.textContent !== feature) runtime.textContent = feature;
     runtime.title = macProbe.error || "";
+    const btn = row.children[row.children.length - 1];
+    if (btn) {
+      const wantGranted = permission === true;
+      btn.className = wantGranted ? "pill ghost" : "pill";
+      const btnText = wantGranted ? "查看设置" : "开启权限";
+      if (btn.textContent !== btnText) btn.textContent = btnText;
+      btn.setAttribute("aria-label", `${btnText}：${title}`);
+      btn.onclick = () => act(async () => {
+        if (!wantGranted) {
+          await openMacPermissionGuide(pane);
+          return;
+        }
+        const result = await window.neos.openSystemSettings(pane);
+        if (!result.ok) throw new Error(result.error);
+      });
+    }
   }
+  renderSystemMediaRow(providers);
+}
+
+/**
+ * Optional system media source: reads every player through the packaged adapter, once enabled.
+ * @param {Record<string, any> | undefined} providers
+ */
+function renderSystemMediaRow(providers) {
+  const list = $("#s-mac-extra");
+  if (!list) return;
+  let row = /** @type {HTMLElement | null} */ (list.querySelector('[data-pane="system_media"]'));
+  if (!row) {
+    row = el("div", "mac-perm-row");
+    row.dataset.pane = "system_media";
+    const copy = el("div");
+    const title = el("div", "mac-perm-title");
+    title.append(el("span", null, "系统媒体信息"), el("span", "chip", "可选"));
+    copy.append(title, el("small", null, "读取所有播放器的曲目与进度，启用后不必再按播放器授权。"));
+    const states = el("div", "mac-states");
+    states.append(el("span", "mac-state"), el("span", "mac-state"));
+    const button = el("button", "pill", "启用");
+    button.type = "button";
+    row.append(copy, states, button);
+    list.append(row);
+  }
+  const installed = S.systemMedia?.installed === true;
+  const healthy = S.systemMedia?.healthy;
+  const media = providers?.media;
+  const [system, runtime] = /** @type {HTMLElement[]} */ ([...row.querySelectorAll(".mac-state")]);
+  system.className = "mac-state" + (installed ? (healthy === false ? " warn" : " good") : "");
+  system.textContent = installed
+    ? (healthy === false ? "系统 · 已启用，自检未通过" : "系统 · 已启用")
+    : "系统 · 未启用";
+  runtime.textContent = installed
+    ? (media?.state === "ok" && media.app ? `功能 · 正在读取「${media.app}」` : "功能 · 等待播放器")
+    : "功能 · 回退 Apple Music / Spotify";
+  runtime.title = S.systemMedia?.path || "";
+  const button = /** @type {HTMLButtonElement} */ (row.children[row.children.length - 1]);
+  button.className = installed ? "pill ghost" : "pill";
+  button.textContent = installed ? "卸载" : "启用";
+  button.setAttribute("aria-label", installed ? "卸载系统媒体信息" : "启用系统媒体信息");
+  button.onclick = () => act(async () => {
+    button.disabled = true;
+    try {
+      S.systemMedia = installed ? await api("DELETE", "/api/media/system") : await api("POST", "/api/media/system", {});
+      toast(installed ? "已关闭系统媒体信息" : "已启用系统媒体信息");
+      renderMacPermissions();
+      void refreshMacProviders();
+    } finally {
+      button.disabled = false;
+    }
+  });
 }
 
 async function refreshMacPermissions() {
@@ -1453,11 +2229,11 @@ async function refreshMacPermissions() {
   try {
     const [probe] = await Promise.all([window.neos.platformCapabilities(), refreshMacProviders()]);
     macProbe = probe;
-  } catch (e) { macProbe = { helperReady: false, error: errMessage(e) }; }
+  } catch (e) { macProbe = { platform: "darwin", helperReady: false, error: errMessage(e) }; }
   finally {
     refresh.disabled = false;
     refresh.textContent = "刷新状态";
-    renderMacPermissions();
+    applyMacProbeUpdate(macProbe);
   }
 }
 
@@ -2138,6 +2914,7 @@ function showView(name) {
   if (!VIEWS.includes(name)) name = "keys";
   S.view = name;
   if (macProviderTimer) { clearInterval(macProviderTimer); macProviderTimer = null; }
+  if (macGrantPollTimer) { clearInterval(macGrantPollTimer); macGrantPollTimer = null; }
   if (name === "settings" && window.neos?.platform === "darwin")
     macProviderTimer = setInterval(refreshMacProviders, 5000);
   localStorage.setItem("view", name);
@@ -2250,7 +3027,15 @@ function wire() {
   $("#d-save-page5").onclick = () => {
     const d = S.drawer;
     const opts = (d && d.options) || {};
-    openPage5Dialog({ path: opts.src || "", fit: opts.fit, speed: opts.speed, fps: opts.fps });
+    openPage5Dialog({
+      path: opts.src || "",
+      fit: opts.fit,
+      speed: opts.speed,
+      fps: opts.fps,
+      zoom: opts.zoom,
+      cx: opts.cx,
+      cy: opts.cy,
+    });
   };
   $("#d-remove").onclick = async () => { if (S.drawer && (await removePage(S.drawer.index))) closeDrawer(); };
   $("#d-file").onclick = () => S.drawer && window.neos.showItem(S.drawer.widget.path);
@@ -2355,8 +3140,14 @@ function wire() {
   $("#s-interval").onchange = e => saveSetting({ interval: Number(e.target.value) });
   $("#s-quality").onchange = e => saveSetting({ quality: Number(e.target.value) });
   $("#s-mac-refresh").onclick = refreshMacPermissions;
+  $("#s-mac-guide").onclick = () => openMacSetupDialog();
+  wireMacSetupDialog();
+  if (window.neos?.onMacPermissionsUpdated) {
+    window.neos.onMacPermissionsUpdated(probe => applyMacProbeUpdate(probe));
+  }
   if (window.neos?.platform === "darwin") window.addEventListener("focus", () => {
     if (S.view === "settings") void refreshMacPermissions();
+    else void probeMacPermissions();
   });
   $("#s-add-dir").onclick = async () => {
     const dir = await window.neos.pickFolder();
@@ -2482,6 +3273,7 @@ window.__shots = {
   }
   applyArt();
   wire();
+  if (window.neos?.platform === "darwin") void probeMacPermissions({ maybeOnboard: true });
   if (S.info.updateInfo) renderUpdateState(S.info.updateInfo);
   if (S.info.updateProgress) renderUpdateProgress(S.info.updateProgress);
   if (S.info.justUpdated && S.info.version) toast(`已自动更新至 v${S.info.version}`);

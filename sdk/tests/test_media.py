@@ -352,7 +352,10 @@ def test_service_page5_upload_and_flash_lock_guard(tmp_path: Path, monkeypatch: 
         assert "neos_media" in names
 
         gif = _save_gif(tmp_path / "svc.gif", count=3, duration_ms=90)
-        res = api.post("/api/screen/page5", {"path": str(gif), "fit": "cover", "quality": 82, "speed": 1.0})
+        res = api.post("/api/screen/page5", {
+            "path": str(gif), "fit": "cover", "quality": 82, "speed": 1.0,
+            "zoom": 1.5, "cx": 0.25, "cy": 0.75,
+        })
         assert res["ok"] is True and res["mode"] == "animated" and res["frames"] == 3
 
         # Alias /api/screen/gif works identically, and pauses/resumes an active runner seamlessly.
@@ -396,3 +399,49 @@ def test_service_page5_upload_and_flash_lock_guard(tmp_path: Path, monkeypatch: 
     finally:
         svc.shutdown()
         thread.join(10)
+
+
+def _quadrant_image(w: int = 400, h: int = 400) -> Image.Image:
+    """4-quadrant test image: TL red, TR green, BL blue, BR yellow."""
+    img = Image.new("RGB", (w, h))
+    draw = ImageDraw.Draw(img)
+    hw, hh = w // 2, h // 2
+    draw.rectangle((0, 0, hw - 1, hh - 1), fill=(255, 0, 0))
+    draw.rectangle((hw, 0, w - 1, hh - 1), fill=(0, 255, 0))
+    draw.rectangle((0, hh, hw - 1, h - 1), fill=(0, 0, 255))
+    draw.rectangle((hw, hh, w - 1, h - 1), fill=(255, 255, 0))
+    return img
+
+
+def test_fit_image_crop_zoom_and_focal_point() -> None:
+    from neos75screen.imaging import fit_image
+
+    src = _quadrant_image(400, 400)
+    tl = fit_image(src, (100, 100), "cover", zoom=2.0, cx=0.0, cy=0.0).getpixel((50, 50))
+    tr = fit_image(src, (100, 100), "cover", zoom=2.0, cx=1.0, cy=0.0).getpixel((50, 50))
+    bl = fit_image(src, (100, 100), "cover", zoom=2.0, cx=0.0, cy=1.0).getpixel((50, 50))
+    br = fit_image(src, (100, 100), "cover", zoom=2.0, cx=1.0, cy=1.0).getpixel((50, 50))
+    assert tl[0] > 230 and tl[1] < 25 and tl[2] < 25
+    assert tr[1] > 230 and tr[0] < 25 and tr[2] < 25
+    assert bl[2] > 230 and bl[0] < 25 and bl[1] < 25
+    assert br[0] > 230 and br[1] > 230 and br[2] < 25
+
+
+def test_media_source_and_stock_media_honor_crop_params(tmp_path: Path) -> None:
+    import io
+
+    img_path = tmp_path / "quad.png"
+    _quadrant_image(480, 360).save(img_path, format="PNG")
+
+    widget = library.resolve([f"neos_media?src={img_path.as_posix()}&full=1&pill=0&zoom=2&cx=1&cy=0"])[0]
+    source = media_source.MediaSource(widget, img_path)
+    assert source.zoom == 2.0 and source.cx == 1.0 and source.cy == 0.0
+    frame, _, _ = source.current(1.0, "Page 7")
+    r, g, b = frame.getpixel((240, 180))
+    assert g > 230 and r < 25 and b < 25
+
+    stock = media.prepare_stock_media(img_path, size=(320, 320), fit="cover", zoom=2.0, cx=0.0, cy=1.0)
+    assert stock.frames == 1 and stock.width == 320 and stock.height == 320
+    decoded = Image.open(io.BytesIO(stock.stream[c.JPEG_STREAM_HEADER_SIZE:]))
+    sr, sg, sb = decoded.getpixel((160, 160))
+    assert sb > 220 and sr < 35 and sg < 35

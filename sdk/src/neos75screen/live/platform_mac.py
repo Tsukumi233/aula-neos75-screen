@@ -230,12 +230,33 @@ class MacAudioCapture:
 
 
 class MacMediaSource:
-    """Read already normalized seconds from the PID-targeted Apple Events helper."""
+    """Read normalized seconds from the helper: Apple Events per player, or the installed system source."""
     def run(self, stop, interval, publish):
-        stream = _JsonLines("media-watch", "--interval", str(interval))
-        try:
-            while not stop.is_set():
-                for row in stream.read(0.2):
-                    publish(row if row.get("has_media") else None, row["status"])
-        finally:
-            stream.close()
+        from . import system_media
+        while not stop.is_set():
+            system = system_media.enabled_dir()
+            signature = _media_signature(system)
+            args = ["media-watch", "--interval", str(interval)]
+            if system is not None:
+                args += ["--system-media", str(system)]
+            stream = _JsonLines(*args)
+            try:
+                while not stop.is_set():
+                    for row in stream.read(0.2):
+                        publish(row if row.get("has_media") else None, row["status"])
+                    if _media_signature(system_media.enabled_dir()) != signature:
+                        break  # installed or removed while watching: restart with the new set
+            finally:
+                stream.close()
+            if not stop.is_set():
+                stop.wait(0.5)
+
+
+def _media_signature(directory):
+    """Changes whenever the optional system media source is installed, removed or replaced."""
+    if directory is None:
+        return None
+    try:
+        return (str(directory), directory.stat().st_mtime_ns)
+    except OSError:
+        return None

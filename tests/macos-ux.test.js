@@ -7,6 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { execFileSync } = require("node:child_process");
 const { createDarwinAdapter } = require("../app/main/platform/darwin");
+const { createMacGuideController, resolveAppBundlePath } = require("../app/main/mac-guide");
 const { loadMain } = require("./main-harness");
 
 const root = path.resolve(__dirname, "..");
@@ -55,7 +56,47 @@ test("privacy links only open the four named macOS panes", async () => {
   assert.deepEqual(urls, Object.values(anchors).map(anchor => "x-apple.systempreferences:com.apple.preference.security?" + anchor));
 });
 
-test("preload delegates and main authorizes the calling frame for both IPC methods", async t => {
+test("requestSystemPermission prompts natively, registers the app, and enforces the allow-list", async () => {
+  const urls = [], helperCalls = [], axPrompts = [];
+  const adapter = createDarwinAdapter({
+    app: { isPackaged: true },
+    shell: { openExternal: async url => urls.push(url) },
+    systemPreferences: { isTrustedAccessibilityClient: prompt => { axPrompts.push(prompt); return false; } },
+    execFile(file, args, _opts, cb) {
+      helperCalls.push([file, args]);
+      setImmediate(cb, null, JSON.stringify({ ok: true, pane: args[1], granted: false, prompted: true }));
+    },
+  });
+  const paths = { repo: "/repo", resourcesPath: "/bundle", packaged: true };
+  assert.equal((await adapter.requestSystemPermission("https://evil.test", paths)).ok, false);
+  const axRes = await adapter.requestSystemPermission("accessibility", paths);
+  assert.deepEqual(axRes, { ok: true, granted: false, openedSettings: true });
+  assert.deepEqual(axPrompts, [true]);
+  const imRes = await adapter.requestSystemPermission("input_monitoring", paths);
+  assert.deepEqual(imRes, { ok: true, granted: false, openedSettings: true });
+  assert.deepEqual(helperCalls, [
+    [path.join("/bundle", "helpers/Neos75Helper"), ["request-permission", "accessibility"]],
+    [path.join("/bundle", "helpers/Neos75Helper"), ["request-permission", "input_monitoring"]],
+  ]);
+  assert.deepEqual(urls, [
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+  ]);
+});
+
+test("an Accessibility grant in the main process still needs a helper grant", async () => {
+  const adapter = createDarwinAdapter({
+    app: { isPackaged: true },
+    systemPreferences: { isTrustedAccessibilityClient: () => true },
+    execFile: (_file, _args, _opts, cb) => cb(new Error("helper timed out")),
+    shell: { openExternal: async () => {} },
+  });
+  const paths = { repo: "/repo", resourcesPath: "/bundle", packaged: true };
+  assert.deepEqual(await adapter.requestSystemPermission("accessibility", paths),
+    { ok: true, granted: false, openedSettings: true });
+});
+
+test("preload delegates and main authorizes the calling frame for all permission IPC methods", async t => {
   const h = loadMain();
   t.after(() => fs.rmSync(h.tempRoot, { recursive: true, force: true }));
   const frame = h.fakeWin.webContents.mainFrame;
@@ -64,19 +105,179 @@ test("preload delegates and main authorizes the calling frame for both IPC metho
   let bridge, senderFrame = {};
   vm.runInNewContext(read("app/preload.js"), { process: { platform: "win32" }, require: () => ({
     contextBridge: { exposeInMainWorld: (_, value) => { bridge = value; } },
-    ipcRenderer: { invoke: (ch, ...args) => h.handlers.get(ch)({ senderFrame }, ...args) },
+    ipcRenderer: {
+      invoke: (ch, ...args) => h.handlers.get(ch)({ senderFrame }, ...args),
+      on() {},
+    },
   }) });
   assert.match((await bridge.platformCapabilities()).error, /未授权/);
   assert.match((await bridge.openSystemSettings("automation")).error, /未授权/);
+  assert.match((await bridge.requestSystemPermission("accessibility")).error, /未授权/);
+  assert.match((await bridge.openPermissionGuide("accessibility")).error, /未授权/);
   senderFrame = frame;
   assert.deepEqual(await bridge.platformCapabilities(), { platform: "win32", helperReady: true });
   assert.equal((await bridge.openSystemSettings("automation")).error, "仅 macOS 支持打开系统隐私设置");
+  assert.equal((await bridge.requestSystemPermission("accessibility")).error, "仅 macOS 支持请求系统隐私授权");
+  assert.equal((await bridge.openPermissionGuide("accessibility")).error, "仅支持 macOS");
+});
+
+test("macOS floating guide resolves .app bundle, starts native drag, and closes when granted", async t => {
+  assert.equal(
+    resolveAppBundlePath("/Applications/Neos75Screen.app/Contents/MacOS/Neos75Screen", true, p => p === "/Applications/Neos75Screen.app"),
+    "/Applications/Neos75Screen.app",
+  );
+  assert.equal(resolveAppBundlePath("/tmp/electron", false, () => false), null);
+
+  const handlers = new Map();
+  const listeners = new Map();
+  const drags = [];
+  const pushed = [];
+  const updated = [];
+  let createdWin = null;
+  let axGranted = false;
+  let pendingProbe;
+
+  class FakeBrowserWindow {
+    constructor(opts) {
+      this.opts = opts;
+      this.destroyed = false;
+      this.visible = false;
+      this.events = new Map();
+      this.webContents = {
+        mainFrame: { id: 1 },
+        send: (ch, payload) => pushed.push([ch, payload]),
+        startDrag: optsDrag => drags.push(optsDrag),
+      };
+      createdWin = this;
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    getSize() { return [356, 486]; }
+    setPosition() {}
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    showInactive() { this.visible = true; }
+    setBackgroundColor() {}
+    on(evt, cb) { this.events.set(evt, cb); }
+    once(evt, cb) { this.events.set(evt, cb); }
+    async loadFile() { this.events.get("ready-to-show")?.(); }
+    close() { this.destroyed = true; this.events.get("closed")?.(); }
+  }
+
+  const fakeIcon = {
+    isEmpty: () => false,
+    resize: () => fakeIcon,
+    toDataURL: () => "data:image/png;base64,AA==",
+  };
+  const temp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "neos75-guide-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const fakeAppBundle = path.join(temp, "Neos75Screen.app");
+  fs.mkdirSync(fakeAppBundle);
+  const iconCalls = [];
+  let fileIconCalls = 0;
+  const controller = createMacGuideController({
+    BrowserWindow: FakeBrowserWindow,
+    ipcMain: {
+      handle: (ch, fn) => handlers.set(ch, fn),
+      on: (ch, fn) => listeners.set(ch, fn),
+    },
+    screen: {
+      getCursorScreenPoint: () => ({ x: 100, y: 100 }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+    },
+    app: {
+      isPackaged: true,
+      getFileIcon: async () => { fileIconCalls++; return fakeIcon; },
+      relaunch() {},
+      quit() {},
+    },
+    nativeImage: { createFromPath: file => { iconCalls.push(file); return fakeIcon; } },
+    shell: { showItemInFolder() {} },
+    platform: {
+      requestSystemPermission: async () => ({ ok: true, granted: axGranted, openedSettings: !axGranted }),
+      platformCapabilities: async () => pendingProbe || ({
+        platform: "darwin",
+        helperReady: true,
+        mainAccessibility: axGranted,
+        permissions: { accessibility: axGranted, input_monitoring: false },
+      }),
+      openSystemSettings: async () => ({ ok: true }),
+    },
+    appDir: path.join(root, "app"),
+    execPath: path.join(fakeAppBundle, "Contents", "MacOS", "Neos75Screen"),
+    getPaths: () => ({ repo: root, resourcesPath: root, packaged: false }),
+    getTheme: () => ({ id: "hades", bg: "#08090b" }),
+    onPermissionsUpdated: p => updated.push(p),
+  });
+
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  t.after(() => controller.close());
+  assert.equal((await controller.open("https://evil.test")).ok, false);
+  const openRes = await controller.open("accessibility");
+  assert.deepEqual(openRes, { ok: true, granted: false, openedSettings: true, guideOpened: true });
+  assert.ok(createdWin && createdWin.visible);
+  assert.equal(updated.length, 1);
+
+  // Unauthorized sender rejected
+  assert.equal(await handlers.get("mac-guide:state")({ sender: {}, senderFrame: {} }), null);
+  const state = await handlers.get("mac-guide:state")({
+    sender: createdWin.webContents,
+    senderFrame: createdWin.webContents.mainFrame,
+  });
+  assert.equal(state.pane, "accessibility");
+  assert.equal(state.granted, false);
+  assert.equal(state.theme, "hades");
+
+  assert.equal(fileIconCalls, 0, "the native large file-icon request traps on macOS");
+  assert.deepEqual(iconCalls, [path.join(root, "app", "assets", "ring.png")]);
+  assert.ok(state.canDrag);
+  const event = { sender: createdWin.webContents, senderFrame: createdWin.webContents.mainFrame };
+  listeners.get("mac-guide:start-drag")(event);
+  assert.deepEqual(drags, [{ file: fakeAppBundle, icon: fakeIcon }]);
+  const preload = path.basename(createdWin.opts.webPreferences.preload);
+  assert.ok(require("../app/package.json").build.files.includes(preload));
+
+  // Already granted skips opening the guide
+  axGranted = true;
+  const grantedRes = await controller.open("accessibility");
+  assert.deepEqual(grantedRes, { ok: true, granted: true, openedSettings: false, guideOpened: false });
+  assert.equal(createdWin.isDestroyed(), true);
+
+  axGranted = false;
+  // Close while the native probe is in flight.
+  await controller.open("input_monitoring");
+  let finishProbe;
+  pendingProbe = new Promise(resolve => { finishProbe = resolve; });
+  t.mock.timers.tick(1200);
+  controller.close();
+  const count = updated.length;
+  finishProbe({ helperReady: true, permissions: { input_monitoring: true } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(updated.length, count);
+  pendingProbe = null;
+  await controller.open("audio_capture");
+  t.mock.timers.tick(5000);
+  assert.equal(createdWin.isDestroyed(), false);
+  controller.close();
 });
 
 // The renderer uses only these DOM operations for the cards. Run the actual event handlers in a VM.
 class Element {
-  constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.textContent = ""; }
+  constructor(tag) {
+    this.tag = tag; this.children = []; this.dataset = {}; this.textContent = ""; this.classes = new Set();
+    this.classList = {
+      add: (...c) => c.forEach(x => this.classes.add(x)),
+      remove: (...c) => c.forEach(x => this.classes.delete(x)),
+      toggle: (c, force) => {
+        const on = force === undefined ? !this.classes.has(c) : Boolean(force);
+        if (on) this.classes.add(c); else this.classes.delete(c);
+        return on;
+      },
+      contains: c => this.classes.has(c),
+    };
+  }
   append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = [...nodes]; }
   setAttribute(key, value) { this[key] = value; }
   *nodes() {
     yield this;
@@ -89,15 +290,16 @@ class Element {
 
 function renderer(platform) {
   const list = new Element("div");
+  const panel = new Element("section");
   const context = vm.createContext({
     document: { documentElement: { dataset: {} }, createElement: tag => new Element(tag),
-      querySelector: selector => selector === "#s-mac-perms" ? list : null },
+      querySelector: selector => selector === "#s-mac-perms" ? list : selector === "#s-mac-panel" ? panel : null },
     window: { matchMedia: () => ({}), neos: { platform, info: () => new Promise(() => {}) } },
     structuredClone,
   });
   for (const name of ["troubleshoot", "keyboard", "app"]) vm.runInContext(read(`app/renderer/${name}.js`), context);
   const run = code => vm.runInContext(code, context);
-  return { run, context, kb: run("KB"), list };
+  return { run, context, kb: run("KB"), list, panel };
 }
 
 test("shortcut recorder distinguishes Command from Windows, including modified Escape", () => {
@@ -129,7 +331,7 @@ test("knob UI confirms exact writes, reloads both models, preserves conflicts an
   const button = (tree, text) => [...tree.nodes()].find(e => e.tag === "button" && e.text.startsWith(text));
   let tree = draw();
   assert.doesNotMatch(tree.text, /仅支持 Windows/);
-  for (const text of ["VIA 增强旋钮模式", "非独占", "输入监控设置", "辅助功能设置", "实验性系统媒体键拦截"])
+  for (const text of ["VIA 增强旋钮模式", "非独占", "开启输入监控", "开启辅助功能", "实验性系统媒体键拦截"])
     assert.ok(tree.text.includes(text), text);
   assert.equal(button(tree, "启用 VIA 增强模式").disabled, true);
   assert.match(tree.text, /启用需要 Neos75Helper/);
@@ -202,7 +404,7 @@ test("FAQ and diagnostics cover the native macOS backends", () => {
   const { run } = renderer("darwin");
   const faq = run('FAQ_ITEMS.find(i => i.id === "macos").points.join(" ")');
   for (const term of ["DFU", "无损还原", "Electron", "GPU", "14.2", "24 段", "Apple Music / Spotify",
-    "/api/media/now-playing", "VIA 增强", "xattr -cr", "macOS 系统能力与权限"]) assert.ok(faq.includes(term), term);
+    "/api/media/now-playing", "VIA 增强", "xattr -cr", "macOS 系统权限"]) assert.ok(faq.includes(term), term);
   const report = run('buildDiagnosticReport({status:{render_backend:"electron", providers:{audio:{backend:"core_audio_tap",state:"running"},media:{source:"external",state:"ok"},mac_helper_ready:false}}})');
   for (const line of ["渲染后端: electron", "音频: core_audio_tap | 状态: running", "媒体来源: external | 状态: ok", "macOS Helper: 未就绪"])
     assert.ok(report.includes(line), line);

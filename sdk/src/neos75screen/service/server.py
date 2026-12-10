@@ -53,10 +53,11 @@ class Service:
     """The HTTP server plus the engine; `serve_forever` blocks until `shutdown`."""
 
     def __init__(self, engine: Engine, port: int = DEFAULT_PORT, token: str | None = None,
-                 discovery: Path | None = None) -> None:
+                 discovery: Path | None = None, poll_interval: float = 0.05) -> None:
         self.engine = engine
         self.token = token or secrets.token_urlsafe(24)
         self.discovery = discovery
+        self.poll_interval = poll_interval
         try:
             self.httpd = _HTTPServer(("127.0.0.1", port), _handler(self))
         except OSError:
@@ -91,7 +92,7 @@ class Service:
     def serve_forever(self) -> None:
         self.write_discovery()
         try:
-            self.httpd.serve_forever(poll_interval=0.25)
+            self.httpd.serve_forever(poll_interval=self.poll_interval)
         finally:
             self.remove_discovery()
 
@@ -118,6 +119,19 @@ class Service:
                 return e.set_now_playing(body)
             if method == "DELETE":
                 return e.clear_now_playing()
+        if path == "/api/media/system":
+            if method == "GET":
+                return e.system_media_status()
+            if method == "DELETE":
+                return e.uninstall_system_media()
+            if method == "POST":
+                source = body.get("source") if isinstance(body, dict) else None
+                if source is not None and not isinstance(source, str):
+                    raise ApiError(400, "source 必须是路径")
+                try:
+                    return e.install_system_media(source or None)
+                except (RuntimeError, ValueError) as exc:
+                    raise ApiError(409, str(exc)) from exc
         if path == "/api/render/bridge":
             if method == "POST":
                 render.register_bridge(_field(body, "url", str), _field(body, "token", str), body.get("capabilities"))
@@ -207,6 +221,9 @@ class Service:
                     max_fps=float(b["max_fps"]) if b.get("max_fps") is not None else None,
                     start_s=float(b["start_s"]) if b.get("start_s") is not None else 0.0,
                     max_duration_s=float(b["max_duration_s"]) if b.get("max_duration_s") is not None else 15.0,
+                    zoom=float(b["zoom"]) if b.get("zoom") is not None else 1.0,
+                    cx=float(b["cx"]) if b.get("cx") is not None else 0.5,
+                    cy=float(b["cy"]) if b.get("cy") is not None else 0.5,
                 )
             except (FileNotFoundError, ValueError, TypeError) as exc:
                 raise ApiError(400, str(exc)) from exc

@@ -264,6 +264,31 @@ def cmd_shutdown(args: argparse.Namespace) -> None:
     _out(args, result, "已请求停止服务")
 
 
+def cmd_media(args: argparse.Namespace) -> None:
+    """Optional macOS system media source: install, uninstall or show its state."""
+    from ..live import system_media
+    api = _client(required=False)
+    action = args.media_action
+    try:
+        if action == "status":
+            data = api.get("/api/media/system") if api is not None else system_media.status()
+        elif api is not None:
+            data = api.post("/api/media/system", {"source": args.source} if args.source else {}) \
+                if action == "install" else api.delete("/api/media/system")
+        else:
+            data = system_media.install(args.source) if action == "install" else system_media.uninstall()
+    except (RuntimeError, ValueError) as exc:
+        raise CliError(str(exc), EXIT_ERROR) from exc
+    if not data.get("installed"):
+        text = "系统媒体信息：未启用（媒体源回退 Apple Music / Spotify）"
+    elif data.get("healthy") is False:
+        text = "系统媒体信息：已启用，但自检未通过（运行时回退 Apple Music / Spotify）"
+    else:
+        version = f" {data['version']}" if data.get("version") else ""
+        text = f"系统媒体信息：已启用{version}（读取所有播放器）"
+    _out(args, data, text)
+
+
 def cmd_settings(args: argparse.Namespace) -> None:
     api = _client(required=False)
     changes = {}
@@ -840,6 +865,18 @@ def _parser() -> argparse.ArgumentParser:
                                  "ctrl+z | set screen.hold_cw run C:/app.exe | reset [screen.cw] | on | off")
     ko.add_argument("action", nargs="?", default="show", choices=["show", "set", "reset", "on", "off"])
     ko.add_argument("items", nargs="*")
+    md = sub.add_parser("media", parents=[common],
+                        help="macOS 可选系统媒体信息：status | install | uninstall（读取所有播放器）")
+    md_sub = md.add_subparsers(dest="media_cmd", required=True)
+    md_status = md_sub.add_parser("status", parents=[common], help="是否已启用系统媒体信息")
+    md_status.set_defaults(func=cmd_media, media_action="status")
+    md_install = md_sub.add_parser("install", parents=[common],
+                                   help="安装随包的系统媒体组件并自检（启用后无需按播放器授权）")
+    md_install.add_argument("--source", help="从该目录安装（默认使用随包的 media-remote）")
+    md_install.set_defaults(func=cmd_media, media_action="install")
+    md_remove = md_sub.add_parser("uninstall", parents=[common],
+                                  help="卸载系统媒体信息，回退 Apple Music / Spotify")
+    md_remove.set_defaults(func=cmd_media, media_action="uninstall")
     lg = add("log", cmd_log, "recent service log")
     lg.add_argument("--lines", type=int, default=40)
 

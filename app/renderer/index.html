@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; img-src 'self' file: data: http://127.0.0.1:*; connect-src http://127.0.0.1:*; style-src 'self' file: 'unsafe-inline'; font-src 'self' file:">
+      content="default-src 'self'; script-src 'self'; img-src 'self' file: data: http://127.0.0.1:*; media-src 'self' file: http://127.0.0.1:*; connect-src http://127.0.0.1:*; style-src 'self' file: 'unsafe-inline'; font-src 'self' file:">
 <title>Neos75</title>
 <script src="theme-init.js"></script>
 <link rel="stylesheet" href="../../design/vendor/misans/Normal/MiSans.min.css">
@@ -147,6 +147,7 @@
 
         <div class="content" id="content">
           <div class="diag-card hidden" id="screen-diag"></div>
+          <div class="mac-ctx-bar hidden" id="mac-screen-hint" role="status" aria-live="polite"></div>
           <section class="cycle-section">
             <div class="section-head">
               <div>
@@ -343,10 +344,14 @@
         <section class="panel narrow-panel mac-panel hidden" id="s-mac-panel" aria-labelledby="s-mac-title">
           <div class="update-head">
             <h3 id="s-mac-title">macOS 系统权限</h3>
-            <button type="button" class="pill ghost" id="s-mac-refresh">刷新</button>
+            <div class="update-actions">
+              <button type="button" class="pill ghost" id="s-mac-guide">权限引导</button>
+              <button type="button" class="pill ghost" id="s-mac-refresh">刷新</button>
+            </div>
           </div>
-          <p class="dim">实时屏幕、改键与刷机免授权；以下仅用于音频频谱、电脑端旋钮和曲目读取。</p>
+          <p class="dim">屏幕显示、改键与刷机免授权；点「开启权限」会弹出置顶引导窗，可直接拖入系统设置。</p>
           <div id="s-mac-perms" aria-live="polite"></div>
+          <div id="s-mac-extra" aria-live="polite"></div>
         </section>
 
         <details class="panel narrow-panel settings-advanced">
@@ -409,7 +414,16 @@
     <div class="pill page-pill" id="d-label">Page 7</div>
     <button class="pill ghost round" id="d-close" title="关闭">×</button>
   </div>
-  <div class="bezel small"><div class="mirror"><img id="d-preview" alt=""><div class="loading" id="d-loading"></div></div></div>
+  <div class="bezel small"><div class="mirror"><img id="d-preview" alt=""><div class="loading" id="d-loading"></div><div class="crop-stage hidden" id="d-crop-stage"></div></div></div>
+  <div class="crop-bar hidden" id="d-crop-bar">
+    <div class="crop-row">
+      <span class="crop-lbl">裁剪</span>
+      <input type="range" class="crop-slider" id="d-crop-zoom" min="1" max="4" step="0.05" value="1" aria-label="裁剪缩放">
+      <span class="crop-val" id="d-crop-val">1.00×</span>
+      <button type="button" class="pill ghost crop-reset" id="d-crop-reset">重置</button>
+    </div>
+    <div class="crop-hint dim" id="d-crop-hint">拖动画面调整位置，滚轮缩放，双击重置</div>
+  </div>
   <h3 id="d-title"></h3>
   <p class="dim" id="d-desc"></p>
   <div class="d-meta dim" id="d-meta"></div>
@@ -437,6 +451,18 @@
       <div class="file-row">
         <input class="field" id="p5-path" type="text" placeholder="请选择 GIF / WebP / APNG / MP4 / WebM / MOV / 图片">
         <button type="button" class="pill" id="p5-pick">选择文件…</button>
+      </div>
+    </div>
+    <div class="p5-crop-wrap hidden" id="p5-crop-wrap">
+      <div class="bezel small p5-bezel"><div class="p5-mirror"><div class="crop-stage" id="p5-crop-stage"></div></div></div>
+      <div class="crop-bar p5-crop-bar" id="p5-crop-bar">
+        <div class="crop-row">
+          <span class="crop-lbl">裁剪</span>
+          <input type="range" class="crop-slider" id="p5-crop-zoom" min="1" max="4" step="0.05" value="1" aria-label="Page 5 裁剪缩放">
+          <span class="crop-val" id="p5-crop-val">1.00×</span>
+          <button type="button" class="pill ghost crop-reset" id="p5-crop-reset">重置</button>
+        </div>
+        <div class="crop-hint dim" id="p5-crop-hint">320×320 裁剪框：拖动调整位置，滚轮缩放</div>
       </div>
     </div>
     <div class="p5-grid">
@@ -493,6 +519,21 @@
   <div class="p5-actions">
     <button type="button" class="pill" id="p5-cancel" autofocus>取消</button>
     <button type="button" class="pill primary" id="p5-submit">开始写入 Page 5</button>
+  </div>
+</dialog>
+
+<dialog class="mac-setup-dialog" id="mac-setup-dialog" aria-labelledby="ms-title">
+  <div class="p5-head">
+    <div>
+      <h3 id="ms-title">欢迎使用 Neos75 屏幕</h3>
+      <p class="dim">屏幕显示、改键与刷机已就绪；开启以下系统权限可解锁完整旋钮与频谱体验，随时可跳过。</p>
+    </div>
+    <button type="button" class="pill ghost round" id="ms-x" aria-label="关闭">×</button>
+  </div>
+  <div class="ms-rows" id="ms-rows" aria-live="polite"></div>
+  <div class="p5-actions">
+    <button type="button" class="pill ghost" id="ms-skip">以后再说</button>
+    <button type="button" class="pill primary" id="ms-start">开始使用</button>
   </div>
 </dialog>
 

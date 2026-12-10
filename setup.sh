@@ -37,6 +37,7 @@ fi
 if [ "$(uname -s)" = Darwin ]; then
     if xcode-select -p >/dev/null 2>&1 && xcrun --find swiftc >/dev/null 2>&1; then
         "$py" tools/build_mac_helper.py
+        "$py" tools/build_media_remote.py
     else
         echo "未找到 Xcode 命令行工具，已跳过原生 Helper。运行 xcode-select --install 后可重新执行本脚本。" >&2
     fi

@@ -206,8 +206,53 @@ func periodic(_ seconds: Double, _ snapshot: () -> JSON) throws {
     }
 }
 
+func requestPermission(_ pane: String) -> JSON {
+    switch pane {
+    case "accessibility":
+        let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        let ax = AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary)
+        let post = CGPreflightPostEventAccess() || CGRequestPostEventAccess()
+        return ["ok": true, "pane": pane, "granted": ax, "post_events": post, "prompted": true]
+    case "input_monitoring":
+        let granted = CGPreflightListenEventAccess() || CGRequestListenEventAccess()
+        return ["ok": true, "pane": pane, "granted": granted, "prompted": true]
+    case "audio_capture":
+        if #available(macOS 14.2, *) {
+            let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+            desc.isPrivate = true
+            desc.muteBehavior = .unmuted
+            var tap: AudioObjectID = 0
+            let status = AudioHardwareCreateProcessTap(desc, &tap)
+            if status == noErr && tap != 0 {
+                AudioHardwareDestroyProcessTap(tap)
+                return ["ok": true, "pane": pane, "granted": true, "prompted": true]
+            }
+            return ["ok": true, "pane": pane, "granted": false, "prompted": true, "os_status": Int(status)]
+        }
+        return ["ok": false, "pane": pane, "granted": false, "error": "需要 macOS 14.2 或更高版本"]
+    case "automation":
+        for id in ["com.apple.Music", "com.spotify.client"] {
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first else { continue }
+            let event = AE(eventClass: fourCC("core"), eventID: fourCC("getd"),
+                           targetDescriptor: AE(processIdentifier: app.processIdentifier),
+                           returnID: -1, transactionID: 0)
+            event.setParam(propertySpec("pnam"), forKeyword: fourCC("----"))
+            do {
+                let reply = try event.sendEvent(options: [.waitForReply, .canInteract], timeout: 3)
+                let err = reply.paramDescriptor(forKeyword: fourCC("errn"))?.int32Value ?? 0
+                return ["ok": true, "pane": pane, "granted": err == 0, "target": id, "prompted": true]
+            } catch let e as NSError {
+                return ["ok": true, "pane": pane, "granted": false, "target": id, "prompted": true, "code": e.code]
+            }
+        }
+        return ["ok": true, "pane": pane, "granted": false, "prompted": false]
+    default:
+        return ["ok": false, "pane": pane, "error": "未知权限项"]
+    }
+}
+
 func usage() -> Never {
-    fputs("Usage: Neos75Helper capabilities | sensors [--interval SEC] | media-watch [--interval SEC] | audio-tap | knob-listen [options] | action-send\n", stderr)
+    fputs("Usage: Neos75Helper capabilities | request-permission PANE | sensors [--interval SEC] | media-watch [--once | --interval SEC] [--system-media DIR] | audio-tap | knob-listen [options] | action-send\n", stderr)
     exit(2)
 }
 
@@ -215,16 +260,45 @@ func usage() -> Never {
 enum Neos75Helper {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
-        let interval: Double?
-        if args.count == 3, ["sensors", "media-watch"].contains(args[0]), args[1] == "--interval",
-           let value = Double(args[2]), value.isFinite && value > 0 { interval = value }
-        else if args.count == 1 || args.first == "knob-listen" { interval = nil }
-        else { usage() }
+        let reqPerm = args.first == "request-permission"
+        if reqPerm && args.count != 2 { usage() }
+        var once = false
+        var interval: Double?
+        var systemMedia: String?
+        if args.first == "media-watch" {
+            var index = 1
+            while index < args.count {
+                switch args[index] {
+                case "--once":
+                    once = true
+                    index += 1
+                case "--interval":
+                    guard index + 1 < args.count, let value = Double(args[index + 1]),
+                          value.isFinite, value > 0 else { usage() }
+                    interval = value
+                    index += 2
+                case "--system-media":
+                    guard index + 1 < args.count, args[index + 1].hasPrefix("/") else { usage() }
+                    systemMedia = args[index + 1]
+                    index += 2
+                default:
+                    usage()
+                }
+            }
+        } else if args.count == 3, args[0] == "sensors", args[1] == "--interval",
+                  let value = Double(args[2]), value.isFinite, value > 0 {
+            interval = value
+        } else if args.count == 1 || args.first == "knob-listen" || reqPerm {
+            interval = nil
+        } else {
+            usage()
+        }
 
-        watchSignals()
+        // One-shot permission commands must honor the parent's SIGTERM timeout during native calls.
+        if !reqPerm && args.first != "capabilities" { watchSignals() }
         // Only change pipe flags on streaming commands; an interactive shell shares its tty flags.
         var outputStat = stat()
-        if (args[0] == "knob-listen" || args[0] == "audio-tap" || args[0] == "media-watch" || interval != nil),
+        if (!once && (args[0] == "knob-listen" || args[0] == "audio-tap" || args[0] == "media-watch" || interval != nil)),
            fstat(STDOUT_FILENO, &outputStat) == 0, (outputStat.st_mode & S_IFMT) == S_IFIFO {
             _ = fcntl(STDOUT_FILENO, F_SETFL, fcntl(STDOUT_FILENO, F_GETFL) | O_NONBLOCK)
         }
@@ -233,9 +307,12 @@ enum Neos75Helper {
             case "action-send": try actionWorker()
             case "knob-listen": try listenKnobs(Array(args.dropFirst()))
             case "capabilities": try jsonLine(capabilities())
+            case "request-permission": try jsonLine(requestPermission(args[1]))
             case "sensors":
                 if let interval { try periodic(interval, sensors) } else { try jsonLine(sensors()) }
-            case "media-watch": try periodic(interval ?? 1, mediaSnapshot)
+            case "media-watch":
+                if once { try jsonLine(mediaOnceSnapshot(systemMedia)) }
+                else { try mediaWatch(interval ?? 1, systemMedia) }
             case "audio-tap":
                 if #available(macOS 14.2, *) { try audioTap() }
                 else { throw TapError("Core Audio process taps require macOS 14.2", "unsupported") }

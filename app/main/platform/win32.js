@@ -10,6 +10,7 @@ function createWindowsAdapter({ app, iconImage, execPath, appDir, execFileSync }
   return {
     platformCapabilities: async () => ({ platform: "win32", helperReady: true }),
     openSystemSettings: async () => ({ ok: false, error: "仅 macOS 支持打开系统隐私设置" }),
+    requestSystemPermission: async () => ({ ok: false, error: "仅 macOS 支持请求系统隐私授权" }),
     windowChromeOptions: colors => ({ titleBarStyle: "hidden", titleBarOverlay: overlay(colors) }),
     applyTitleBarTheme(win, colors) {
       win.setTitleBarOverlay(overlay(colors));

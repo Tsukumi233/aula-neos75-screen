@@ -8,24 +8,35 @@
      One widget, as many pages as pictures: `neos75 pages neos_photo?src=D:/a.jpg "neos_photo?src=D:/b.png&full=1"`. -->
 <html><head><meta charset="utf-8"><link rel="stylesheet" href="neos.css">
 <style>
-#pic { position: absolute; object-fit: cover; }
+#stage { position: absolute; overflow: hidden; background: #000; }
+#pic { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .empty { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box;
   border: 1px dashed rgba(255,255,255,.25); border-radius: 8px; color: #8c8c8c; font-size: 13px; text-align: center; }
 </style></head><body data-status="off">
 <script>
 const P = new URLSearchParams(location.search), full = P.get("full") === "1";
+const fit = P.get("fit") === "contain" ? "contain" : "cover";
+const zoom = Math.min(8, Math.max(1, parseFloat(P.get("zoom") || "1") || 1));
+const parsePos = k => { const r = P.get(k); if (r == null || r === "") return 0.5; const v = parseFloat(r); return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5; };
+const cx = parsePos("cx"), cy = parsePos("cy");
 if (P.get("pill") === "0") document.body.dataset.pill = "-200,-200";
 const box = full ? [0, 0, 480, 360] : [140, 20, 320, 320];
 if (!full) document.write('<img class="strip" src="../official/jpg/page5_bg.jpg">');
 const src = P.get("src");
 const place = e => Object.assign(e.style, {left: box[0] + "px", top: box[1] + "px", width: box[2] + "px", height: box[3] + "px"});
 if (src) {
+  const stage = document.createElement("div"); stage.id = "stage"; place(stage);
   const img = document.createElement("img"); img.id = "pic";
   const path = src.replace(/\\/g, "/");
   const local = encodeURI(path).replace(/[#?]/g, encodeURIComponent);
   img.src = /^[a-z]+:\/\//i.test(src) ? src : (path.startsWith("/") ? "file://" : "file:///") + local;
-  img.style.objectFit = P.get("fit") === "contain" ? "contain" : "cover";
-  place(img); document.body.appendChild(img);
+  img.style.objectFit = fit;
+  if (fit === "cover") {
+    const pos = `${cx * 100}% ${cy * 100}%`;
+    img.style.objectPosition = pos;
+    if (zoom > 1) { img.style.transform = `scale(${zoom})`; img.style.transformOrigin = pos; }
+  }
+  stage.appendChild(img); document.body.appendChild(stage);
 } else {
   const e = document.createElement("div"); e.className = "empty";
   e.innerHTML = "Your picture here<br>neos_photo?src=D:/pictures/a.jpg";

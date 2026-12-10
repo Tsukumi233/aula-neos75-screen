@@ -4,7 +4,7 @@
 // come from resources/design (NEOS75_ROOT), and user custom pages live in <dataDir>/design/custom (NEOS75_CUSTOM).
 // Flags: --fake (service with the fake screen), --hidden (start in the tray; used for autostart),
 //        --shots=DIR (take GUI screenshots into DIR and quit).
-const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, shell, clipboard, nativeTheme, net } = require("electron");
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, shell, clipboard, nativeTheme, net, systemPreferences, screen } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
@@ -15,11 +15,12 @@ const { startRenderBridge } = require(path.join(__dirname, "main", "render"));
 const { createFlasher } = require(path.join(__dirname, "main", "flasher"));
 const { createUpdater, isPrereleaseVersion, resolveUpdateChannel, resolveUpdateSource } = require(path.join(__dirname, "main", "updater"));
 const { ensurePackagedCustomDir } = require(path.join(__dirname, "main", "custom-dir"));
+const { createMacGuideController } = require(path.join(__dirname, "main", "mac-guide"));
 
 /** @type {typeof import("./main/platform")} */
 const { createPlatformAdapter } = require(path.join(__dirname, "main", "platform"));
 const platform = createPlatformAdapter(process.platform, {
-  app, Menu, nativeImage, iconImage, appDir: __dirname, execPath: process.execPath, execFileSync, execFile, shell,
+  app, Menu, nativeImage, iconImage, appDir: __dirname, execPath: process.execPath, execFileSync, execFile, shell, systemPreferences,
 });
 const MAC = process.platform === "darwin";
 const WINDOWS = process.platform === "win32";
@@ -75,18 +76,24 @@ const THEME_CHROME = {
   venus:  { bg: "#e4e6ea", overlay: "#eceef2", symbol: "#2a2e35" },
   athena: { bg: "#f4f4f6", overlay: "#fafafb", symbol: "#242428" },
 };
-/** @param {string} pref */
-function resolveThemeChrome(pref) {
-  /** @type {ThemeId} */
-  const key = Object.prototype.hasOwnProperty.call(THEME_CHROME, pref)
+/** @param {string} pref @returns {ThemeId} */
+function resolveThemeId(pref) {
+  return Object.prototype.hasOwnProperty.call(THEME_CHROME, pref)
     ? /** @type {ThemeId} */ (pref)
     : (nativeTheme.shouldUseDarkColors ? "hades" : "athena");
-  return THEME_CHROME[key];
 }
 /** @param {string} pref */
+function resolveThemeChrome(pref) {
+  return THEME_CHROME[resolveThemeId(pref)];
+}
+/** @type {ReturnType<typeof createMacGuideController> | null} */
+let macGuide = null;
+/** @param {string} pref */
 function applyWindowTheme(pref) {
+  const id = resolveThemeId(pref);
+  const c = THEME_CHROME[id];
+  macGuide?.syncTheme({ id, bg: c.bg });
   if (!win || win.isDestroyed()) return;
-  const c = resolveThemeChrome(pref);
   try { win.setBackgroundColor(c.bg); } catch { /* ignore */ }
   try { platform.applyTitleBarTheme(win, c); } catch { /* ignore */ }
 }
@@ -98,7 +105,7 @@ function readSavedAppSettingsFile() {
     return parsed && typeof parsed === "object" ? parsed : {};
   } catch { return {}; }
 }
-/** @returns {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel: UpdateChannel, updateChannelAuto: boolean, updateSource: UpdateSource }} */
+/** @returns {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel: UpdateChannel, updateChannelAuto: boolean, updateSource: UpdateSource, macOnboardingDone: boolean }} */
 function readAppSettings() {
   const defaults = { closeToTray: true, theme: /** @type {ThemePref} */ ("hades"), autoCheckUpdates: true };
   const parsed = readSavedAppSettingsFile();
@@ -112,9 +119,10 @@ function readAppSettings() {
     updateChannel,
     updateChannelAuto: !hasExplicitChannel,
     updateSource,
+    macOnboardingDone: parsed.macOnboardingDone === true,
   };
 }
-/** @param {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel?: UpdateChannel, updateSource?: UpdateSource }} s */
+/** @param {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel?: UpdateChannel, updateSource?: UpdateSource, macOnboardingDone?: boolean }} s */
 function writeAppSettings(s) {
   /** @type {Record<string, unknown>} */
   const out = {
@@ -127,6 +135,9 @@ function writeAppSettings(s) {
   }
   if (s.updateSource === "auto" || s.updateSource === "mirror" || s.updateSource === "github") {
     out.updateSource = s.updateSource;
+  }
+  if (s.macOnboardingDone === true) {
+    out.macOnboardingDone = true;
   }
   fs.mkdirSync(dataDir(), { recursive: true });
   fs.writeFileSync(appSettingsPath(), JSON.stringify(out, null, 2));
@@ -756,9 +767,11 @@ ipcMain.handle("set-app-settings", (_e, changes) => {
     theme: prev.theme,
     autoCheckUpdates: prev.autoCheckUpdates,
     updateSource: prev.updateSource,
+    macOnboardingDone: prev.macOnboardingDone,
   };
   if (typeof changes.closeToTray === "boolean") s.closeToTray = changes.closeToTray;
   if (typeof changes.autoCheckUpdates === "boolean") s.autoCheckUpdates = changes.autoCheckUpdates;
+  if (typeof changes.macOnboardingDone === "boolean") s.macOnboardingDone = changes.macOnboardingDone;
   if (typeof changes.theme === "string" && (changes.theme === "auto" || Object.prototype.hasOwnProperty.call(THEME_CHROME, changes.theme))) {
     s.theme = /** @type {ThemePref} */ (changes.theme);
     applyWindowTheme(s.theme);
@@ -794,6 +807,14 @@ ipcMain.handle("platform-capabilities", e => {
 });
 ipcMain.handle("open-system-settings", (e, pane) => isMainWindowFrame(e)
   ? platform.openSystemSettings(pane) : { ok: false, error: "未授权的调用来源" });
+ipcMain.handle("request-system-permission", (e, pane) => isMainWindowFrame(e)
+  ? platform.requestSystemPermission(pane, { repo: ROOT, resourcesPath: process.resourcesPath, packaged: PACKAGED })
+  : { ok: false, error: "未授权的调用来源" });
+ipcMain.handle("open-permission-guide", (e, pane) => {
+  if (!isMainWindowFrame(e)) return { ok: false, error: "未授权的调用来源" };
+  if (!MAC || !macGuide) return { ok: false, error: "仅支持 macOS" };
+  return macGuide.open(pane);
+});
 ipcMain.handle("restart-service", () => recoverService({ resetCrashes: true }));
 
 // --- screenshots (--shots=DIR) ---------------------------------------------------------------------------
@@ -906,6 +927,37 @@ if (!app.requestSingleInstanceLock()) {
       const pref = readAppSettings().theme;
       if (pref === "auto") applyWindowTheme("auto");
     });
+    if (MAC && !SHOTS) {
+      macGuide = createMacGuideController({
+        BrowserWindow,
+        ipcMain,
+        screen,
+        app,
+        nativeImage,
+        shell,
+        platform,
+        appDir: __dirname,
+        execPath: process.execPath,
+        getPaths: () => ({ repo: ROOT, resourcesPath: process.resourcesPath, packaged: PACKAGED }),
+        getTheme: () => {
+          const id = resolveThemeId(readAppSettings().theme);
+          return { id, bg: THEME_CHROME[id].bg };
+        },
+        systemMediaStatus: async () => {
+          const running = await ensureService();
+          return request(running.port, "GET", "/api/media/system", running.token);
+        },
+        installSystemMedia: async () => {
+          const running = await ensureService();
+          return request(running.port, "POST", "/api/media/system", running.token, {}, 20000);
+        },
+        onPermissionsUpdated: probe => {
+          if (win && !win.isDestroyed()) {
+            try { win.webContents.send("mac-permissions-updated", probe); } catch { /* ignore */ }
+          }
+        },
+      });
+    }
     platform.installApplicationMenu();
     if (!SHOTS) {
       listenForPowerEvents();
@@ -976,6 +1028,7 @@ if (!app.requestSingleInstanceLock()) {
       return;
     }
     quitting = true;
+    macGuide?.close();
     abortActiveUpdate();
     if (autoUpdateTimer) {
       clearInterval(autoUpdateTimer);

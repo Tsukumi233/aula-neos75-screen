@@ -183,8 +183,11 @@ class MediaProvider:
     @property
     def status(self):
         row = self.external.snapshot()
-        return {"state": "ok" if row["has_media"] else self._state, "native_state": self._state,
-                "source": row.get("source") if row["has_media"] else self._native.snapshot().get("source")}
+        if row["has_media"]:
+            return {"state": "ok", "native_state": self._state, "source": row.get("source"), "app": row.get("app")}
+        native = self._native.snapshot()
+        return {"state": self._state, "native_state": self._state,
+                "source": native.get("source"), "app": native.get("app")}
 
     def _publish(self, row, state):
         self._native.update(row)

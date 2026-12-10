@@ -13,6 +13,7 @@ interface AppSettings {
   updateChannel: UpdateChannel;
   updateChannelAuto?: boolean;
   updateSource: UpdateSource;
+  macOnboardingDone?: boolean;
   autostart?: boolean;
 }
 
@@ -29,6 +30,46 @@ interface ActionResult {
   error?: string;
 }
 
+interface PermissionRequestResult extends ActionResult {
+  granted?: boolean;
+  openedSettings?: boolean;
+  guideOpened?: boolean;
+}
+
+interface SystemMediaStatus {
+  supported: boolean;
+  available: boolean;
+  installed: boolean;
+  healthy: boolean | null;
+  version: string | null;
+  installed_at: string | null;
+  checked_at: string | null;
+  path: string;
+}
+
+interface MacGuideState {
+  pane: PrivacyPane;
+  theme: ThemeId;
+  appName: string;
+  bundlePath: string | null;
+  canDrag: boolean;
+  granted: boolean;
+  mismatch: boolean;
+  probe: PlatformCapabilities | null;
+  systemMedia: SystemMediaStatus | null;
+}
+
+interface NeosGuideBridge {
+  getState(): Promise<MacGuideState | null>;
+  startAppDrag(): void;
+  openSettings(pane: PrivacyPane): Promise<ActionResult>;
+  revealApp(): Promise<ActionResult>;
+  relaunch(): Promise<ActionResult>;
+  close(): Promise<ActionResult>;
+  enableSystemMedia(): Promise<{ ok: boolean; error?: string; status?: SystemMediaStatus }>;
+  onState(cb: (state: MacGuideState) => void): void;
+}
+
 type PrivacyPane = "accessibility" | "input_monitoring" | "audio_capture" | "automation";
 interface PlatformCapabilities {
   platform: string;
@@ -38,6 +79,7 @@ interface PlatformCapabilities {
   arch?: string;
   coreAudioTapSupported?: boolean;
   knobHelper?: boolean;
+  mainAccessibility?: boolean;
   permissions?: Partial<Record<PrivacyPane | "post_events", boolean | "prompt_on_use">>;
   sensors?: Record<string, number | string | null>;
 }
@@ -243,6 +285,9 @@ interface NeosBridge {
   platform: string;
   platformCapabilities(): Promise<PlatformCapabilities>;
   openSystemSettings(pane: PrivacyPane): Promise<ActionResult>;
+  requestSystemPermission(pane: PrivacyPane): Promise<PermissionRequestResult>;
+  openPermissionGuide(pane: PrivacyPane): Promise<PermissionRequestResult>;
+  onMacPermissionsUpdated(cb: (probe: PlatformCapabilities) => void): void;
   info: () => Promise<AppInfo>;
   pickImage: () => Promise<string | null>;
   pickMedia: () => Promise<string | null>;
@@ -277,6 +322,7 @@ interface NeosBridge {
 
 interface Window {
   neos?: NeosBridge;
+  neosGuide?: NeosGuideBridge;
   __shots?: Record<string, any>;
 }
 
@@ -299,11 +345,13 @@ interface PlatformDeps {
   execFileSync: typeof import("child_process").execFileSync;
   execFile: typeof import("child_process").execFile;
   shell: Pick<Electron.Shell, "openExternal">;
+  systemPreferences?: Pick<Electron.SystemPreferences, "isTrustedAccessibilityClient">;
 }
 
 interface PlatformAdapter {
   platformCapabilities(paths: { repo: string, resourcesPath: string, packaged: boolean }): Promise<PlatformCapabilities>;
   openSystemSettings(pane: unknown): Promise<ActionResult>;
+  requestSystemPermission(pane: unknown, paths?: { repo: string, resourcesPath: string, packaged: boolean }): Promise<PermissionRequestResult>;
   windowChromeOptions(colors: { overlay: string, symbol: string }): Electron.BrowserWindowConstructorOptions;
   applyTitleBarTheme(win: Electron.BrowserWindow, colors: { overlay: string, symbol: string }): void;
   bringWindowToFront(win: Electron.BrowserWindow): void;

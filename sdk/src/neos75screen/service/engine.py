@@ -21,6 +21,7 @@ from pathlib import Path
 
 from .. import knobmap
 from ..live import library, render
+from ..live import runner as runner_module
 from ..live.platform_mac import helper_path
 from ..live.providers import ExternalMedia
 from ..live.runner import WidgetRunner
@@ -96,7 +97,7 @@ class ServiceRunner(WidgetRunner):
     def _config_changed(self):  # noqa: ANN202
         if self.stop_requested.is_set():
             raise _Stop
-        if self.config is None or time.monotonic() - self._config_at < 1.0:
+        if self.config is None or time.monotonic() - self._config_at < runner_module.CONFIG_CHECK_S:
             return None
         self._config_at = time.monotonic()
         stamp = self._stamp()
@@ -301,6 +302,10 @@ class Engine:
         self._selection_stamp = self._stamp()
         selection = catalog.selection(entries, self.settings.dirs)
         self.bus.publish("selection", {"pages": selection})
+        runner = self._runner
+        if runner is not None:
+            runner._config_at = 0.0
+            runner._wake.set()
         return selection
 
     def selection(self) -> list[dict]:
@@ -683,7 +688,8 @@ class Engine:
     def upload_page5_media(self, path: str, *, fit: str = "cover", quality: int = 85,
                            max_frames: int = 256, speed: float = 1.0,
                            max_fps: float | None = None, start_s: float = 0.0,
-                           max_duration_s: float | None = 15.0) -> dict:
+                           max_duration_s: float | None = 15.0,
+                           zoom: float = 1.0, cx: float = 0.5, cy: float = 0.5) -> dict:
         """Upload an image, animated image (GIF/WebP/APNG/TIFF), SVG or short video persistently to
         stock Page 5 (B0 static or FC multi-frame animation in external SPI NOR flash).
 
@@ -747,6 +753,9 @@ class Engine:
                 max_duration_s=float(max_duration_s) if max_duration_s is not None else None,
                 settle_s=0.05 if self.fake else None,
                 on_progress=on_progress,
+                zoom=float(zoom),
+                cx=float(cx),
+                cy=float(cy),
             )
             publish("done", percent=100, message="已写入键盘 Page 5", result=result)
             self.log(f"Page 5 写入完成：{result['mode']} {result['frames']} 帧，{result['bytes']} 字节")
@@ -854,6 +863,24 @@ class Engine:
         self.external_media.update(None)
         return {"ok": True}
 
+    # --- optional system-wide now playing (macOS, private MediaRemote framework) ---------------------
+
+    def system_media_status(self) -> dict:
+        from ..live import system_media
+        return system_media.status()
+
+    def install_system_media(self, source: str | None = None) -> dict:
+        from ..live import system_media
+        result = system_media.install(source)
+        self.log("已启用系统媒体信息：读取所有播放器的曲目与进度")
+        return result
+
+    def uninstall_system_media(self) -> dict:
+        from ..live import system_media
+        result = system_media.uninstall()
+        self.log("已关闭系统媒体信息，回退 Apple Music / Spotify")
+        return result
+
     def provider_status(self):
         runner = self._runner
         audio = runner.spectrum if runner else None
@@ -861,7 +888,8 @@ class Engine:
         if media is None:
             external = self.external_media.snapshot()
             media_status = {"state": "ok" if external["has_media"] else "idle",
-                           "native_state": "idle", "source": external.get("source")}
+                           "native_state": "idle", "source": external.get("source"),
+                           "app": external.get("app")}
         else:
             media_status = media.status
         return {"audio": audio.status if audio else {

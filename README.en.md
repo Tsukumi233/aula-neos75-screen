@@ -92,11 +92,12 @@ By streaming only changed 16×16 tiles with an in-RAM page cache, small animatio
 | Keyboard VIA / Vial Config (Wired & 2.4G) | ✅ | ✅ |
 | Live 480×360 Screen & Custom HTML | ✅ Built-in renderer | ✅ Built-in renderer |
 | System Telemetry | ✅ CPU / GPU / RAM / Temp / Disk / Net | ✅ CPU / GPU / RAM / Disk / Net / Thermal |
-| Media & 24-Band Audio Spectrum | ✅ WASAPI loopback | ✅ Apple Music / Spotify + 14.2+ Core Audio Tap |
+| Media & 24-Band Audio Spectrum | ✅ WASAPI loopback | ✅ Optional "system media" reads every player; Apple Music / Spotify by default; 14.2+ Core Audio Tap |
 | PC-Side Dual-Knob Gestures | ✅ | ✅ Including reversible VIA enhanced mode |
 | One-Click Flash & Lossless Stock Restore | ✅ Bundled offline Zadig | ✅ Native driver-free USB DFU |
 
 > On macOS, live screen pages, VIA remapping, and USB DFU need no privacy grants. Optional permissions for spectrum, media, and knob listeners are shown in **Settings → macOS Permissions**.
+> Media comes from Apple Music / Spotify through automation. The same panel offers an optional **system media** switch: one click reads every player's track and position, can be removed at any time, and leaves the default fallback untouched while disabled.
 
 ---
 

@@ -15,6 +15,7 @@
     "theme-init.js",
     "troubleshoot.js",
     "keyboard.js",
-    "app.js"
+    "app.js",
+    "mac-guide.js"
   ]
 }

@@ -4,30 +4,45 @@ const fs = require("fs");
 const path = require("path");
 
 /** @param {PlatformDeps} deps @returns {PlatformAdapter} */
-function createDarwinAdapter({ app, Menu, nativeImage, appDir, execFile, shell }) {
+function createDarwinAdapter({ app, Menu, nativeImage, appDir, execFile, shell, systemPreferences }) {
   const privacyPanes = new Map([
     ["accessibility", "Privacy_Accessibility"], ["input_monitoring", "Privacy_ListenEvent"],
     ["audio_capture", "Privacy_AudioCapture"], ["automation", "Privacy_Automation"],
   ]);
+  /** @param {{ repo: string, resourcesPath: string, packaged: boolean }} paths */
+  const helperBinary = ({ repo, resourcesPath, packaged }) => (
+    packaged ? path.join(resourcesPath, "helpers", "Neos75Helper")
+      : path.join(repo, "native", "macos", "build", "Neos75Helper")
+  );
+  /** @param {string} helper @param {string[]} args @param {number} timeout */
+  const runHelperJson = (helper, args, timeout = 3000) => new Promise((resolve, reject) => {
+    execFile(helper, args, { timeout, encoding: "utf8" }, (error, stdout) => {
+      if (error) return reject(error);
+      try { resolve(JSON.parse(stdout)); } catch (parseError) { reject(parseError); }
+    });
+  });
   return {
-    async platformCapabilities({ repo, resourcesPath, packaged }) {
-      const helper = packaged ? path.join(resourcesPath, "helpers", "Neos75Helper")
-        : path.join(repo, "native", "macos", "build", "Neos75Helper");
+    async platformCapabilities(paths) {
+      const helper = helperBinary(paths);
+      const hasMainAx = typeof systemPreferences?.isTrustedAccessibilityClient === "function";
+      const mainAccessibility = hasMainAx ? Boolean(systemPreferences.isTrustedAccessibilityClient(false)) : undefined;
       try {
-        const output = await new Promise((resolve, reject) => {
-          execFile(helper, ["capabilities"], { timeout: 3000, encoding: "utf8" },
-            (error, stdout) => error ? reject(error) : resolve(stdout));
-        });
-        const probe = JSON.parse(output);
+        const probe = await runHelperJson(helper, ["capabilities"], 3000);
         if (probe?.platform !== "darwin" || !probe.permissions || !probe.sensors ||
             typeof probe.macos_version !== "string" || typeof probe.arch !== "string" ||
             typeof probe.core_audio_tap_supported !== "boolean" || typeof probe.knob_helper !== "boolean")
           throw new Error("Helper 返回的能力信息不完整");
-        return { platform: "darwin", helperReady: true, macosVersion: probe.macos_version, arch: probe.arch,
+        return {
+          platform: "darwin", helperReady: true, macosVersion: probe.macos_version, arch: probe.arch,
           coreAudioTapSupported: probe.core_audio_tap_supported, knobHelper: probe.knob_helper,
-          permissions: probe.permissions, sensors: probe.sensors };
+          permissions: probe.permissions, sensors: probe.sensors,
+          ...(hasMainAx ? { mainAccessibility } : {}),
+        };
       } catch (error) {
-        return { platform: "darwin", helperReady: false, error: String(error) };
+        return {
+          platform: "darwin", helperReady: false, error: String(error),
+          ...(hasMainAx ? { mainAccessibility } : {}),
+        };
       }
     },
     async openSystemSettings(pane) {
@@ -37,6 +52,31 @@ function createDarwinAdapter({ app, Menu, nativeImage, appDir, execFile, shell }
         await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?" + anchor);
         return { ok: true };
       } catch (error) { return { ok: false, error: String(error) }; }
+    },
+    async requestSystemPermission(pane, paths) {
+      const anchor = typeof pane === "string" && privacyPanes.get(pane);
+      if (!anchor) return { ok: false, error: "未知的系统隐私设置" };
+      let granted = false;
+      if (pane === "accessibility" && typeof systemPreferences?.isTrustedAccessibilityClient === "function") {
+        // Trigger macOS's native Accessibility prompt from the enclosing .app so Neos75Screen.app
+        // is registered in System Settings automatically without manual drag-and-drop.
+        granted = Boolean(systemPreferences.isTrustedAccessibilityClient(true));
+      }
+      if (paths && typeof execFile === "function") {
+        try {
+          const helper = helperBinary(paths);
+          const reply = await runHelperJson(helper, ["request-permission", pane], 5000);
+          granted = reply?.granted === true && (pane !== "accessibility" || granted);
+        } catch { granted = false; }
+      }
+      if (!granted) {
+        try {
+          await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?" + anchor);
+        } catch (error) {
+          return { ok: false, error: String(error) };
+        }
+      }
+      return { ok: true, granted, openedSettings: !granted };
     },
     windowChromeOptions: () => ({ titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 20 } }),
     applyTitleBarTheme() {},

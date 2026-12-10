@@ -96,11 +96,12 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 | 键盘改键 / 宏 / 高级键 / RGB（有线 & 2.4G） | ✅ | ✅ |
 | 480×360 实时屏幕与自定义 HTML | ✅ 内置渲染 | ✅ 内置渲染 |
 | 系统监控 | ✅ CPU / GPU / 内存 / 温度 / 磁盘 / 网速 | ✅ CPU / GPU / 内存 / 磁盘 / 网速 / 热状态 |
-| 曲目与 24 段音频频谱 | ✅ WASAPI 环回 | ✅ Apple Music / Spotify + 14.2+ Core Audio Tap |
+| 曲目与 24 段音频频谱 | ✅ WASAPI 环回 | ✅ 可选「系统媒体信息」读取全部播放器，默认 Apple Music / Spotify；14.2+ Core Audio Tap |
 | 双旋钮电脑端手势 | ✅ | ✅ 支持可还原 VIA 增强模式 |
 | 一键刷写与无损还原屏幕固件 | ✅ 内置离线 Zadig | ✅ 原生 USB DFU（免驱） |
 
 > macOS 上实时屏幕、VIA 改键和 USB DFU 均免系统隐私授权；音频频谱、曲目读取与本机旋钮可在「应用设置 → macOS 系统权限」中查看状态。
+> 曲目默认读取 Apple Music / Spotify（自动化授权）；同页的「系统媒体信息」是可选开关，一键启用后读取所有播放器的曲目与进度，可随时卸载，未启用时保持默认回退。
 
 ---
 

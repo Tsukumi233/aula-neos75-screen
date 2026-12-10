@@ -5,19 +5,24 @@ selection file and the real keyboard are never touched. Tests marked `browser` s
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from neos75screen.live import cdp, library
+from neos75screen.live import runner as runner_module
 from neos75screen.service import catalog
+from neos75screen.service import check as check_module
 from neos75screen.service import cli as ctl
+from neos75screen.service import engine as engine_module
 from neos75screen.service.client import ApiFailure, Client, ServiceUnavailable
 from neos75screen.service.engine import Engine
 from neos75screen.service.paths import Settings
@@ -30,6 +35,86 @@ except cdp.CDPError:
     HAS_BROWSER = False
 browser = pytest.mark.skipif(not HAS_BROWSER, reason="needs Chrome or Edge")
 
+_SHARED_BROWSER_ARGS = (
+    "--allow-file-access-from-files",
+    "--autoplay-policy=no-user-gesture-required",
+    "--process-per-site",
+)
+
+
+class _SharedBrowserPool:
+    """Reuses one headless Chrome process across test_service.py while isolating each borrower's tabs."""
+
+    def __init__(self, real_launch) -> None:  # noqa: ANN001
+        self._real_launch = real_launch
+        self._lock = threading.Lock()
+        self._browser: cdp.Browser | None = None
+
+    def get(self) -> cdp.Browser:
+        with self._lock:
+            if self._browser is None or self._browser._closed:
+                self._browser = self._real_launch(_SHARED_BROWSER_ARGS)
+            return self._browser
+
+    def shutdown(self) -> None:
+        with self._lock:
+            real, self._browser = self._browser, None
+        if real is not None:
+            with contextlib.suppress(Exception):
+                real.close()
+
+
+class _BorrowedBrowser:
+    def __init__(self, pool: _SharedBrowserPool) -> None:
+        self._pool = pool
+        self._lock = threading.Lock()
+        self._pages: set[cdp.Page] = set()
+
+    def new_page(self, *args, **kwargs):  # noqa: ANN002, ANN003, ANN201
+        page = self._pool.get().new_page(*args, **kwargs)
+        orig_close = page.close
+
+        def tracked_close() -> None:
+            with self._lock:
+                self._pages.discard(page)
+            orig_close()
+
+        page.close = tracked_close  # type: ignore[method-assign]
+        with self._lock:
+            self._pages.add(page)
+        return page
+
+    def close(self) -> None:
+        with self._lock:
+            pages = list(self._pages)
+            self._pages.clear()
+        for page in pages:
+            with contextlib.suppress(Exception):
+                page.close()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _shared_chrome() -> Iterator[None]:
+    if not HAS_BROWSER:
+        yield
+        return
+    real_launch = cdp.launch
+    pool = _SharedBrowserPool(real_launch)
+    mp = pytest.MonkeyPatch()
+
+    def borrowed_launch(args=(), executable=None, timeout=30):  # noqa: ANN001, ANN202
+        if executable is not None:
+            return real_launch(args, executable=executable, timeout=timeout)
+        pool.get()
+        return _BorrowedBrowser(pool)
+
+    mp.setattr(cdp, "launch", borrowed_launch)
+    try:
+        yield
+    finally:
+        mp.undo()
+        pool.shutdown()
+
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -38,22 +123,25 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def service(home: Path) -> Iterator[tuple[Service, Client]]:
+def service(home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Service, Client]]:
+    monkeypatch.setattr(engine_module, "RETRY_S", 0.05)
+    monkeypatch.setattr(engine_module, "TICK_S", 0.05)
+    monkeypatch.setattr(runner_module, "CONFIG_CHECK_S", 0.05)
     engine = Engine(Settings(run_on_start=False), fake=True, config=home / "pages.json",
                     settings_path=home / "settings.json", log_stdout=False)
-    svc = Service(engine, port=0, discovery=home / "service.json")
+    svc = Service(engine, port=0, discovery=home / "service.json", poll_interval=0.01)
     thread = svc.start_background()
-    for _ in range(100):
+    for _ in range(200):
         if (home / "service.json").exists():
             break
-        time.sleep(0.02)
+        time.sleep(0.005)
     client = Client.discover(home / "service.json", timeout=10)
     yield svc, client
     svc.shutdown()
     thread.join(10)
 
 
-def wait_for(predicate, timeout: float = 30.0, step: float = 0.1):  # noqa: ANN001, ANN201
+def wait_for(predicate, timeout: float = 30.0, step: float = 0.02):  # noqa: ANN001, ANN201
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         value = predicate()
@@ -226,7 +314,7 @@ def _drain(q) -> list[dict]:  # noqa: ANN001
 
 def test_discovery_file_is_removed_on_shutdown(home: Path) -> None:
     engine = Engine(Settings(run_on_start=False), fake=True, config=home / "pages.json", log_stdout=False)
-    svc = Service(engine, port=0, discovery=home / "service.json")
+    svc = Service(engine, port=0, discovery=home / "service.json", poll_interval=0.01)
     thread = svc.start_background()
     wait_for(lambda: (home / "service.json").exists(), timeout=5)
     Client.discover(home / "service.json").post("/api/shutdown")
@@ -250,6 +338,7 @@ def test_runner_on_the_fake_screen(service) -> None:  # noqa: ANN001
     assert keyboard["simulated"] is True and keyboard["reported"] is False   # a demo never invents a battery
     api.post("/api/fake/keyboard", {"battery": 55, "link": 5})
     svc.engine._runner._keyboard_at -= 10                        # next poll now, not in 5 s
+    svc.engine._runner._wake.set()
     keyboard = wait_for(lambda: (k := api.get("/api/status")["keyboard"]).get("battery") == 55 and k, timeout=10)
     assert keyboard["simulated"] is True and keyboard["connection"] == "wired"
     api.post("/api/knob", {"direction": 1})                      # turn to Page 8
@@ -285,8 +374,8 @@ def test_a_screen_that_appears_again_is_opened_after_its_boot(home: Path, monkey
     from neos75screen import transport
     from neos75screen.errors import DeviceNotFound
     from neos75screen.service import engine as engine_module
-    monkeypatch.setattr(engine_module, "RETRY_S", 0.05)
-    monkeypatch.setattr(engine_module, "APPEAR_WAIT_S", 0.5)
+    monkeypatch.setattr(engine_module, "RETRY_S", 0.02)
+    monkeypatch.setattr(engine_module, "APPEAR_WAIT_S", 0.15)
     from types import SimpleNamespace
 
     present = iter([False, True, True, True])
@@ -318,8 +407,8 @@ def test_a_screen_that_appears_again_is_opened_after_its_boot(home: Path, monkey
     try:
         engine.start()
         wait_for(lambda: closed == ["booting", "ready"], timeout=5)
-        assert len(opened) == 4 and opened[1] - opened[0] >= 0.5
-        assert opened[2] - opened[1] >= 0.05 and opened[3] - opened[2] >= 0.05
+        assert len(opened) == 4 and opened[1] - opened[0] >= 0.15
+        assert opened[2] - opened[1] >= 0.02 and opened[3] - opened[2] >= 0.02
         messages = [entry["message"] for entry in engine.log_lines]
         assert sum("screen found" in m for m in messages) == 1
         assert not any("runner error" in m for m in messages)
@@ -419,7 +508,8 @@ def test_builtin_geometry_and_media_states_offline() -> None:
         "extreme_numbers": {"cpu": 100, "gpu": 100, "mem": 100, "disk": 100, "temp": None, "net": 123.4},
     }
     with closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
-        for entry, selectors in structure.items():
+        def check_entry(item: tuple[str, str]) -> None:
+            entry, selectors = item
             events = []
             with closing(offline_tab(chrome, entry, events)) as tab:
                 baseline = None
@@ -455,6 +545,10 @@ def test_builtin_geometry_and_media_states_offline() -> None:
                 assert not [p["request"]["url"] for p in requests if p["type"] in ("Stylesheet", "Font")
                             and p["request"]["url"].startswith(("http://", "https://"))], entry
                 assert not [p for m, p in events if m == "Runtime.exceptionThrown"], entry
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for fut in [pool.submit(check_entry, item) for item in structure.items()]:
+                fut.result()
 
 
 @browser
@@ -500,8 +594,9 @@ def test_media_session_closure_resets_snapshot_and_local_clock() -> None:
 
 
 @browser
-def test_check_reports_offline_font_and_idle_only_problems(tmp_path: Path) -> None:
+def test_check_reports_offline_font_and_idle_only_problems(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from neos75screen.service.check import check
+    monkeypatch.setattr(check_module, "SETTLE_S", 0.05)
 
     path = tmp_path / "idle_check.html"
     path.write_text("""<link rel="stylesheet" href="http://127.0.0.1:1/fonts.css">
@@ -522,7 +617,7 @@ def test_preview_endpoint_renders_and_caches(home: Path) -> None:
     previewer = Previewer(home / "previews", log=lambda *_: None)
     engine = Engine(Settings(run_on_start=False), fake=True, config=home / "pages.json", previewer=previewer,
                     log_stdout=False)
-    svc = Service(engine, port=0, discovery=home / "service.json")
+    svc = Service(engine, port=0, discovery=home / "service.json", poll_interval=0.01)
     thread = svc.start_background()
     try:
         api = wait_for(lambda: (home / "service.json").exists() and Client.discover(home / "service.json"), timeout=5)
@@ -612,13 +707,17 @@ def test_cli_new_page_from_the_template(tmp_path: Path, capsys: pytest.CaptureFi
 
 
 @browser
-def test_cli_check_reports_a_good_page(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+def test_cli_check_reports_a_good_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                       capsys: pytest.CaptureFixture) -> None:
+    monkeypatch.setattr(check_module, "SETTLE_S", 0.05)
     code, report = run_cli(capsys, "check", "neos_clock", "-o", str(tmp_path / "clock.png"))
     assert code == 0 and report["ok"] and report["has_update"] and (tmp_path / "clock.png").stat().st_size > 1000
 
 
 @browser
-def test_cli_check_reports_script_errors(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+def test_cli_check_reports_script_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                         capsys: pytest.CaptureFixture) -> None:
+    monkeypatch.setattr(check_module, "SETTLE_S", 0.05)
     bad = tmp_path / "bad.html"
     bad.write_text("<html><body><script>window.neos75Update = d => { throw new Error('boom') }</script></body></html>",
                    encoding="utf-8")
@@ -771,7 +870,7 @@ def test_thumbnail_passthrough_lru_and_preview_etag(home: Path, monkeypatch) -> 
     previewer = pv.Previewer(home / "previews", log=lambda *_: None)
     engine = Engine(Settings(run_on_start=False), fake=True, config=home / "pages.json", previewer=previewer,
                     log_stdout=False)
-    svc = Service(engine, port=0, discovery=home / "service.json")
+    svc = Service(engine, port=0, discovery=home / "service.json", poll_interval=0.01)
     thread = svc.start_background()
     try:
         req1 = urllib.request.Request(f"http://127.0.0.1:{svc.port}/api/preview?entry=neos_clock&width=240",
@@ -923,7 +1022,9 @@ def test_cli_kb_full_via_and_vial_coverage(service, capsys: pytest.CaptureFixtur
 
 
 @browser
-def test_cli_check_detects_broken_image_and_bad_options_json(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+def test_cli_check_detects_broken_image_and_bad_options_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                             capsys: pytest.CaptureFixture) -> None:
+    monkeypatch.setattr(check_module, "SETTLE_S", 0.05)
     bad = tmp_path / "broken_img.html"
     bad.write_text(
         '<!doctype html><html><head><meta name="neos75:options" content="not-json"></head>'

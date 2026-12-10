@@ -26,7 +26,7 @@ class EventHub:
 
     def __init__(self) -> None:
         self._buffer: queue.Queue[Event] = queue.Queue(maxsize=c.EVENT_QUEUE_SIZE)
-        self._pending: queue.Queue[Event] = queue.Queue()
+        self._pending: queue.Queue[Event | None] = queue.Queue()
         self._knob: list[KnobCallback] = []
         self._visibility: list[VisibilityCallback] = []
         self._page: list[PageCallback] = []
@@ -84,6 +84,8 @@ class EventHub:
                 event = self._pending.get(timeout=_POLL_S)
             except queue.Empty:
                 continue
+            if event is None:
+                return
             with self._lock:
                 if isinstance(event, KnobEvent):
                     calls = [partial(callback, event) for callback in self._knob]
@@ -99,6 +101,7 @@ class EventHub:
 
     def close(self) -> None:
         self._closed.set()
+        self._pending.put(None)
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=1.0)
 

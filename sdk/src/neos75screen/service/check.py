@@ -16,6 +16,7 @@ from . import catalog
 TEMPLATE = Path(__file__).parent / "templates" / "page.html"
 CUSTOM_DIR = library.CUSTOM_DIR
 LAYOUTS = ("strip", "full", "blank")
+SETTLE_S = 0.6
 SAMPLE = {"cpu": 37, "gpu": 52, "mem": 61, "temp": 58, "disk": 34, "net": 12.4, "title": "Aerial Cartography",
           "artist": "Low Tide Orchestra", "album": "Coastlines", "pos": 134, "dur": 338, "playing": True,
           "has_media": True, "kb_battery": 86, "kb_charging": False, "kb_link": 4,
@@ -245,7 +246,8 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
             except Exception as exc:  # noqa: BLE001
                 problems.append(f"neos75Update threw: {exc}")
             update_ms = round((time.monotonic() - t0) * 1000, 1)
-            time.sleep(0.6)
+            if SETTLE_S > 0:
+                time.sleep(SETTLE_S)
             size = page.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight]")
             if size[0] > 480 or size[1] > 360:
                 warnings.append(f"content is {size[0]}x{size[1]}: anything outside 480x360 is cut off")

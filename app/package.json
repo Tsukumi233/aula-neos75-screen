@@ -58,6 +58,7 @@
       "main.js",
       "main/**/*",
       "preload.js",
+      "preload-guide.js",
       "package.json",
       "renderer/**/*",
       "assets/**/*",
@@ -87,7 +88,8 @@
       "entitlementsInherit": "mac-entitlements.plist",
       "extendInfo": {
         "NSAudioCaptureUsageDescription": "采集当前系统播放声音，用于在键盘屏幕上实时显示频谱和左右声道电平。",
-        "NSAppleEventsUsageDescription": "读取已打开的 Apple Music 或 Spotify 的曲目、播放状态与进度，用于键盘屏幕的正在播放页面。"
+        "NSAppleEventsUsageDescription": "读取已打开的 Apple Music 或 Spotify 曲目信息，用于键盘屏幕的正在播放页面。",
+        "NSAccessibilityUsageDescription": "用于在 macOS 上发送自定义旋钮快捷键与按需拦截媒体键。"
       }
     },
     "win": {

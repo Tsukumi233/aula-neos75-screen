@@ -7,6 +7,8 @@
        src=<file path or URL>   media file (GIF/WebP/APNG/MP4/WebM/MOV/JPG/PNG/SVG)
        full=1                   the whole 480x360 screen, no left strip
        fit=cover|contain        default cover
+       zoom=1..8                crop zoom multiplier for cover mode (default 1)
+       cx=0..1, cy=0..1         crop focal position for cover mode (default 0.5)
        speed=0.5|1|1.5|2        playback speed multiplier (default 1)
        fps=10|15|20|30          frame rate cap (default 20)
        pill=0                   hide page number pill -->
@@ -16,7 +18,8 @@
 <meta name="neos75:options" content='[{"key":"src","type":"file","label":"图片 / 动图 / 视频","accept":["gif","webp","apng","png","mp4","webm","mov","m4v","mkv","avi","ogv","jpg","jpeg","bmp","svg"]},{"key":"full","type":"bool","label":"全屏（不显示左侧装饰条）","on":"1","off":"","default":false},{"key":"fit","type":"select","label":"缩放","default":"cover","choices":[["cover","填满裁切"],["contain","完整显示"]]},{"key":"speed","type":"select","label":"播放倍速","default":"1","choices":[["0.5","0.5×"],["1","1×"],["1.5","1.5×"],["2","2×"]]},{"key":"fps","type":"select","label":"帧率上限","default":"20","choices":[["10","10 fps"],["15","15 fps"],["20","20 fps"],["30","30 fps"]]},{"key":"pill","type":"bool","label":"显示页码","on":"","off":"0","default":true}]'>
 <link rel="stylesheet" href="neos.css">
 <style>
-#pic { position: absolute; display: block; background: #000; }
+#stage { position: absolute; overflow: hidden; background: #000; }
+#pic { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; background: #000; }
 .empty {
   position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 8px; box-sizing: border-box; padding: 16px;
@@ -37,6 +40,14 @@
 const P = new URLSearchParams(location.search);
 const full = P.get("full") === "1";
 const fit = P.get("fit") === "contain" ? "contain" : "cover";
+const zoom = Math.min(8, Math.max(1, parseFloat(P.get("zoom") || "1") || 1));
+const parsePos = k => {
+  const raw = P.get(k);
+  if (raw == null || raw === "") return 0.5;
+  const v = parseFloat(raw);
+  return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5;
+};
+const cx = parsePos("cx"), cy = parsePos("cy");
 const speed = Math.min(4, Math.max(0.25, parseFloat(P.get("speed") || "1") || 1));
 const fps = Math.min(30, Math.max(1, parseFloat(P.get("fps") || "20") || 20));
 if (P.get("pill") === "0") document.body.dataset.pill = "-200,-200";
@@ -53,6 +64,17 @@ if (!full) {
 const place = e => Object.assign(e.style, {
   left: box[0] + "px", top: box[1] + "px", width: box[2] + "px", height: box[3] + "px"
 });
+const applyCrop = e => {
+  e.style.objectFit = fit;
+  if (fit === "cover") {
+    const pos = `${cx * 100}% ${cy * 100}%`;
+    e.style.objectPosition = pos;
+    if (zoom > 1) {
+      e.style.transform = `scale(${zoom})`;
+      e.style.transformOrigin = pos;
+    }
+  }
+};
 
 const src = (P.get("src") || "").trim();
 const VIDEO_RE = /\.(mp4|webm|mov|m4v|mkv|avi|ogv)(?:[?#].*)?$/i;
@@ -91,6 +113,9 @@ if (src) {
   const local = encodeURI(path).replace(/[#?]/g, encodeURIComponent);
   const url = /^[a-z]+:\/\//i.test(src) ? src : (path.startsWith("/") ? "file://" : "file:///") + local;
   if (VIDEO_RE.test(src)) {
+    const stage = document.createElement("div");
+    stage.id = "stage";
+    place(stage);
     const video = document.createElement("video");
     video.id = "pic";
     video.src = url;
@@ -99,9 +124,9 @@ if (src) {
     video.muted = true;
     video.playsInline = true;
     video.preload = "auto";
-    video.style.objectFit = fit;
+    applyCrop(video);
     video.playbackRate = speed;
-    place(video);
+    stage.appendChild(video);
     mediaReady = new Promise(resolve => {
       const done = () => resolve();
       const timer = setTimeout(done, 2500);
@@ -113,31 +138,34 @@ if (src) {
       }, { once: true });
       video.addEventListener("error", () => {
         clearTimeout(timer);
-        video.remove();
+        stage.remove();
         showPlaceholder("无法播放该视频格式", "建议转为 MP4 / WebM / GIF 后重试");
         done();
       }, { once: true });
     });
-    document.body.appendChild(video);
+    document.body.appendChild(stage);
   } else {
+    const stage = document.createElement("div");
+    stage.id = "stage";
+    place(stage);
     const img = document.createElement("img");
     img.id = "pic";
     img.src = url;
     img.alt = "";
-    img.style.objectFit = fit;
-    place(img);
+    applyCrop(img);
+    stage.appendChild(img);
     mediaReady = new Promise(resolve => {
       const done = () => resolve();
       const timer = setTimeout(done, 2500);
       img.addEventListener("load", () => { clearTimeout(timer); done(); }, { once: true });
       img.addEventListener("error", () => {
         clearTimeout(timer);
-        img.remove();
+        stage.remove();
         showPlaceholder("无法加载该媒体文件", "请检查文件路径或格式");
         done();
       }, { once: true });
     });
-    document.body.appendChild(img);
+    document.body.appendChild(stage);
   }
 } else {
   showPlaceholder("选择图片、动图或短视频", "点击添加或直接拖入本地文件，也支持离线存入 Page 5");
