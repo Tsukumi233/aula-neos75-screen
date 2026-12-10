@@ -88,15 +88,17 @@ final class SystemMediaReader {
         let rate = number(payload["playbackRate"])
         let bundle = text("parentApplicationBundleIdentifier").isEmpty
             ? text("bundleIdentifier") : text("parentApplicationBundleIdentifier")
-        var dur = duration / 1_000_000
+        let dur = max(duration / 1_000_000, 0)
+        // MediaRemote reports a position pair: the elapsed time and the moment when it was true, so the
+        // live position is that value extrapolated at the playback rate until the next update. 网易云
+        // keeps elapsedTime at 0 while it plays and only stamps the moment playback started (it sends a
+        // real position when paused or seeked), so the extrapolation has to span the whole track. A
+        // 60-second ceiling snapped the bar back to zero about a minute into every song.
         var pos = elapsed / 1_000_000
-        // Players such as 网易云 publish metadata once and leave the timestamp stale; extrapolating
-        // from it would invent a position, so only trust a recent stamp.
         if playing, let stamp = payload["timestampEpochMicros"].flatMap(number(_:)), stamp > 0 {
             let delta = now.timeIntervalSince1970 - stamp / 1_000_000
-            if delta >= 0 && delta <= 60 { pos += delta * max(rate, 0) }
+            if delta > 0 { pos += delta * (rate > 0 ? rate : 1) }
         }
-        dur = max(dur, 0)
         pos = max(pos, 0)
         if dur > 0 { pos = min(pos, dur) }
         return ["status": "ok", "has_media": !title.isEmpty || !artist.isEmpty,
@@ -142,22 +144,22 @@ func mediaOnceSnapshot(_ systemDirectory: String?) -> JSON {
 func mediaWatch(_ interval: Double, _ systemDirectory: String?) throws {
     let adapter = SystemMediaAdapter.resolve(systemDirectory)
     var nextProbe = Date()
-    var adapterReady = false
     while !shouldStop() {
         if let adapter, Date() >= nextProbe {
-            adapterReady = adapter.isEntitled()
-            nextProbe = adapterReady ? Date.distantFuture : Date().addingTimeInterval(60)
-            if adapterReady {
+            let started = Date()
+            if adapter.isEntitled() {
                 try streamSystemMedia(adapter, interval: interval)
-                adapterReady = false
-                nextProbe = Date().addingTimeInterval(60)
+                // A stream that ran for a while ended because mediaremoted restarted or the session went
+                // away; reconnect right away instead of leaving the Apple Events fallback in place for a
+                // whole minute. A stream that dies at once is a real failure, so keep backing off.
+                nextProbe = Date().addingTimeInterval(Date().timeIntervalSince(started) > 30 ? 1 : 60)
                 continue
             }
+            nextProbe = Date().addingTimeInterval(60)
         }
         if shouldStop(Int32(max(interval, 0.1) * 1000)) { return }
         try jsonLine(mediaSnapshot())
     }
-    _ = adapterReady
 }
 
 // Streams adapter updates; returns when the helper stops or the adapter exits on its own.
