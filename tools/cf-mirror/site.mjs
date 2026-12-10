@@ -406,7 +406,7 @@ export function renderOfficialSite({
     <button type="button" class="page-tab${i === 0 ? " active" : ""}" data-page-idx="${i}">${escapeHtml(p.short)}</button>`).join("");
   const demoCleanUrl = preferPan;
   const initialDemoSrc = demoCleanUrl
-    ? "/demo/neos/neos_hifi_player/?page=7"
+    ? "/demo/neos/neos_hifi_player/"
     : "/demo/neos/neos_hifi_player.html?page=7";
 
   const safePanUrl = typeof panUrl === "string" && /^https:\/\/pan\.baidu\.com\//i.test(panUrl.trim())
@@ -1156,8 +1156,8 @@ export function renderOfficialSite({
       curIdx = (idx + PAGES.length) % PAGES.length;
       var p = PAGES[curIdx];
       tabBtns.forEach(function (b, i) { b.classList.toggle("active", i === curIdx); });
-      var demoPath = ${demoCleanUrl ? '"/demo/neos/" + p.file.replace(/\\.html$/, "/")' : '"/demo/neos/" + p.file'};
-      if (lcdFrame) lcdFrame.src = demoPath + "?page=" + p.page;
+      var demoSrc = ${demoCleanUrl ? '"/demo/neos/" + p.file.replace(/\\.html$/, "/")' : '"/demo/neos/" + p.file + "?page=" + p.page'};
+      if (lcdFrame) lcdFrame.src = demoSrc;
       if (caption) caption.textContent = "Page " + p.page + " · " + p.title;
       syncKbLcdLabel();
     }
