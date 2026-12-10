@@ -105,6 +105,58 @@ function compareSemver(a, b) {
 }
 
 /**
+ * Pick the highest valid SemVer non-draft release from GitHub's /releases list.
+ * @param {unknown} list
+ */
+function selectLatestReleaseFromList(list) {
+  if (!Array.isArray(list)) throw new Error("远端发布列表格式无效");
+  /** @type {any} */
+  let best = null;
+  for (const rel of list) {
+    if (!rel || typeof rel !== "object" || rel.draft) continue;
+    const tag = typeof rel.tag_name === "string" ? rel.tag_name.trim() : "";
+    if (!parseSemver(tag)) continue;
+    if (!best) {
+      best = rel;
+      continue;
+    }
+    const cmp = compareSemver(tag, String(best.tag_name || ""));
+    if (cmp !== null && (cmp > 0 || (cmp === 0 && best.prerelease && !rel.prerelease))) best = rel;
+  }
+  return best;
+}
+
+/**
+ * Determine which electron-updater manifest file exists on a GitHub Release.
+ * Returns `{ available: true, manifestChannel: null }` for default `latest.yml`,
+ * `{ available: true, manifestChannel: "<pre>" }` if only `<pre>.yml` is present,
+ * or `{ available: false, manifestChannel: null }` when `rel.assets` lacks any matching `.yml`.
+ * @param {any} rel
+ * @param {{ nums: bigint[], pre: string[] }} parsedLatest
+ * @returns {{ available: boolean, manifestChannel: string | null }}
+ */
+function resolveManifestChannelForRelease(rel, parsedLatest) {
+  if (!rel || !Array.isArray(rel.assets)) {
+    return { available: true, manifestChannel: null };
+  }
+  const names = new Set(
+    rel.assets
+      .filter((/** @type {any} */ a) => a && typeof a.name === "string")
+      .map((/** @type {any} */ a) => a.name.toLowerCase()),
+  );
+  if (names.has("latest.yml")) {
+    return { available: true, manifestChannel: null };
+  }
+  if (parsedLatest.pre.length > 0) {
+    const preId = parsedLatest.pre[0];
+    if (/^[0-9a-z-]+$/i.test(preId) && names.has(`${preId.toLowerCase()}.yml`)) {
+      return { available: true, manifestChannel: preId };
+    }
+  }
+  return { available: false, manifestChannel: null };
+}
+
+/**
  * @param {unknown} rawUrl
  * @param {string[]} allowedHosts
  */
@@ -342,8 +394,8 @@ function createUpdater(deps) {
   let checkSeq = 0;
   /** @type {any} */
   let configuredUpdater = null;
-  /** @type {EffectiveUpdateSource | null} */
-  let configuredFeedSource = null;
+  /** @type {string | null} */
+  let configuredFeedKey = null;
   /** @type {(new () => { cancel: () => void, cancelled?: boolean }) | null} */
   let CancellationTokenCtor = null;
   /** @type {{ cancel: () => void, cancelled?: boolean } | null} */
@@ -399,6 +451,17 @@ function createUpdater(deps) {
     return tag
       ? (canonicalUrlForUpdater(`https://github.com/${REPO_SLUG}/releases/tag/${encodeURIComponent(tag)}`) || RELEASES_PAGE)
       : RELEASES_PAGE;
+  }
+
+  /**
+   * @param {EffectiveUpdateSource} effectiveSource
+   * @param {string} tag
+   */
+  function buildReleaseDownloadBaseUrl(effectiveSource, tag) {
+    const host = effectiveSource === "mirror" ? mirrorHost : "github.com";
+    return canonicalUrlForUpdater(
+      `https://${host}/${REPO_SLUG}/releases/download/${encodeURIComponent(tag)}`,
+    );
   }
 
   /**
@@ -803,18 +866,19 @@ function createUpdater(deps) {
   }
 
   /**
-   * Point electron-updater at GitHub official or the Cloudflare Worker mirror.
-   * Keeps default app-update.yml untouched until mirror is actually needed.
+   * Point electron-updater at GitHub official or the Cloudflare Worker mirror (GitHub provider).
+   * Keeps default app-update.yml untouched until mirror or a release-pinned generic feed is used.
    * @param {any} au
    * @param {EffectiveUpdateSource} effectiveSource
    */
-  function applyFeedForSource(au, effectiveSource) {
+  function applyGitHubFeedForSource(au, effectiveSource) {
+    const key = `github:${effectiveSource}`;
     if (!au || typeof au.setFeedURL !== "function") {
-      configuredFeedSource = effectiveSource;
+      configuredFeedKey = key;
       return;
     }
     if (effectiveSource === "mirror") {
-      if (configuredFeedSource !== "mirror") {
+      if (configuredFeedKey !== key) {
         au.setFeedURL({
           provider: "github",
           owner: REPO_OWNER,
@@ -823,68 +887,85 @@ function createUpdater(deps) {
           protocol: "https",
           releaseType: "release",
         });
-        configuredFeedSource = "mirror";
+        configuredFeedKey = key;
       }
-    } else if (configuredFeedSource === "mirror") {
+    } else if (configuredFeedKey !== null && configuredFeedKey !== key) {
       au.setFeedURL({
         provider: "github",
         owner: REPO_OWNER,
         repo: REPO_NAME,
         releaseType: "release",
       });
-      configuredFeedSource = "github";
+      configuredFeedKey = key;
     }
   }
 
   /**
-   * Pick the highest valid SemVer non-draft release from GitHub's /releases list.
-   * @param {unknown} list
+   * Point electron-updater at a specific release tag's download directory via GenericProvider
+   * so beta-channel updates always follow strict SemVer precedence rather than GitHub Atom order.
+   * @param {any} au
+   * @param {EffectiveUpdateSource} effectiveSource
+   * @param {string} tag
+   * @param {string} feedUrl
+   * @param {string | null} manifestChannel
    */
-  function selectLatestReleaseFromList(list) {
-    if (!Array.isArray(list)) throw new Error("远端发布列表格式无效");
-    /** @type {any} */
-    let best = null;
-    for (const rel of list) {
-      if (!rel || typeof rel !== "object" || rel.draft) continue;
-      const tag = typeof rel.tag_name === "string" ? rel.tag_name.trim() : "";
-      if (!parseSemver(tag)) continue;
-      if (!best) {
-        best = rel;
-        continue;
-      }
-      const cmp = compareSemver(tag, String(best.tag_name || ""));
-      if (cmp !== null && cmp > 0) best = rel;
+  function applyGenericReleaseFeed(au, effectiveSource, tag, feedUrl, manifestChannel) {
+    const key = `generic:${effectiveSource}:${tag}:${manifestChannel || "latest"}`;
+    if (!au || typeof au.setFeedURL !== "function") {
+      configuredFeedKey = key;
+      return;
     }
-    return best;
+    if (configuredFeedKey !== key) {
+      /** @type {Record<string, unknown>} */
+      const opts = {
+        provider: "generic",
+        url: feedUrl,
+        useMultipleRangeRequest: false,
+      };
+      if (manifestChannel) opts.channel = manifestChannel;
+      au.setFeedURL(opts);
+      configuredFeedKey = key;
+    }
   }
 
   /**
-   * @param {string} current
+   * Fetch the target GitHub/mirror release metadata for a channel:
+   * - stable: /releases/latest (stable releases only)
+   * - beta: highest valid SemVer non-draft release across stable & prereleases (/releases?per_page=20)
    * @param {UpdateChannel} channel
-   * @param {UpdateSource} sourcePref
    * @param {EffectiveUpdateSource} effectiveSource
    * @param {number} [timeoutMs]
-   * @returns {Promise<UpdateInfo>}
    */
-  async function checkViaGitHubApi(current, channel, sourcePref, effectiveSource, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
+  async function fetchReleaseForChannel(channel, effectiveSource, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
     const fetcher = callFetchJsonHttps || fetchJsonHttps;
     const apiBase = effectiveSource === "mirror"
       ? `https://${mirrorHost}/api/v3/repos/${REPO_SLUG}/releases`
       : `https://api.github.com/repos/${REPO_SLUG}/releases`;
-    let rel;
     if (channel === "beta") {
       const list = await fetcher(`${apiBase}?per_page=20`, timeoutMs);
-      rel = selectLatestReleaseFromList(list);
+      const rel = selectLatestReleaseFromList(list);
       if (!rel) {
         const err = Object.assign(new Error("未找到可用的发布版本"), { code: "ERR_UPDATER_NO_PUBLISHED_VERSIONS" });
         throw err;
       }
-    } else {
-      rel = await fetcher(`${apiBase}/latest`, timeoutMs);
-      if (!rel || typeof rel !== "object" || rel.draft) {
-        throw new Error("未获取到有效的正式版本信息");
-      }
+      return rel;
     }
+    const rel = await fetcher(`${apiBase}/latest`, timeoutMs);
+    if (!rel || typeof rel !== "object" || rel.draft) {
+      throw new Error("未获取到有效的正式版本信息");
+    }
+    return rel;
+  }
+
+  /**
+   * @param {any} rel
+   * @param {string} current
+   * @param {UpdateChannel} channel
+   * @param {UpdateSource} sourcePref
+   * @param {EffectiveUpdateSource} effectiveSource
+   * @returns {UpdateInfo}
+   */
+  function buildUpdateInfoFromRelease(rel, current, channel, sourcePref, effectiveSource) {
     const rawTag = typeof rel.tag_name === "string" ? rel.tag_name.trim() : "";
     const parsedLatest = parseSemver(rawTag);
     if (!parsedLatest) throw new Error("远端发布版本号格式无效");
@@ -939,17 +1020,132 @@ function createUpdater(deps) {
 
   /**
    * @param {string} current
+   * @param {UpdateChannel} channel
+   * @param {UpdateSource} sourcePref
+   * @param {EffectiveUpdateSource} effectiveSource
+   * @param {number} [timeoutMs]
+   * @returns {Promise<UpdateInfo>}
+   */
+  async function checkViaGitHubApi(current, channel, sourcePref, effectiveSource, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
+    const rel = await fetchReleaseForChannel(channel, effectiveSource, timeoutMs);
+    return buildUpdateInfoFromRelease(rel, current, channel, sourcePref, effectiveSource);
+  }
+
+  /**
+   * @param {string} current
    * @param {any} au
    * @param {UpdateChannel} channel
    * @param {UpdateSource} sourcePref
    * @param {EffectiveUpdateSource} effectiveSource
+   * @param {number} [timeoutMs]
    * @returns {Promise<UpdateInfo>}
    */
-  async function checkViaElectronUpdater(current, au, channel, sourcePref, effectiveSource) {
+  async function checkViaElectronUpdater(
+    current,
+    au,
+    channel,
+    sourcePref,
+    effectiveSource,
+    timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+  ) {
+    if (channel === "beta") {
+      // GitHubProvider with allowPrerelease=true picks the first matching entry in releases.atom
+      // (chronological order, max 10 items) and ignores SemVer precedence across hotfixes/prereleases.
+      // Resolve the strict highest SemVer non-draft release (stable or prerelease) via Releases API
+      // first, then point electron-updater's GenericProvider directly at that tag's download directory.
+      const rel = await fetchReleaseForChannel("beta", effectiveSource, timeoutMs);
+      const apiInfo = buildUpdateInfoFromRelease(rel, current, channel, sourcePref, effectiveSource);
+      if (!apiInfo.hasUpdate) {
+        return {
+          ...apiInfo,
+          engine: "electron-updater",
+        };
+      }
+      const rawTag = typeof rel.tag_name === "string" ? rel.tag_name.trim() : `v${apiInfo.latest}`;
+      const parsedLatest = parseSemver(rawTag);
+      if (!parsedLatest) throw new Error("远端发布版本号格式无效");
+      const { available, manifestChannel } = resolveManifestChannelForRelease(rel, parsedLatest);
+      if (!available) {
+        appendUpdaterLog(
+          "WARN",
+          `release ${rawTag} missing electron-updater manifest; falling back to ${effectiveSource} Releases API [channel=${channel}]`,
+        );
+        return apiInfo;
+      }
+      const feedUrl = buildReleaseDownloadBaseUrl(effectiveSource, rawTag);
+      if (!feedUrl) throw new Error("远端发布下载地址无效");
+      applyGenericReleaseFeed(au, effectiveSource, rawTag, feedUrl, manifestChannel);
+      au.allowPrerelease = true;
+      au.allowDowngrade = false;
+      /** @type {any} */
+      let checkRes;
+      try {
+        checkRes = await au.checkForUpdates();
+      } catch (err) {
+        if (isMetadataFallbackError(err)) {
+          appendUpdaterLog(
+            "WARN",
+            `electron-updater metadata unavailable for ${rawTag} (${/** @type {any} */ (err)?.code || "fallback"}); falling back to ${effectiveSource} Releases API [channel=${channel}]`,
+          );
+          return apiInfo;
+        }
+        throw err;
+      }
+      const info = checkRes && checkRes.updateInfo;
+      if (!info || typeof info.version !== "string") {
+        throw new Error("未获取到有效的更新清单（latest.yml）");
+      }
+      const latest = info.version.trim().replace(/^v/i, "");
+      const cmp = compareSemver(latest, current);
+      if (cmp === null) throw new Error("本机或远端版本号格式无效");
+      if (apiInfo.latest && compareSemver(latest, apiInfo.latest) !== 0) {
+        appendUpdaterLog(
+          "WARN",
+          `manifest version ${latest} does not match selected release tag ${rawTag}; falling back to ${effectiveSource} Releases API [channel=${channel}]`,
+        );
+        return apiInfo;
+      }
+      const isPrerelease = Boolean(rel.prerelease) || isPrereleaseVersion(latest);
+      const currentIsPrerelease = isPrereleaseVersion(current);
+      const hasUpdate = cmp > 0 && (checkRes.isUpdateAvailable !== false);
+      const files = Array.isArray(info.files) ? info.files : [];
+      const exeFile = files.find((/** @type {any} */ f) => f && typeof f.url === "string" && f.url.toLowerCase().endsWith(".exe")) || files[0] || null;
+      const assetName = exeFile && typeof exeFile.url === "string"
+        ? path.basename(exeFile.url)
+        : (typeof info.path === "string" ? path.basename(info.path) : (apiInfo.assetName || `Neos75Screen-Setup-${latest}.exe`));
+      const assetSize = (exeFile && Number.isFinite(exeFile.size) && exeFile.size > 0)
+        ? exeFile.size
+        : apiInfo.assetSize;
+      const downloadUrl = buildAssetDownloadUrl(effectiveSource, rawTag, assetName);
+      return {
+        current,
+        currentIsPrerelease,
+        latest,
+        channel,
+        source: sourcePref,
+        resolvedSource: effectiveSource,
+        isPrerelease,
+        aheadOfStable: false,
+        hasUpdate,
+        canAutoUpdate: hasUpdate,
+        autoUpdateKind: hasUpdate ? "electron-updater" : null,
+        engine: "electron-updater",
+        releaseUrl: apiInfo.releaseUrl,
+        downloadUrl,
+        assetName: downloadUrl ? assetName : null,
+        assetSize,
+        publishedAt: info.releaseDate || apiInfo.publishedAt || null,
+        notes: normalizeReleaseNotes(info.releaseNotes || rel.body),
+        checkedAt: Date.now(),
+        error: null,
+      };
+    }
+
+    // Stable channel: only check GitHub's Latest stable release via GitHubProvider.
     // Only toggle allowPrerelease and keep allowDowngrade=false; never mutate au.channel because
     // electron-updater's channel setter flips allowDowngrade=true and forbids resetting back to null.
-    applyFeedForSource(au, effectiveSource);
-    au.allowPrerelease = channel === "beta";
+    applyGitHubFeedForSource(au, effectiveSource);
+    au.allowPrerelease = false;
     au.allowDowngrade = false;
     const checkRes = await au.checkForUpdates();
     const info = checkRes && checkRes.updateInfo;
@@ -961,8 +1157,8 @@ function createUpdater(deps) {
     if (cmp === null) throw new Error("本机或远端版本号格式无效");
     const isPrerelease = isPrereleaseVersion(latest);
     const currentIsPrerelease = isPrereleaseVersion(current);
-    const hasUpdate = cmp > 0 && (checkRes.isUpdateAvailable !== false) && !(channel === "stable" && isPrerelease);
-    const aheadOfStable = currentIsPrerelease && channel === "stable" && !isPrerelease && cmp < 0;
+    const hasUpdate = cmp > 0 && (checkRes.isUpdateAvailable !== false) && !isPrerelease;
+    const aheadOfStable = currentIsPrerelease && !isPrerelease && cmp < 0;
     const rawTag = typeof info.tag === "string" && info.tag.trim() ? info.tag.trim() : `v${latest}`;
     const files = Array.isArray(info.files) ? info.files : [];
     const exeFile = files.find((/** @type {any} */ f) => f && typeof f.url === "string" && f.url.toLowerCase().endsWith(".exe")) || files[0] || null;
@@ -1008,7 +1204,7 @@ function createUpdater(deps) {
     const au = getElectronUpdater();
     if (au) {
       try {
-        return await checkViaElectronUpdater(current, au, channel, sourcePref, effectiveSource);
+        return await checkViaElectronUpdater(current, au, channel, sourcePref, effectiveSource, timeoutMs);
       } catch (err) {
         if (isMetadataFallbackError(err)) {
           appendUpdaterLog("WARN", `electron-updater metadata unavailable (${/** @type {any} */ (err)?.code || "fallback"}); falling back to ${effectiveSource} Releases API [channel=${channel}]`);
@@ -1361,6 +1557,8 @@ module.exports = {
   resolveUpdateSource,
   normalizeMirrorHost,
   resolveMirrorHost,
+  selectLatestReleaseFromList,
+  resolveManifestChannelForRelease,
   isAllowedGitHubUrl,
   isAllowedReleaseUrl,
   canonicalReleaseUrl,

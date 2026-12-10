@@ -789,7 +789,37 @@ test("Windows electron-updater switches between stable and beta channels, labels
     fakeUpdater: fake,
   });
   try {
-    vm.runInContext("tray = new Tray()", context);
+    context.__betaReleases = [
+      {
+        tag_name: "v1.8.0-beta.1",
+        draft: false,
+        prerelease: true,
+        published_at: "2026-12-11T08:00:00Z",
+        html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.8.0-beta.1",
+        body: "- 测试版预览功能",
+        assets: [
+          {
+            name: "Neos75Screen-Setup-1.8.0-beta.1.exe",
+            browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0-beta.1/Neos75Screen-Setup-1.8.0-beta.1.exe",
+            size: 150000000,
+          },
+          { name: "latest.yml", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0-beta.1/latest.yml", size: 420 },
+          { name: "beta.yml", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0-beta.1/beta.yml", size: 420 },
+        ],
+      },
+      {
+        tag_name: "v1.7.5",
+        draft: false,
+        prerelease: false,
+        published_at: "2026-12-09T16:07:30Z",
+        html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.7.5",
+        assets: [
+          { name: "Neos75Screen-Setup-1.7.5.exe", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.7.5/Neos75Screen-Setup-1.7.5.exe", size: 147000000 },
+          { name: "latest.yml", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.7.5/latest.yml", size: 410 },
+        ],
+      },
+    ];
+    vm.runInContext("tray = new Tray(); fetchJsonHttps = async () => __betaReleases;", context);
 
     const stableRes = await handlers.get("check-updates")(null, { force: true });
     assert.equal(stableRes.channel, "stable");
@@ -797,6 +827,7 @@ test("Windows electron-updater switches between stable and beta channels, labels
     assert.equal(seenConfigs[0].allowPrerelease, false);
     assert.equal(seenConfigs[0].allowDowngrade, false);
     assert.equal(seenConfigs[0].channel, undefined);
+    assert.equal(fake.calls.setFeedURL.length, 0, "default stable check keeps app-update.yml feed untouched");
 
     handlers.get("set-app-settings")(null, { updateChannel: "beta" });
     const betaRes = await handlers.get("check-updates")(null, { force: false }); // cache was invalidated on switch!
@@ -808,11 +839,25 @@ test("Windows electron-updater switches between stable and beta channels, labels
     assert.equal(seenConfigs[1].allowPrerelease, true);
     assert.equal(seenConfigs[1].allowDowngrade, false);
     assert.equal(seenConfigs[1].channel, undefined);
+    assert.deepEqual(fake.calls.setFeedURL.at(-1), {
+      provider: "generic",
+      url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0-beta.1",
+      useMultipleRangeRequest: false,
+    });
     assert.ok(trayState.menu.some(item => item.label && item.label.includes("发现测试版 v1.8.0-beta.1")));
 
-    // Switching back to stable clears stale beta tray notice immediately
+    // Switching back to stable clears stale beta tray notice immediately and restores GitHubProvider feed
     handlers.get("set-app-settings")(null, { updateChannel: "stable" });
     assert.equal(trayState.menu.some(item => item.label && item.label.includes("v1.8.0-beta.1")), false);
+    const stableAgain = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(stableAgain.channel, "stable");
+    assert.equal(stableAgain.hasUpdate, false);
+    assert.deepEqual(fake.calls.setFeedURL.at(-1), {
+      provider: "github",
+      owner: "Tsukumi233",
+      repo: "aula-neos75-screen",
+      releaseType: "release",
+    });
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
@@ -947,10 +992,12 @@ test("GitHub API beta channel picks highest SemVer across prereleases & stable, 
   }
 });
 
-test("Windows electron-updater missing beta.yml falls back cleanly to GitHub Releases list API", async () => {
+test("Windows electron-updater missing manifest falls back cleanly to GitHub Releases list API (both pre-flight and 404)", async () => {
   const fake = createFakeAutoUpdater();
   fake.autoUpdater._checkHandler = async () => {
-    const err = new Error("Cannot find beta.yml in the latest release artifacts");
+    const err = Object.assign(new Error("Cannot find beta.yml in the latest release artifacts"), {
+      code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND",
+    });
     throw err;
   };
   const { context, handlers, tempRoot } = loadMain({
@@ -960,6 +1007,8 @@ test("Windows electron-updater missing beta.yml falls back cleanly to GitHub Rel
     fakeUpdater: fake,
   });
   try {
+    let apiCalls = 0;
+    context.__countApi = () => { apiCalls += 1; };
     context.__list = [{
       tag_name: "v1.8.0-beta.2",
       draft: false,
@@ -972,8 +1021,9 @@ test("Windows electron-updater missing beta.yml falls back cleanly to GitHub Rel
         size: 148000000,
       }],
     }];
-    vm.runInContext("fetchJsonHttps = async () => __list", context);
+    vm.runInContext("fetchJsonHttps = async () => { __countApi(); return __list; }", context);
 
+    // 1) Pre-flight: release assets lack latest.yml / beta.yml -> immediate API fallback without 404 roundtrip
     const res = await handlers.get("check-updates")(null, { force: true });
     assert.equal(res.error, null);
     assert.equal(res.channel, "beta");
@@ -982,6 +1032,25 @@ test("Windows electron-updater missing beta.yml falls back cleanly to GitHub Rel
     assert.equal(res.latest, "1.8.0-beta.2");
     assert.equal(res.isPrerelease, true);
     assert.equal(res.canAutoUpdate, false);
+    assert.equal(apiCalls, 1);
+    assert.equal(fake.calls.checkForUpdates, 0);
+
+    // 2) Release advertises only beta.yml -> GenericProvider uses channel:"beta" and falls back cleanly on 404 without re-fetching API
+    context.__list[0].assets.push({
+      name: "beta.yml",
+      browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0-beta.2/beta.yml",
+      size: 400,
+    });
+    const res2 = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(res2.error, null);
+    assert.equal(res2.engine, "github-api");
+    assert.equal(res2.hasUpdate, true);
+    assert.equal(res2.latest, "1.8.0-beta.2");
+    assert.equal(res2.canAutoUpdate, false);
+    assert.equal(apiCalls, 2, "must reuse already-fetched release on manifest 404 fallback");
+    assert.equal(fake.calls.checkForUpdates, 1);
+    assert.equal(fake.calls.setFeedURL.at(-1).channel, "beta");
+    assert.equal(fake.autoUpdater.allowDowngrade, false, "channel in setFeedURL must not flip allowDowngrade");
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
@@ -1028,7 +1097,17 @@ test("switching updateChannel discards stale in-flight check results and is lock
   try {
     const mainFrame = {};
     const statusEvents = [];
-    vm.runInContext("win = __testWin", Object.assign(context, {
+    context.__betaReleases = [{
+      tag_name: "v1.8.0-beta.1",
+      draft: false,
+      prerelease: true,
+      html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.8.0-beta.1",
+      assets: [
+        { name: "Neos75Screen-Setup-1.8.0-beta.1.exe", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0-beta.1/Neos75Screen-Setup-1.8.0-beta.1.exe", size: 150000000 },
+        { name: "latest.yml", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0-beta.1/latest.yml", size: 420 },
+      ],
+    }];
+    vm.runInContext("win = __testWin; fetchJsonHttps = async () => __betaReleases;", Object.assign(context, {
       __testWin: {
         isDestroyed: () => false,
         webContents: { mainFrame, send: (ch, data) => { if (ch === "update-status") statusEvents.push(data); } },
@@ -1310,6 +1389,362 @@ test("macOS auto mode falls back from api.github.com to mirror API and allows op
 
     // Untrusted third-party URLs remain rejected by canonicalReleaseUrl
     assert.equal(vm.runInContext('canonicalReleaseUrl("https://evil.invalid/Tsukumi233/aula-neos75-screen/releases")', context), null);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("Windows electron-updater beta channel picks strict highest SemVer across hotfixes, stable graduations, and newer betas", async () => {
+  const makeWinRelease = (tag, { prerelease = false, draft = false, body = "", manifest = "latest.yml" } = {}) => {
+    const ver = tag.replace(/^v/i, "");
+    const assets = [
+      {
+        name: `Neos75Screen-Setup-${ver}.exe`,
+        browser_download_url: `https://github.com/Tsukumi233/aula-neos75-screen/releases/download/${tag}/Neos75Screen-Setup-${ver}.exe`,
+        size: 148000000,
+      },
+    ];
+    if (manifest) {
+      assets.push({
+        name: manifest,
+        browser_download_url: `https://github.com/Tsukumi233/aula-neos75-screen/releases/download/${tag}/${manifest}`,
+        size: 420,
+      });
+    }
+    return {
+      tag_name: tag,
+      draft,
+      prerelease,
+      published_at: "2026-12-11T08:00:00Z",
+      html_url: `https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/${tag}`,
+      body,
+      assets,
+    };
+  };
+
+  const fake = createFakeAutoUpdater();
+  fake.autoUpdater._checkHandler = async feed => {
+    const m = String(feed && feed.url || "").match(/\/download\/([^/]+)$/);
+    assert.ok(m, `expected release-pinned generic feed URL, got ${JSON.stringify(feed)}`);
+    const tag = decodeURIComponent(m[1]);
+    const ver = tag.replace(/^v/i, "");
+    return {
+      isUpdateAvailable: true,
+      updateInfo: {
+        version: ver,
+        releaseDate: "2026-12-11T08:00:00.000Z",
+        files: [{ url: `Neos75Screen-Setup-${ver}.exe`, size: 148000000 }],
+      },
+    };
+  };
+
+  const { context, handlers, tempRoot } = loadMain({
+    version: "1.8.0-beta.1",
+    isPackaged: true,
+    platform: "win32",
+    fakeUpdater: fake,
+  });
+  try {
+    // 1) Hotfix v1.7.6 published AFTER v1.8.0-beta.2 (so v1.7.6 is first in feed) must NOT mask v1.8.0-beta.2
+    context.__list = [
+      makeWinRelease("v1.9.0-beta.1", { prerelease: true, draft: true }),
+      makeWinRelease("v1.7.6", { prerelease: false, body: "- 1.7 热修" }),
+      makeWinRelease("v1.8.0-beta.2", { prerelease: true, body: "- 修复 beta.1 问题" }),
+      makeWinRelease("v1.8.0-beta.1", { prerelease: true }),
+    ];
+    vm.runInContext("fetchJsonHttps = async () => __list", context);
+
+    const beta2 = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(beta2.error, null);
+    assert.equal(beta2.channel, "beta");
+    assert.equal(beta2.hasUpdate, true);
+    assert.equal(beta2.latest, "1.8.0-beta.2");
+    assert.equal(beta2.isPrerelease, true);
+    assert.equal(beta2.canAutoUpdate, true);
+    assert.equal(beta2.engine, "electron-updater");
+    assert.match(beta2.notes, /修复 beta\.1 问题/);
+    assert.equal(fake.calls.setFeedURL.at(-1).url, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0-beta.2");
+
+    // 2) Once v1.8.0 stable ships (even if v1.7.6 is still listed before it), beta channel upgrades directly to v1.8.0 stable
+    context.__list = [
+      makeWinRelease("v1.7.6", { prerelease: false }),
+      makeWinRelease("v1.8.0", { prerelease: false, body: "- 1.8.0 正式版" }),
+      makeWinRelease("v1.8.0-beta.2", { prerelease: true }),
+    ];
+    const stableGrad = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(stableGrad.hasUpdate, true);
+    assert.equal(stableGrad.latest, "1.8.0");
+    assert.equal(stableGrad.isPrerelease, false);
+    assert.equal(stableGrad.canAutoUpdate, true);
+    assert.match(stableGrad.notes, /1\.8\.0 正式版/);
+    assert.equal(fake.calls.setFeedURL.at(-1).url, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0");
+
+    // 3) When both v1.8.0 stable and newer v1.9.0-beta.1 exist, beta channel always picks the highest SemVer (v1.9.0-beta.1)
+    context.__list.push(makeWinRelease("v1.9.0-beta.1", { prerelease: true, body: "- 1.9 预览版" }));
+    const nextBeta = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(nextBeta.hasUpdate, true);
+    assert.equal(nextBeta.latest, "1.9.0-beta.1");
+    assert.equal(nextBeta.isPrerelease, true);
+    assert.equal(nextBeta.canAutoUpdate, true);
+    assert.equal(fake.calls.setFeedURL.at(-1).url, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.9.0-beta.1");
+
+    // 4) When already at the highest release, no redundant electron-updater manifest request is made
+    const callsBefore = fake.calls.checkForUpdates;
+    context.__list = [
+      makeWinRelease("v1.7.6", { prerelease: false }),
+      makeWinRelease("v1.8.0-beta.1", { prerelease: true }),
+    ];
+    const upToDate = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(upToDate.hasUpdate, false);
+    assert.equal(upToDate.latest, "1.8.0-beta.1");
+    assert.equal(upToDate.canAutoUpdate, false);
+    assert.equal(fake.calls.checkForUpdates, callsBefore);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("Windows beta channel auto-falls back to mirror on api.github.com 403 rate limit and on download failure", async () => {
+  const fake = createFakeAutoUpdater();
+  fake.autoUpdater._checkHandler = async feed => ({
+    isUpdateAvailable: true,
+    updateInfo: {
+      version: "1.8.0",
+      files: [{ url: "Neos75Screen-Setup-1.8.0.exe", size: 148000000 }],
+    },
+  });
+  fake.autoUpdater._downloadHandler = async (_token, feed) => {
+    if (String(feed && feed.url || "").startsWith("https://github.com/")) {
+      throw new Error("net::ERR_CONNECTION_RESET");
+    }
+    fake.autoUpdater.emit("update-downloaded", { version: "1.8.0" });
+    return ["Neos75Screen-Setup-1.8.0.exe"];
+  };
+
+  const { context, handlers, tempRoot } = loadMain({
+    version: "1.8.0-beta.1",
+    isPackaged: true,
+    platform: "win32",
+    fakeUpdater: fake,
+    env: { NEOS75_UPDATE_MIRROR_HOST: "keyboard.test.invalid" },
+  });
+  try {
+    const mainFrame = {};
+    const fetchedUrls = [];
+    let failGithubApi = true;
+    context.__fetchedUrls = fetchedUrls;
+    context.__shouldFailGhApi = () => failGithubApi;
+    context.__list = [{
+      tag_name: "v1.8.0",
+      draft: false,
+      prerelease: false,
+      html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.8.0",
+      body: "- 正式版",
+      assets: [
+        { name: "Neos75Screen-Setup-1.8.0.exe", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-Setup-1.8.0.exe", size: 148000000 },
+        { name: "latest.yml", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/latest.yml", size: 420 },
+      ],
+    }];
+    vm.runInContext(`
+      win = __testWin;
+      fetchJsonHttps = async url => {
+        __fetchedUrls.push(url);
+        if (url.startsWith("https://api.github.com/") && __shouldFailGhApi()) {
+          throw new Error("HTTP 403");
+        }
+        return __list;
+      };
+    `, Object.assign(context, {
+      __testWin: { isDestroyed: () => false, webContents: { mainFrame, send() {} } },
+    }));
+
+    // 1) Check-stage fallback: api.github.com returns HTTP 403 -> mirror API + mirror GenericProvider
+    const res = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(res.error, null);
+    assert.equal(res.hasUpdate, true);
+    assert.equal(res.latest, "1.8.0");
+    assert.equal(res.isPrerelease, false);
+    assert.equal(res.resolvedSource, "mirror");
+    assert.equal(fetchedUrls[0], "https://api.github.com/repos/Tsukumi233/aula-neos75-screen/releases?per_page=20");
+    assert.equal(fetchedUrls[1], "https://keyboard.test.invalid/api/v3/repos/Tsukumi233/aula-neos75-screen/releases?per_page=20");
+    assert.equal(fake.calls.setFeedURL.at(-1).url, "https://keyboard.test.invalid/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0");
+
+    // 2) Download-stage fallback: GitHub check succeeds, GitHub download resets -> retries via mirror GenericProvider
+    failGithubApi = false;
+    await handlers.get("check-updates")(null, { force: true });
+    assert.equal(fake.calls.setFeedURL.at(-1).url, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0");
+    const inst = await handlers.get("install-update")({ senderFrame: mainFrame });
+    assert.equal(inst.ok, true);
+    assert.equal(inst.installing, true);
+    assert.equal(fake.calls.downloadUpdate, 2);
+    assert.equal(fake.calls.setFeedURL.at(-1).url, "https://keyboard.test.invalid/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0");
+    assert.deepEqual(fake.calls.quitAndInstall, [{ isSilent: true, isForceRunAfter: true }]);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("Real electron-updater NsisUpdater + GenericProvider resolves beta->stable manifest, asset & blockmap URLs and resets to GitHubProvider on stable", async () => {
+  const { NsisUpdater, CancellationToken } = require(path.join(__dirname, "../app/node_modules/electron-updater"));
+  const { createUpdater } = require(path.join(__dirname, "../app/main/updater"));
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "neos75-real-eu-"));
+  try {
+    const requestedUrls = [];
+    const fakeAppAdapter = {
+      version: "1.8.0-beta.1",
+      name: "neos75-screen-app",
+      isPackaged: true,
+      appUpdateConfigPath: path.join(tempRoot, "app-update.yml"),
+      userDataPath: tempRoot,
+      baseCachePath: tempRoot,
+      whenReady: () => Promise.resolve(),
+      onQuit() {},
+      quit() {},
+    };
+    const au = new NsisUpdater(null, fakeAppAdapter);
+    au._testOnlyOptions = { platform: "win32", isUseDifferentialDownload: true };
+    au.httpExecutor = {
+      async request(opts) {
+        const href = `${opts.protocol || "https:"}//${opts.hostname}${opts.path}`;
+        requestedUrls.push(href);
+        if (opts.path.includes("/releases/download/v1.8.0/latest.yml")) {
+          return [
+            "version: 1.8.0",
+            "files:",
+            "  - url: Neos75Screen-Setup-1.8.0.exe",
+            "    sha512: AAAA",
+            "    size: 148000000",
+            "path: Neos75Screen-Setup-1.8.0.exe",
+            "sha512: AAAA",
+            "releaseDate: '2026-12-12T08:00:00.000Z'",
+          ].join("\n");
+        }
+        if (opts.path.includes("/releases/download/v1.8.0-beta.2/beta.yml")) {
+          return [
+            "version: 1.8.0-beta.2",
+            "files:",
+            "  - url: Neos75Screen-Setup-1.8.0-beta.2.exe",
+            "    sha512: BBBB",
+            "    size: 147900000",
+            "path: Neos75Screen-Setup-1.8.0-beta.2.exe",
+            "sha512: BBBB",
+            "releaseDate: '2026-12-11T08:00:00.000Z'",
+          ].join("\n");
+        }
+        if (opts.path.endsWith("/releases.atom")) {
+          return `<?xml version="1.0" encoding="UTF-8"?><feed><entry><title>v1.7.5</title><link href="https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.7.5"/><content>Stable 1.7.5</content></entry></feed>`;
+        }
+        if (opts.path.endsWith("/releases/latest")) {
+          return JSON.stringify({ tag_name: "v1.7.5" });
+        }
+        if (opts.path.includes("/releases/download/v1.7.5/latest.yml")) {
+          return [
+            "version: 1.7.5",
+            "files:",
+            "  - url: Neos75Screen-Setup-1.7.5.exe",
+            "    sha512: CCCC",
+            "    size: 147466746",
+            "path: Neos75Screen-Setup-1.7.5.exe",
+            "sha512: CCCC",
+            "releaseDate: '2026-12-09T16:07:30.000Z'",
+          ].join("\n");
+        }
+        throw new Error(`Unexpected request: ${href}`);
+      },
+    };
+
+    let currentChannel = "beta";
+    let releasesPayload = [
+      {
+        tag_name: "v1.7.6",
+        draft: false,
+        prerelease: false,
+        html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.7.6",
+        assets: [
+          { name: "Neos75Screen-Setup-1.7.6.exe", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.7.6/Neos75Screen-Setup-1.7.6.exe", size: 147500000 },
+          { name: "latest.yml", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.7.6/latest.yml", size: 420 },
+        ],
+      },
+      {
+        tag_name: "v1.8.0",
+        draft: false,
+        prerelease: false,
+        html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.8.0",
+        body: "- 正式版毕业",
+        assets: [
+          { name: "Neos75Screen-Setup-1.8.0.exe", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-Setup-1.8.0.exe", size: 148000000 },
+          { name: "latest.yml", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/latest.yml", size: 420 },
+        ],
+      },
+    ];
+
+    const updater = createUpdater({
+      app: { getVersion: () => "1.8.0-beta.1" },
+      fs,
+      path,
+      https: require("node:https"),
+      processObj: { arch: "x64", env: {}, resourcesPath: tempRoot },
+      WINDOWS: true,
+      MAC: false,
+      PACKAGED: true,
+      FAKE: false,
+      SHOTS: null,
+      dataDir: () => tempRoot,
+      isFirmwareLockActive: () => false,
+      stopService: async () => {},
+      getWindow: () => null,
+      setQuitting: () => {},
+      getUpdateChannel: () => currentChannel,
+      getUpdateSource: () => "github",
+      callFetchJsonHttps: async () => releasesPayload,
+      loadAutoUpdater: () => ({ autoUpdater: au, CancellationToken }),
+    });
+
+    // 1) Beta channel with out-of-order v1.7.6 before v1.8.0 -> real GenericProvider resolves v1.8.0 + blockmap URLs
+    const grad = await updater.checkForUpdates({ force: true });
+    assert.equal(grad.error, null);
+    assert.equal(grad.hasUpdate, true);
+    assert.equal(grad.latest, "1.8.0");
+    assert.equal(grad.isPrerelease, false);
+    assert.equal(grad.canAutoUpdate, true);
+    assert.match(grad.notes, /正式版毕业/);
+    assert.ok(requestedUrls.some(u => u.includes("/releases/download/v1.8.0/latest.yml")));
+    const provider = au.updateInfoAndProvider.provider;
+    assert.equal(provider.isUseMultipleRangeRequest, false, "S3/GitHub generic feed must disable multi-range requests");
+    const files = provider.resolveFiles(au.updateInfoAndProvider.info);
+    assert.equal(files[0].url.href, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-Setup-1.8.0.exe");
+    const [oldBm, newBm] = provider.getBlockMapFiles(files[0].url, "1.8.0-beta.1", "1.8.0");
+    assert.equal(oldBm.href, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0-beta.1/Neos75Screen-Setup-1.8.0-beta.1.exe.blockmap");
+    assert.equal(newBm.href, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-Setup-1.8.0.exe.blockmap");
+
+    // 2) Beta release with only beta.yml -> GenericProvider uses channel:"beta" without enabling allowDowngrade
+    releasesPayload = [{
+      tag_name: "v1.8.0-beta.2",
+      draft: false,
+      prerelease: true,
+      html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.8.0-beta.2",
+      assets: [
+        { name: "Neos75Screen-Setup-1.8.0-beta.2.exe", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0-beta.2/Neos75Screen-Setup-1.8.0-beta.2.exe", size: 147900000 },
+        { name: "beta.yml", browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0-beta.2/beta.yml", size: 420 },
+      ],
+    }];
+    const betaOnly = await updater.checkForUpdates({ force: true });
+    assert.equal(betaOnly.hasUpdate, true);
+    assert.equal(betaOnly.latest, "1.8.0-beta.2");
+    assert.equal(au.allowDowngrade, false);
+    assert.ok(requestedUrls.some(u => u.includes("/releases/download/v1.8.0-beta.2/beta.yml")));
+
+    // 3) Switching to stable resets feed to GitHubProvider (/releases/latest) and reports aheadOfStable without downgrade
+    currentChannel = "stable";
+    const stableCheck = await updater.checkForUpdates({ force: true });
+    assert.equal(stableCheck.error, null);
+    assert.equal(stableCheck.channel, "stable");
+    assert.equal(stableCheck.latest, "1.7.5");
+    assert.equal(stableCheck.hasUpdate, false);
+    assert.equal(stableCheck.aheadOfStable, true);
+    assert.equal(au.allowPrerelease, false);
+    assert.equal(au.allowDowngrade, false);
+    assert.ok(requestedUrls.some(u => u.endsWith("/releases/latest")));
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
