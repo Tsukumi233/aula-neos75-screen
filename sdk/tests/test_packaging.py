@@ -437,3 +437,60 @@ def test_release_tool_version_bumps_lockfile_sync_and_gh_safeguards(tmp_path):
     assert rel.extract_changelog_section(tmp_path / "CHANGELOG.md", "1.8.0") == "- 正式版更新"
     errs_ok, _ = rel.check_release_readiness(tmp_path, platform_name="darwin", check_dist=False)
     assert errs_ok == []
+
+
+def test_upload_pan_version_folders_and_root_organization(tmp_path, monkeypatch):
+    """tools/upload_pan.py groups multi-arch installers into per-version folders cleanly."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("upload_pan_mod", library.ROOT / "tools" / "upload_pan.py")
+    assert spec and spec.loader
+    pan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pan)
+
+    assert pan.extract_installer_version("Neos75Screen-1.7.5-arm64.dmg") == "1.7.5"
+    assert pan.extract_installer_version("Neos75Screen-Setup-1.7.5.exe") == "1.7.5"
+    assert pan.extract_installer_version("Neos75Screen-Setup-1.8.0-x64.exe") == "1.8.0"
+    assert pan.extract_installer_version("Neos75Screen-Setup-1.8.0-arm64.exe") == "1.8.0"
+    assert pan.extract_installer_version("Neos75Screen-1.8.0-x64.dmg") == "1.8.0"
+    assert pan.extract_installer_version("Neos75Screen-1.8.0-beta.3-arm64.dmg") == "1.8.0-beta.3"
+    assert pan.extract_installer_version("README.txt") is None
+
+    assert pan.resolve_target_dir("/baidu/GitHub/键盘驱动", tag="v1.8.0") == "/baidu/GitHub/键盘驱动/v1.8.0"
+    assert pan.resolve_target_dir("/baidu/GitHub/键盘驱动", tag="1.8.0") == "/baidu/GitHub/键盘驱动/v1.8.0"
+    assert pan.resolve_target_dir("/baidu/GitHub/键盘驱动", tag="v1.8.0", flat=True) == "/baidu/GitHub/键盘驱动"
+    assert pan.resolve_target_dir("/baidu/GitHub/键盘驱动", subdir="custom") == "/baidu/GitHub/键盘驱动/custom"
+    assert pan.resolve_target_dir(
+        "/baidu/GitHub/键盘驱动",
+        filenames=["Neos75Screen-Setup-1.8.0-x64.exe", "Neos75Screen-1.8.0-arm64.dmg"],
+    ) == "/baidu/GitHub/键盘驱动/v1.8.0"
+
+    groups = pan.plan_root_organization([
+        {"name": "Neos75Screen-1.7.5-arm64.dmg", "size": 100, "is_dir": False},
+        {"name": "Neos75Screen-Setup-1.7.5.exe", "size": 200, "is_dir": False},
+        {"name": "v1.7.0", "size": 0, "is_dir": True},
+        {"name": "notes.txt", "size": 10, "is_dir": False},
+    ])
+    assert groups == {
+        "v1.7.5": ["Neos75Screen-1.7.5-arm64.dmg", "Neos75Screen-Setup-1.7.5.exe"],
+    }
+
+    # Exact SemVer matching: syncing stable 1.8.0 must NEVER pick up 1.8.0-beta.* files from app/dist
+    fake_dist = tmp_path / "app" / "dist"
+    fake_dist.mkdir(parents=True)
+    for name in (
+        "Neos75Screen-1.8.0-arm64.dmg",
+        "Neos75Screen-1.8.0-x64.dmg",
+        "Neos75Screen-1.8.0-beta.1-arm64.dmg",
+        "Neos75Screen-1.8.0-beta.3-x64.dmg",
+        "Neos75Screen-1.8.0-arm64.zip",
+    ):
+        (fake_dist / name).write_bytes(b"pkg")
+    monkeypatch.setattr(pan, "ROOT", tmp_path)
+    assert sorted(pan.local_dist_candidates("1.8.0").keys()) == [
+        "Neos75Screen-1.8.0-arm64.dmg",
+        "Neos75Screen-1.8.0-x64.dmg",
+    ]
+    assert sorted(pan.local_dist_candidates("1.8.0-beta.3").keys()) == [
+        "Neos75Screen-1.8.0-beta.3-x64.dmg",
+    ]
