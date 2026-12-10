@@ -32,7 +32,7 @@ from PIL import Image, ImageOps, ImageSequence
 
 from . import constants as c
 from . import protocol as p
-from .imaging import Fit, encode_jpeg, prepare_image
+from .imaging import Fit, clamp_crop, encode_jpeg, prepare_image
 
 ANIMATED_IMAGE_EXTS = (".gif", ".webp", ".apng", ".png", ".tif", ".tiff")
 STATIC_IMAGE_EXTS = (".jpg", ".jpeg", ".bmp", ".ico", ".ppm", ".pgm", ".pbm")
@@ -189,7 +189,8 @@ def _coalesce_fps(frames: list[Image.Image], durations_ms: list[int],
 
 
 def _load_pillow_media(path: Path, size: tuple[int, int] | None, fit: Fit, max_frames: int,
-                       speed: float, max_fps: float | None) -> MediaClip:
+                       speed: float, max_fps: float | None,
+                       zoom: float = 1.0, cx: float = 0.5, cy: float = 0.5) -> MediaClip:
     try:
         img = Image.open(path)
     except OSError as exc:
@@ -200,7 +201,7 @@ def _load_pillow_media(path: Path, size: tuple[int, int] | None, fit: Fit, max_f
             fixed = ImageOps.exif_transpose(img)
             rgb = _to_rgb_on_black(fixed)
             if size is not None:
-                rgb = prepare_image(rgb, size, fit)
+                rgb = prepare_image(rgb, size, fit, zoom=zoom, cx=cx, cy=cy)
             return MediaClip(
                 frames=[rgb],
                 durations_ms=[0],
@@ -224,7 +225,7 @@ def _load_pillow_media(path: Path, size: tuple[int, int] | None, fit: Fit, max_f
             scaled = max(_MIN_FRAME_MS, int(round(dur / speed)))
             rgb = _to_rgb_on_black(raw_frame)
             if size is not None:
-                rgb = prepare_image(rgb, size, fit)
+                rgb = prepare_image(rgb, size, fit, zoom=zoom, cx=cx, cy=cy)
             frames.append(rgb)
             durations.append(scaled)
         source_frames = len(frames)
@@ -302,19 +303,27 @@ def _probe_video_duration_ffmpeg(path: Path) -> float | None:
 
 def _extract_video_ffmpeg(path: Path, size: tuple[int, int], fit: Fit, max_frames: int,
                           speed: float, max_fps: float | None, start_s: float,
-                          max_duration_s: float | None) -> MediaClip:
+                          max_duration_s: float | None,
+                          zoom: float = 1.0, cx: float = 0.5, cy: float = 0.5) -> MediaClip:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise FileNotFoundError("ffmpeg not found")
     w, h = size
+    z, x, y = clamp_crop(zoom, cx, cy)
     source_dur = _probe_video_duration_ffmpeg(path)
     clip_s, n_frames, frame_delay_ms, clipped = _compute_video_schedule(
         source_dur, start_s, max_duration_s, max_frames, speed, max_fps)
     src_fps = n_frames / max(0.1, clip_s)
     if fit == "contain":
         scale = f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
-    else:
+    elif z == 1.0 and x == 0.5 and y == 0.5:
         scale = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
+    else:
+        scale = (
+            f"scale='max({w},round(iw*max({w}/iw,{h}/ih)*{z:.6f}))':"
+            f"'max({h},round(ih*max({w}/iw,{h}/ih)*{z:.6f}))',"
+            f"crop={w}:{h}:'round((iw-ow)*{x:.6f})':'round((ih-oh)*{y:.6f})'"
+        )
     vf = f"fps={src_fps:.6f},{scale}"
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
     if start_s > 0:
@@ -424,10 +433,12 @@ def _make_media_http_handler(token: str, media_path: Path, html: bytes, content_
 
 def _extract_video_browser(path: Path, size: tuple[int, int], fit: Fit, max_frames: int,
                            speed: float, max_fps: float | None, start_s: float,
-                           max_duration_s: float | None) -> MediaClip:
+                           max_duration_s: float | None,
+                           zoom: float = 1.0, cx: float = 0.5, cy: float = 0.5) -> MediaClip:
     from .live import render
 
     w, h = size
+    z, x, y = clamp_crop(zoom, cx, cy)
     token = secrets.token_hex(12)
     ctype = _VIDEO_MIME.get(path.suffix.lower()) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     html = f"""<!doctype html>
@@ -448,7 +459,7 @@ window.__ready = new Promise((resolve, reject) => {{
   }}), {{ once: true }});
   v.addEventListener('error', () => reject(new Error('video decode error')), {{ once: true }});
 }});
-window.__grab = async (t, fit) => {{
+window.__grab = async (t, fit, zoom, cx, cy) => {{
   if (!(Math.abs(v.currentTime - t) < 0.002 && v.readyState >= 2 && !v.seeking)) {{
     await new Promise((resolve, reject) => {{
       let frameCallback;
@@ -479,11 +490,15 @@ window.__grab = async (t, fit) => {{
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, c.width, c.height);
   const vw = v.videoWidth || c.width, vh = v.videoHeight || c.height;
-  const scale = fit === 'contain'
-    ? Math.min(c.width / vw, c.height / vh)
-    : Math.max(c.width / vw, c.height / vh);
-  const dw = vw * scale, dh = vh * scale;
-  ctx.drawImage(v, (c.width - dw) / 2, (c.height - dh) / 2, dw, dh);
+  if (fit === 'contain') {{
+    const scale = Math.min(c.width / vw, c.height / vh);
+    const dw = vw * scale, dh = vh * scale;
+    ctx.drawImage(v, (c.width - dw) / 2, (c.height - dh) / 2, dw, dh);
+  }} else {{
+    const scale = Math.max(c.width / vw, c.height / vh) * (zoom || 1);
+    const dw = vw * scale, dh = vh * scale;
+    ctx.drawImage(v, -(dw - c.width) * (cx ?? 0.5), -(dh - c.height) * (cy ?? 0.5), dw, dh);
+  }}
   return c.toDataURL('image/png').split(',')[1];
 }};
 </script></body></html>""".encode("utf-8")
@@ -517,7 +532,8 @@ window.__grab = async (t, fit) => {{
             for i in range(n_frames):
                 t = min(max_t, effective_start + (i + 0.5) * clip_s / n_frames)
                 try:
-                    b64 = page.evaluate("args => window.__grab(args[0], args[1])", [t, fit], timeout=15)
+                    b64 = page.evaluate("args => window.__grab(args[0], args[1], args[2], args[3], args[4])",
+                                        [t, fit, z, x, y], timeout=15)
                 except Exception as exc:
                     raise ValueError(f"提取视频第 {i + 1} 帧（{t:.3f} 秒）失败：{exc}") from exc
                 if not isinstance(b64, str) or not b64:
@@ -539,16 +555,23 @@ window.__grab = async (t, fit) => {{
         thread.join(timeout=3)
 
 
-def _load_svg_media(path: Path, size: tuple[int, int], fit: Fit) -> MediaClip:
+def _load_svg_media(path: Path, size: tuple[int, int], fit: Fit,
+                    zoom: float = 1.0, cx: float = 0.5, cy: float = 0.5) -> MediaClip:
     from .live import render
 
     w, h = size
+    z, x, y = clamp_crop(zoom, cx, cy)
     token = secrets.token_hex(12)
     obj_fit = "contain" if fit == "contain" else "cover"
+    extra_css = (
+        f"object-position:{x * 100:.4f}% {y * 100:.4f}%;"
+        + (f"transform:scale({z:.6f});transform-origin:{x * 100:.4f}% {y * 100:.4f}%;" if z > 1.0 else "")
+        if obj_fit == "cover" else ""
+    )
     html = (
         f"<!doctype html><html><head><meta charset='utf-8'><style>"
         f"html,body{{margin:0;width:{w}px;height:{h}px;overflow:hidden;background:#000;}}"
-        f"img{{width:100%;height:100%;object-fit:{obj_fit};display:block;}}"
+        f"img{{width:100%;height:100%;object-fit:{obj_fit};display:block;{extra_css}}}"
         f"</style></head><body><img src='/{token}/media'></body></html>"
     ).encode("utf-8")
     server = http.server.ThreadingHTTPServer(
@@ -582,7 +605,8 @@ def _load_svg_media(path: Path, size: tuple[int, int], fit: Fit) -> MediaClip:
 def load_media(path: str | os.PathLike, *, size: tuple[int, int] | None = None, fit: Fit = "cover",
                max_frames: int = c.STOCK_GIF_MAX_FRAMES, speed: float = 1.0,
                max_fps: float | None = None, start_s: float = 0.0,
-               max_duration_s: float | None = 15.0) -> MediaClip:
+               max_duration_s: float | None = 15.0,
+               zoom: float = 1.0, cx: float = 0.5, cy: float = 0.5) -> MediaClip:
     """Decode an image, animated image (GIF/WebP/APNG/TIFF), SVG, or video into RGB frames."""
     p_path = Path(path).expanduser()
     if not p_path.is_file():
@@ -591,18 +615,21 @@ def load_media(path: str | os.PathLike, *, size: tuple[int, int] | None = None, 
         raise ValueError(f"播放倍速必须在 0..8 之间，当前为 {speed}")
     if max_frames < 1:
         raise ValueError(f"max_frames 必须 >= 1，当前为 {max_frames}")
+    z, x, y = clamp_crop(zoom, cx, cy)
     suffix = p_path.suffix.lower()
     if suffix in VIDEO_EXTS:
         target = size or c.STOCK_IMAGE_SIZE
         if shutil.which("ffmpeg"):
             try:
-                return _extract_video_ffmpeg(p_path, target, fit, max_frames, speed, max_fps, start_s, max_duration_s)
+                return _extract_video_ffmpeg(
+                    p_path, target, fit, max_frames, speed, max_fps, start_s, max_duration_s, z, x, y)
             except (FileNotFoundError, OSError):
                 pass
-        return _extract_video_browser(p_path, target, fit, max_frames, speed, max_fps, start_s, max_duration_s)
+        return _extract_video_browser(
+            p_path, target, fit, max_frames, speed, max_fps, start_s, max_duration_s, z, x, y)
     if suffix in SVG_EXTS:
-        return _load_svg_media(p_path, size or c.STOCK_IMAGE_SIZE, fit)
-    return _load_pillow_media(p_path, size, fit, max_frames, speed, max_fps)
+        return _load_svg_media(p_path, size or c.STOCK_IMAGE_SIZE, fit, z, x, y)
+    return _load_pillow_media(p_path, size, fit, max_frames, speed, max_fps, z, x, y)
 
 
 def _durations_to_10ms(durations_ms: Sequence[int]) -> list[int]:
@@ -623,7 +650,8 @@ def prepare_stock_media(path: str | os.PathLike, *, size: tuple[int, int] = c.ST
                         max_frames: int = c.STOCK_GIF_MAX_FRAMES, speed: float = 1.0,
                         max_fps: float | None = None, start_s: float = 0.0,
                         max_duration_s: float | None = 15.0, image_space: int | None = None,
-                        gif_space: int | None = None, require_animated: bool = False) -> StockMediaPayload:
+                        gif_space: int | None = None, require_animated: bool = False,
+                        zoom: float = 1.0, cx: float = 0.5, cy: float = 0.5) -> StockMediaPayload:
     """Decode any supported media file and package it for stock Page 5 (`B0` static or `FC` animated)."""
     if size[0] <= 0 or size[1] <= 0 or size[0] % 2 or size[1] % 2:
         raise ValueError(f"目标尺寸必须为正偶数，当前为 {size[0]}x{size[1]}")
@@ -631,6 +659,7 @@ def prepare_stock_media(path: str | os.PathLike, *, size: tuple[int, int] = c.ST
     clip = load_media(
         path, size=size, fit=fit, max_frames=clamped_frames,
         speed=speed, max_fps=max_fps, start_s=start_s, max_duration_s=max_duration_s,
+        zoom=zoom, cx=cx, cy=cy,
     )
     if len(clip.frames) == 1:
         if require_animated:

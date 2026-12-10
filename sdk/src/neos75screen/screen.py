@@ -922,7 +922,8 @@ class Screen:
                      max_fps: float | None = None, start_s: float = 0.0,
                      max_duration_s: float | None = 15.0, settle_s: float | None = None,
                      on_progress: Callable[[int, int], None] | None = None,
-                     require_animated: bool = False) -> dict[str, object]:
+                     require_animated: bool = False,
+                     zoom: float = 1.0, cx: float = 0.5, cy: float = 0.5) -> dict[str, object]:
         """Store an image, animated image (GIF/WebP/APNG/TIFF), SVG or short video onto stock Page 5.
 
         Single-frame media uses stock B0 (static wallpaper partition); multi-frame media (2..256 frames)
@@ -956,6 +957,9 @@ class Screen:
             image_space=info.image_space or None,
             gif_space=info.gif_space or None,
             require_animated=require_animated,
+            zoom=zoom,
+            cx=cx,
+            cy=cy,
         )
         self._send_stream(
             payload.stream_type,
@@ -976,10 +980,12 @@ class Screen:
                    quality: int = 85, max_frames: int = c.STOCK_GIF_MAX_FRAMES, speed: float = 1.0,
                    max_fps: float | None = None, start_s: float = 0.0,
                    max_duration_s: float | None = 15.0, settle_s: float | None = None,
-                   on_progress: Callable[[int, int], None] | None = None) -> dict[str, object]:
+                   on_progress: Callable[[int, int], None] | None = None,
+                   zoom: float = 1.0, cx: float = 0.5, cy: float = 0.5) -> dict[str, object]:
         """Store an animated GIF / WebP / APNG / video onto stock Page 5 via stock FC. Requires `persistent=True`."""
         return self.upload_media(
             path, persistent=persistent, fit=fit, quality=quality, max_frames=max_frames,
             speed=speed, max_fps=max_fps, start_s=start_s, max_duration_s=max_duration_s,
             settle_s=settle_s, on_progress=on_progress, require_animated=True,
+            zoom=zoom, cx=cx, cy=cy,
         )

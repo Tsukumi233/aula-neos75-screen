@@ -42,9 +42,18 @@ def even_size(width: int, height: int) -> tuple[int, int]:
     return width - width % 2, height - height % 2
 
 
+def clamp_crop(zoom: float = 1.0, cx: float = 0.5, cy: float = 0.5) -> tuple[float, float, float]:
+    """Clamp framing parameters: zoom in [1.0, 8.0], focal position (cx, cy) in [0.0, 1.0]."""
+    z = max(1.0, min(8.0, float(zoom)))
+    x = max(0.0, min(1.0, float(cx)))
+    y = max(0.0, min(1.0, float(cy)))
+    return z, x, y
+
+
 def fit_image(img: Image.Image, size: tuple[int, int], fit: Fit = "contain",
-              background: tuple[int, int, int] = (0, 0, 0)) -> Image.Image:
-    """Resize to exactly `size` (RGB). contain: letterbox; cover: centre crop; stretch: ignore aspect."""
+              background: tuple[int, int, int] = (0, 0, 0),
+              *, zoom: float = 1.0, cx: float = 0.5, cy: float = 0.5) -> Image.Image:
+    """Resize to exactly `size` (RGB). contain: letterbox; cover: crop with zoom & focal point; stretch: ignore aspect."""
     img = _to_rgb(img, background)
     width, height = size
     if fit not in ("contain", "cover", "stretch"):
@@ -52,11 +61,26 @@ def fit_image(img: Image.Image, size: tuple[int, int], fit: Fit = "contain",
     if fit == "stretch":
         return img.resize(size, Image.Resampling.LANCZOS)
     ratios = (width / img.width, height / img.height)
-    scale = min(ratios) if fit == "contain" else max(ratios)
-    scaled = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))),
-                        Image.Resampling.LANCZOS)
+    if fit == "contain":
+        scale = min(ratios)
+        scaled = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))),
+                            Image.Resampling.LANCZOS)
+        canvas = Image.new("RGB", size, background)
+        canvas.paste(scaled, ((width - scaled.width) // 2, (height - scaled.height) // 2))
+        return canvas
+    z, x, y = clamp_crop(zoom, cx, cy)
+    scale = max(ratios) * z
+    dw = max(width, round(img.width * scale))
+    dh = max(height, round(img.height * scale))
+    scaled = img.resize((dw, dh), Image.Resampling.LANCZOS)
+    if z == 1.0 and x == 0.5 and y == 0.5:
+        dx = (width - scaled.width) // 2
+        dy = (height - scaled.height) // 2
+    else:
+        dx = round(-(scaled.width - width) * x)
+        dy = round(-(scaled.height - height) * y)
     canvas = Image.new("RGB", size, background)
-    canvas.paste(scaled, ((width - scaled.width) // 2, (height - scaled.height) // 2))
+    canvas.paste(scaled, (dx, dy))
     return canvas
 
 
@@ -69,9 +93,10 @@ def _to_rgb(img: Image.Image, background: tuple[int, int, int]) -> Image.Image:
     return img.convert("RGB")
 
 
-def prepare_image(source: ImageSource, size: tuple[int, int], fit: Fit = "contain") -> Image.Image:
+def prepare_image(source: ImageSource, size: tuple[int, int], fit: Fit = "contain",
+                  *, zoom: float = 1.0, cx: float = 0.5, cy: float = 0.5) -> Image.Image:
     """Load and fit an image to an even-sized frame."""
-    return fit_image(load_image(source), even_size(*size), fit)
+    return fit_image(load_image(source), even_size(*size), fit, zoom=zoom, cx=cx, cy=cy)
 
 
 # --- JPEG -------------------------------------------------------------------------------------------

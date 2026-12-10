@@ -146,6 +146,18 @@ class MediaSource:
             self.max_fps = min(30.0, max(1.0, float(opts.get("fps") or _DEFAULT_LIVE_FPS)))
         except ValueError:
             self.max_fps = _DEFAULT_LIVE_FPS
+        try:
+            self.zoom = min(8.0, max(1.0, float(opts.get("zoom") or "1")))
+        except ValueError:
+            self.zoom = 1.0
+        try:
+            self.cx = min(1.0, max(0.0, float(opts.get("cx") if opts.get("cx") not in (None, "") else "0.5")))
+        except ValueError:
+            self.cx = 0.5
+        try:
+            self.cy = min(1.0, max(0.0, float(opts.get("cy") if opts.get("cy") not in (None, "") else "0.5")))
+        except ValueError:
+            self.cy = 0.5
         self.show_pill = opts.get("pill") != "0"
 
         self._stamp: tuple[int, int] | None = None
@@ -168,6 +180,9 @@ class MediaSource:
             max_frames=_MAX_LIVE_FRAMES,
             speed=self.speed,
             max_fps=self.max_fps,
+            zoom=self.zoom,
+            cx=self.cx,
+            cy=self.cy,
         )
         backdrop = Image.new("RGB", c.PANEL_SIZE, (0, 0, 0))
         if not self.full:
