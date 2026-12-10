@@ -4,6 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/Tsukumi233/aula-neos75-screen?label=Release)](https://github.com/Tsukumi233/aula-neos75-screen/releases/latest)
 [![Platform: Windows / macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-0078D6.svg)](#平台支持)
 [![Website](https://img.shields.io/badge/Website-keyboard.hotaron.top-2c96ff.svg)](https://keyboard.hotaron.top/)
+[![China Mirror](https://img.shields.io/badge/%E5%9B%BD%E5%86%85%E5%8A%A0%E9%80%9F-maozi.io-169c46.svg)](https://neos75screen-10l3j49z.maozi.io/)
 
 **中文** | [English](README.en.md)
 
@@ -21,7 +22,11 @@
 
 ### 1. 下载安装
 
-前往 [**项目官网（国内镜像）**](https://keyboard.hotaron.top/)、[**百度网盘备用**](https://pan.baidu.com/s/1ki_WR2AyOboMhMaExLJwYQ?pwd=vc84)（提取码 `vc84`）或 [**GitHub Releases**](https://github.com/Tsukumi233/aula-neos75-screen/releases/latest)：
+- **官网主站**：https://keyboard.hotaron.top/
+- **国内加速官网**：https://neos75screen-10l3j49z.maozi.io/
+- **网盘 / 源码发布**：[**百度网盘**](https://pan.baidu.com/s/1ki_WR2AyOboMhMaExLJwYQ?pwd=vc84)（提取码 `vc84`） · [**GitHub Releases**](https://github.com/Tsukumi233/aula-neos75-screen/releases/latest)
+
+安装包说明：
 
 - **Windows 10 / 11（64 位）**：运行 `Neos75Screen-Setup-<版本>.exe`（当前用户安装，无需管理员权限；首次遇 SmartScreen 点「更多信息 → 仍要运行」）。
 - **macOS（Apple Silicon arm64）**：打开 `Neos75Screen-<版本>-arm64.dmg` 拖入「应用程序」。首次打开若提示无法验证，终端执行一次：

@@ -4,6 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/Tsukumi233/aula-neos75-screen?label=Release)](https://github.com/Tsukumi233/aula-neos75-screen/releases/latest)
 [![Platform: Windows / macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-0078D6.svg)](#platform-support)
 [![Website](https://img.shields.io/badge/Website-keyboard.hotaron.top-2c96ff.svg)](https://keyboard.hotaron.top/)
+[![China Mirror](https://img.shields.io/badge/China%20Mirror-maozi.io-169c46.svg)](https://neos75screen-10l3j49z.maozi.io/)
 
 [中文](README.md) | **English**
 
@@ -21,7 +22,11 @@ No Python or Node.js required for end users.
 
 ### 1. Download & Install
 
-Download from the [**Official Website (China mirror)**](https://keyboard.hotaron.top/), [**Baidu Netdisk**](https://pan.baidu.com/s/1ki_WR2AyOboMhMaExLJwYQ?pwd=vc84) (code `vc84`), or [**GitHub Releases**](https://github.com/Tsukumi233/aula-neos75-screen/releases/latest):
+- **Official Site**: https://keyboard.hotaron.top/
+- **China Accelerated Site**: https://neos75screen-10l3j49z.maozi.io/
+- **Alternative Downloads**: [**Baidu Netdisk**](https://pan.baidu.com/s/1ki_WR2AyOboMhMaExLJwYQ?pwd=vc84) (code `vc84`) · [**GitHub Releases**](https://github.com/Tsukumi233/aula-neos75-screen/releases/latest)
+
+Installers:
 
 - **Windows 10 / 11 (x64)**: Run `Neos75Screen-Setup-<version>.exe` (per-user install, no admin required; click **More info → Run anyway** if SmartScreen prompts).
 - **macOS (Apple Silicon arm64)**: Open `Neos75Screen-<version>-arm64.dmg` and drag `Neos75Screen.app` into **Applications**. On first launch (ad-hoc signed), run once:
