@@ -65,6 +65,9 @@ writeOut("favicon.svg", FAVICON_SVG);
 
 for (const [urlPath, asset] of Object.entries(DEMO_TEXT_ASSETS)) {
   writeOut(urlPath, asset.body);
+  if (urlPath.startsWith("/demo/neos/") && urlPath.endsWith(".html")) {
+    writeOut(`${urlPath.slice(0, -".html".length)}/index.html`, asset.body);
+  }
 }
 for (const [urlPath, asset] of Object.entries(DEMO_BINARY_ASSETS)) {
   writeOut(urlPath, Buffer.from(asset.base64, "base64"));

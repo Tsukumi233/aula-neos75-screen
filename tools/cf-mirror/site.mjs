@@ -404,6 +404,10 @@ export function renderOfficialSite({
 
   const pageTabsHtml = DEMO_PAGES.map((p, i) => `
     <button type="button" class="page-tab${i === 0 ? " active" : ""}" data-page-idx="${i}">${escapeHtml(p.short)}</button>`).join("");
+  const demoCleanUrl = preferPan;
+  const initialDemoSrc = demoCleanUrl
+    ? "/demo/neos/neos_hifi_player/?page=7"
+    : "/demo/neos/neos_hifi_player.html?page=7";
 
   const safePanUrl = typeof panUrl === "string" && /^https:\/\/pan\.baidu\.com\//i.test(panUrl.trim())
     ? panUrl.trim()
@@ -995,7 +999,7 @@ export function renderOfficialSite({
       <div class="screen-stage">
         <div class="bezel">
           <div class="mirror" id="mirror-box">
-            <iframe class="lcd-frame" id="live-lcd-frame" title="Neos75 480x360 实时屏幕" src="/demo/neos/neos_hifi_player.html?page=7"></iframe>
+            <iframe class="lcd-frame" id="live-lcd-frame" title="Neos75 480x360 实时屏幕" src="${initialDemoSrc}"></iframe>
           </div>
         </div>
         <div class="pager">
@@ -1152,7 +1156,8 @@ export function renderOfficialSite({
       curIdx = (idx + PAGES.length) % PAGES.length;
       var p = PAGES[curIdx];
       tabBtns.forEach(function (b, i) { b.classList.toggle("active", i === curIdx); });
-      if (lcdFrame) lcdFrame.src = "/demo/neos/" + p.file + "?page=" + p.page;
+      var demoPath = ${demoCleanUrl ? '"/demo/neos/" + p.file.replace(/\\.html$/, "/")' : '"/demo/neos/" + p.file'};
+      if (lcdFrame) lcdFrame.src = demoPath + "?page=" + p.page;
       if (caption) caption.textContent = "Page " + p.page + " · " + p.title;
       syncKbLcdLabel();
     }
