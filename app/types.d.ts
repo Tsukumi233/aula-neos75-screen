@@ -3,6 +3,8 @@
 type ThemeId = "hades" | "selene" | "venus" | "athena";
 type ThemePref = ThemeId | "auto";
 type UpdateChannel = "stable" | "beta";
+type UpdateSource = "auto" | "mirror" | "github";
+type EffectiveUpdateSource = "github" | "mirror";
 
 interface AppSettings {
   closeToTray: boolean;
@@ -10,6 +12,7 @@ interface AppSettings {
   autoCheckUpdates: boolean;
   updateChannel: UpdateChannel;
   updateChannelAuto?: boolean;
+  updateSource: UpdateSource;
   autostart?: boolean;
 }
 
@@ -44,6 +47,8 @@ interface UpdateInfo {
   currentIsPrerelease?: boolean;
   latest: string | null;
   channel?: UpdateChannel;
+  source?: UpdateSource;
+  resolvedSource?: EffectiveUpdateSource | null;
   isPrerelease?: boolean;
   aheadOfStable?: boolean;
   hasUpdate: boolean;
@@ -221,6 +226,8 @@ interface AppInfo {
   version: string;
   isPrerelease?: boolean;
   updateChannel?: UpdateChannel;
+  updateSource?: UpdateSource;
+  mirrorHost?: string;
   dataDir: string;
   skillFile: string;
   apiDoc: string;
@@ -250,7 +257,7 @@ interface NeosBridge {
   openPath: (p: string) => Promise<string>;
   copyAgentPrompt: () => Promise<string>;
   copyText: (text: string) => Promise<ActionResult>;
-  checkUpdates: (opts?: { force?: boolean; channel?: UpdateChannel }) => Promise<UpdateInfo>;
+  checkUpdates: (opts?: { force?: boolean; channel?: UpdateChannel; source?: UpdateSource }) => Promise<UpdateInfo>;
   openUpdateLink: (kind: "download" | "release") => Promise<boolean>;
   installUpdate: () => Promise<InstallUpdateResult>;
   cancelUpdate: () => Promise<ActionResult>;

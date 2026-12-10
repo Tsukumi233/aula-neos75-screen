@@ -135,12 +135,6 @@ function renderKb() {
 function kbTools(name) {
   const out = [];
   if (KB.state && (name === "keys" || name === "knobs")) out.push(layerBar());
-  if (KB.state) {
-    const s = KB.state;
-    const link = s.simulated ? "模拟键盘" : LINK_NAMES[s.connection] || "已连接";
-    const bat = s.battery ? ` · 电量 ${s.battery.percent}%${s.battery.charging ? "（充电中）" : ""}` : "";
-    out.push(el("span", `dim kb-status${s.simulated ? " sim-text" : ""}`, `${link}${bat}`));
-  }
   const refresh = el("button", "pill ghost", "刷新");
   refresh.title = "重新读取键盘";
   refresh.onclick = () => showKbView(name, true);
@@ -412,9 +406,9 @@ function renderKeys() {
       return span;
     };
     legend.append(
-      item("sel", "点击任意按键、旋钮按下或右侧多媒体键即可改键"),
-      item("special", "金色边框：宏或高级键"),
-      item("", "▽：透明（沿用下层） · 旋钮转动在「旋钮」页配置 · 点击右下角屏幕直达「屏幕页面」"),
+      item("sel", "点击任意按键即可改键"),
+      item("special", "金色边框：宏 / 高级键"),
+      item("", "▽：沿用下层"),
     );
     parts.push(legend);
   }
@@ -588,7 +582,7 @@ function renderKnobs() {
   const master = el("div", "panel knob-master");
   const text = el("div");
   text.append(el("div", null, "电脑端动作"),
-              el("div", "dim", "开启后，标着“电脑端”的动作由本应用执行。关闭后使用键盘当前层的设置。"));
+              el("div", "dim", "关闭后将恢复使用键盘当前层键值"));
   const sw = el("label", "switch");
   const input = el("input"); input.type = "checkbox"; input.disabled = !pcInput; input.checked = pcInput && config.enabled;
   input.setAttribute("aria-label", "电脑端动作");
@@ -638,9 +632,14 @@ function renderKnobs() {
   }
   parts.push(cards);
   if (KB.target && KB.target.kind === "knob") parts.push(knobEditor());
-  else parts.push(el("div", "dim kb-hint", "点一个动作来修改。“键盘”里的设置按层保存（上面切换层）；“按住转动”只能由电脑端处理。"));
-  if (caps.platform === "darwin" || status.via_enhanced?.active || ["conflict", "pending"].includes(status.via_enhanced?.status))
-    parts.push(viaEnhanceCard(caps));
+  else parts.push(el("div", "dim kb-hint", "点击任意动作即可修改；「按住转动」仅支持电脑端动作。"));
+  if (caps.platform === "darwin" || status.via_enhanced?.active || ["conflict", "pending"].includes(status.via_enhanced?.status)) {
+    const tx = status.via_enhanced;
+    const fold = el("details", "panel knob-enhance-fold");
+    if (tx?.active || ["conflict", "pending"].includes(tx?.status)) fold.open = true;
+    fold.append(el("summary", null, tx?.active ? "VIA 增强旋钮模式（已启用）" : "高级：VIA 增强旋钮模式（macOS）"), viaEnhanceCard(caps));
+    parts.push(fold);
+  }
   return parts;
 }
 
@@ -883,8 +882,7 @@ function renderMacros() {
   revert.onclick = () => { KB.macroDraft = null; KB.macroPick = null; renderKb(); };
   foot.append(el("span", "dim", `空间 ${used} / ${s.macro_space.size} 字节`), meter, revert, save);
   ed.append(foot);
-  ed.append(el("div", "dim kb-hint",
-    "宏只能用基本按键（字母、数字、符号、功能键、修饰键、媒体键）；文字按美式键盘输入，只支持英文字母、数字和符号。改动点“写进键盘”后才生效，16 个宏一起保存。"));
+  ed.append(el("div", "dim kb-hint", "文字仅支持英文与符号；点「写进键盘」保存全部 16 组宏。"));
   wrap.append(list, ed);
   return wrap;
 }
@@ -1042,7 +1040,7 @@ function renderAdvanced() {
     term.append(el("span", "td-label", "判定时间"), slider, val);
     card.append(term);
     const bound = where(QK_TD + n);
-    card.append(el("div", "dim td-bound", bound.length ? `在 ${bound.join("、")}` : "还没有键用它：到「按键」把一个键设成「高级键」里的它"));
+    card.append(el("div", "dim td-bound", bound.length ? `已绑定：${bound.join("、")}` : "未绑定"));
     const foot = el("div", "td-foot");
     const revert = el("button", "pill ghost", "撤销");
     revert.disabled = !dirty;
@@ -1062,9 +1060,6 @@ function renderAdvanced() {
       onClose: () => { KB.tdTarget = null; renderKb(); },
       onPick: code => { td[t.field] = code; if (!td.term) td.term = 200; KB.tdTarget = null; renderKb(); },
     }));
-  } else {
-    parts.push(el("div", "dim kb-hint",
-      "例：点按 = Esc、按住 = 左 Ctrl，就是官方驱动里的“按住/单击（MT）”。判定时间：按住超过它算“按住”，两次点按间隔小于它算“双击”。这块键盘有 4 个高级键位置；官方驱动的“切换开关（TGL）”这块键盘的固件不支持。"));
   }
   return parts;
 }
@@ -1213,8 +1208,8 @@ function renderDevice() {
   const bk = el("div", "panel info-card");
   bk.append(el("h3", null, "备份"));
   bk.append(el("p", "dim", s.backup
-    ? `第一次读取键盘时自动备份了按键、旋钮、灯光、性能设置、宏和高级键${s.backup_time ? `（${s.backup_time}）` : ""}。恢复会把它们全部写回。`
-    : "还没有备份：第一次成功读取键盘时会自动备份。"));
+    ? `首次连接已自动备份按键、旋钮、灯光、性能、宏与高级键${s.backup_time ? `（${s.backup_time}）` : ""}。`
+    : "首次连接键盘后将自动生成备份。"));
   const restore = el("button", "pill", "恢复到备份");
   restore.disabled = !s.backup;
   restore.onclick = async () => {
@@ -1222,7 +1217,7 @@ function renderDevice() {
     const r = await act(() => api("POST", "/api/keyboard/via/restore"));
     if (r) { toast(`已恢复（${r.changed} 处改动）`); showKbView("device", true); }
   };
-  bk.append(restore, el("p", "dim", "不提供“恢复出厂”和固件升级：那会擦除或重刷键盘，本应用从不发送这类命令。"));
+  bk.append(restore);
   const grid = el("div", "info-grid");
   grid.append(kbCard, scCard, bk);
   return grid;

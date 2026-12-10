@@ -1,0 +1,11 @@
+name = "neos75-mirror"
+main = "worker.mjs"
+compatibility_date = "2025-12-01"
+
+# 绑定到 Cloudflare 托管域名 keyboard.hotaron.top（会自动创建 DNS 记录并签发 HTTPS 证书）
+routes = [
+  { pattern = "keyboard.hotaron.top", custom_domain = true }
+]
+
+[vars]
+GITHUB_REPO = "Tsukumi233/aula-neos75-screen"

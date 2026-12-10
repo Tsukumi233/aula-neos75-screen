@@ -27,6 +27,7 @@ function createFakeAutoUpdater() {
     checkForUpdates: 0,
     downloadUpdate: 0,
     quitAndInstall: [],
+    setFeedURL: [],
   };
   const autoUpdater = Object.assign(emitter, {
     autoDownload: true,
@@ -36,15 +37,20 @@ function createFakeAutoUpdater() {
     allowPrerelease: true,
     allowDowngrade: true,
     logger: null,
+    _feedOptions: null,
     _checkHandler: async () => ({ isUpdateAvailable: false, updateInfo: { version: "1.6.1" } }),
     _downloadHandler: async () => [],
+    setFeedURL(opts) {
+      this._feedOptions = opts;
+      calls.setFeedURL.push(opts);
+    },
     async checkForUpdates() {
       calls.checkForUpdates += 1;
-      return this._checkHandler();
+      return this._checkHandler(this._feedOptions);
     },
     async downloadUpdate(token) {
       calls.downloadUpdate += 1;
-      return this._downloadHandler(token);
+      return this._downloadHandler(token, this._feedOptions);
     },
     quitAndInstall(isSilent, isForceRunAfter) {
       calls.quitAndInstall.push({ isSilent, isForceRunAfter });
@@ -53,12 +59,13 @@ function createFakeAutoUpdater() {
   return { autoUpdater, CancellationToken: FakeCancellationToken, calls };
 }
 
-function loadMain({ version = "1.6.1", isPackaged = false, platform = "win32", arch = "x64", httpsGet = null, fakeUpdater = null, env = {}, argv = [] } = {}) {
+function loadMain({ version = "1.6.1", isPackaged = false, platform = "win32", arch = "x64", httpsGet = null, fakeUpdater = null, net = null, shell = null, env = {}, argv = [] } = {}) {
   const appDir = path.join(__dirname, "../app");
   const handlers = new Map();
   const appListeners = new Map();
   const exited = [];
   const trayState = { tooltip: "", menu: [] };
+  const openedUrls = [];
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "neos75-upd-test-"));
   const electron = {
     app: {
@@ -83,7 +90,13 @@ function loadMain({ version = "1.6.1", isPackaged = false, platform = "win32", a
     },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     nativeTheme: { shouldUseDarkColors: true, on() {} },
-    net: null,
+    shell: shell || {
+      openExternal: url => {
+        openedUrls.push(url);
+        return Promise.resolve(true);
+      },
+    },
+    net,
   };
   const httpsMod = httpsGet ? { ...require("node:https"), get: httpsGet } : require("node:https");
   const baseEnv = Object.prototype.hasOwnProperty.call(env, "NEOS75_HOME")
@@ -120,7 +133,7 @@ function loadMain({ version = "1.6.1", isPackaged = false, platform = "win32", a
     context.__fakeUpdater = fakeUpdater;
     vm.runInContext("loadAutoUpdaterOverride = () => __fakeUpdater", context);
   }
-  return { context, handlers, appListeners, exited, trayState, tempRoot };
+  return { context, handlers, appListeners, exited, trayState, openedUrls, tempRoot };
 }
 
 test("packaged Windows uses electron-updater for checkForUpdates and sanitizes HTML release notes", async () => {
@@ -377,6 +390,7 @@ test("package config, renderer DOM IDs, and preload bridge match electron-update
     "nav-update-badge",
     "s-auto-check-updates",
     "s-update-channel",
+    "s-update-source",
     "s-update",
     "s-version",
     "s-version-channel",
@@ -403,6 +417,9 @@ test("package config, renderer DOM IDs, and preload bridge match electron-update
   assert.match(html, /id="s-update-bar"[^>]*aria-label=/);
   assert.match(html, /data-channel="stable"/);
   assert.match(html, /data-channel="beta"/);
+  assert.match(html, /data-source="auto"/);
+  assert.match(html, /data-source="mirror"/);
+  assert.match(html, /data-source="github"/);
 
   assert.ok(pkg.dependencies && pkg.dependencies["electron-updater"], "electron-updater must be in app/package.json dependencies");
   assert.equal(pkg.build?.win?.verifyUpdateCodeSignature, false, "unsigned Windows NSIS must set win.verifyUpdateCodeSignature=false");
@@ -412,6 +429,9 @@ test("package config, renderer DOM IDs, and preload bridge match electron-update
   assert.equal(typeof require(path.join(appDir, "main", "updater")).formatUpdaterError, "function");
   assert.equal(typeof require(path.join(appDir, "main", "updater")).isPrereleaseVersion, "function");
   assert.equal(typeof require(path.join(appDir, "main", "updater")).resolveUpdateChannel, "function");
+  assert.equal(typeof require(path.join(appDir, "main", "updater")).resolveUpdateSource, "function");
+  assert.equal(typeof require(path.join(appDir, "main", "updater")).isFallbackEligibleError, "function");
+  assert.equal(typeof require(path.join(appDir, "main", "updater")).DEFAULT_MIRROR_HOST, "string");
   assert.equal(typeof require(path.join(appDir, "main", "flasher")).createFlasher, "function");
   const eu = require(path.join(appDir, "node_modules", "electron-updater"));
   assert.equal(typeof eu.NsisUpdater, "function");
@@ -1045,8 +1065,251 @@ test("switching updateChannel discards stale in-flight check results and is lock
     for (let i = 0; i < 30 && !releaseDl; i++) await new Promise(r => setTimeout(r, 10));
     const attempted = handlers.get("set-app-settings")(null, { updateChannel: "stable" });
     assert.equal(attempted.updateChannel, "beta", "channel must not mutate while download is active");
+    const attemptedSrc = handlers.get("set-app-settings")(null, { updateSource: "mirror" });
+    assert.equal(attemptedSrc.updateSource, "auto", "updateSource must not mutate while download is active");
     handlers.get("cancel-update")({ senderFrame: mainFrame });
     await dlPromise;
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("updateSource defaults to auto, persists in app.json, and switches feed cleanly between GitHub and mirror", async () => {
+  const fake = createFakeAutoUpdater();
+  fake.autoUpdater._checkHandler = async feed => ({
+    isUpdateAvailable: true,
+    updateInfo: {
+      version: "1.8.0",
+      tag: "v1.8.0",
+      files: [{ url: "Neos75Screen-Setup-1.8.0.exe", size: 150000000 }],
+    },
+  });
+  const { handlers, tempRoot } = loadMain({
+    version: "1.7.5",
+    isPackaged: true,
+    platform: "win32",
+    fakeUpdater: fake,
+    env: { NEOS75_UPDATE_MIRROR_HOST: "keyboard.test.invalid" },
+  });
+  try {
+    const s0 = handlers.get("app-settings")();
+    assert.equal(s0.updateSource, "auto");
+
+    // Explicit mirror mode sets feed host to mirror immediately
+    const sMirror = handlers.get("set-app-settings")(null, { updateSource: "mirror" });
+    assert.equal(sMirror.updateSource, "mirror");
+    const saved = JSON.parse(fs.readFileSync(path.join(tempRoot, "home", "app.json"), "utf8"));
+    assert.equal(saved.updateSource, "mirror");
+
+    const mirrorRes = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(mirrorRes.source, "mirror");
+    assert.equal(mirrorRes.resolvedSource, "mirror");
+    assert.equal(fake.calls.setFeedURL.at(-1).host, "keyboard.test.invalid");
+    assert.equal(mirrorRes.releaseUrl, "https://keyboard.test.invalid/?tag=v1.8.0");
+    assert.equal(mirrorRes.downloadUrl, "https://keyboard.test.invalid/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-Setup-1.8.0.exe");
+
+    // Switching back to github resets setFeedURL without host
+    handlers.get("set-app-settings")(null, { updateSource: "github" });
+    const ghRes = await handlers.get("check-updates")(null, { force: false }); // cache invalidated on switch
+    assert.equal(ghRes.source, "github");
+    assert.equal(ghRes.resolvedSource, "github");
+    assert.equal(fake.calls.setFeedURL.at(-1).host, undefined);
+    assert.equal(ghRes.releaseUrl, "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.8.0");
+    assert.equal(ghRes.downloadUrl, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-Setup-1.8.0.exe");
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("Windows auto mode falls back to mirror on GitHub check failure, pre-probe timeout, and download reset; github mode never falls back", async () => {
+  // 1) Check-stage fallback: GitHub throws ERR_CONNECTION_TIMED_OUT -> mirror succeeds
+  const fakeCheck = createFakeAutoUpdater();
+  fakeCheck.autoUpdater._checkHandler = async feed => {
+    if (!feed || !feed.host) {
+      throw new Error("net::ERR_CONNECTION_TIMED_OUT");
+    }
+    return {
+      isUpdateAvailable: true,
+      updateInfo: {
+        version: "1.8.0",
+        tag: "v1.8.0",
+        files: [{ url: "Neos75Screen-Setup-1.8.0.exe", size: 150000000 }],
+      },
+    };
+  };
+  const win1 = loadMain({
+    version: "1.7.5",
+    isPackaged: true,
+    platform: "win32",
+    fakeUpdater: fakeCheck,
+    env: { NEOS75_UPDATE_MIRROR_HOST: "keyboard.test.invalid" },
+  });
+  try {
+    const res = await win1.handlers.get("check-updates")(null, { force: true });
+    assert.equal(res.error, null);
+    assert.equal(res.hasUpdate, true);
+    assert.equal(res.source, "auto");
+    assert.equal(res.resolvedSource, "mirror");
+    assert.equal(fakeCheck.calls.checkForUpdates, 2);
+    assert.equal(fakeCheck.calls.setFeedURL.at(-1).host, "keyboard.test.invalid");
+    assert.equal(res.downloadUrl, "https://keyboard.test.invalid/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-Setup-1.8.0.exe");
+
+    // In explicit github mode, timeout does NOT fall back to mirror
+    win1.handlers.get("set-app-settings")(null, { updateSource: "github" });
+    const beforeCalls = fakeCheck.calls.checkForUpdates;
+    const ghOnly = await win1.handlers.get("check-updates")(null, { force: true });
+    assert.equal(fakeCheck.calls.checkForUpdates, beforeCalls + 1);
+    assert.match(ghOnly.error, /连接 GitHub 超时/);
+    assert.equal(ghOnly.releaseUrl, "https://github.com/Tsukumi233/aula-neos75-screen/releases");
+  } finally {
+    fs.rmSync(win1.tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // 2) Fast net.fetch pre-probe failure skips hanging au.checkForUpdates() on GitHub completely
+  const fakeProbe = createFakeAutoUpdater();
+  const seenFeeds = [];
+  fakeProbe.autoUpdater._checkHandler = async feed => {
+    seenFeeds.push(feed ? feed.host : null);
+    return {
+      isUpdateAvailable: true,
+      updateInfo: {
+        version: "1.8.0",
+        tag: "v1.8.0",
+        files: [{ url: "Neos75Screen-Setup-1.8.0.exe", size: 150000000 }],
+      },
+    };
+  };
+  const probedUrls = [];
+  const winProbe = loadMain({
+    version: "1.7.5",
+    isPackaged: true,
+    platform: "win32",
+    fakeUpdater: fakeProbe,
+    env: { NEOS75_UPDATE_MIRROR_HOST: "keyboard.test.invalid" },
+    net: {
+      fetch: async url => {
+        probedUrls.push(url);
+        throw Object.assign(new Error("net::ERR_CONNECTION_TIMED_OUT"), { code: "ERR_CONNECTION_TIMED_OUT" });
+      },
+    },
+  });
+  try {
+    const res = await winProbe.handlers.get("check-updates")(null, { force: true });
+    assert.equal(probedUrls.length, 1);
+    assert.match(probedUrls[0], /^https:\/\/github\.com\/Tsukumi233\/aula-neos75-screen\/releases\/latest$/);
+    assert.deepEqual(seenFeeds, ["keyboard.test.invalid"], "electron-updater must go straight to mirror when GitHub probe fails");
+    assert.equal(res.resolvedSource, "mirror");
+  } finally {
+    fs.rmSync(winProbe.tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // 3) Download-stage fallback: check succeeds on GitHub, download fails with ERR_CONNECTION_RESET -> retries via mirror
+  const fakeDl = createFakeAutoUpdater();
+  fakeDl.autoUpdater._checkHandler = async () => ({
+    isUpdateAvailable: true,
+    updateInfo: {
+      version: "1.8.0",
+      tag: "v1.8.0",
+      files: [{ url: "Neos75Screen-Setup-1.8.0.exe", size: 100000 }],
+    },
+  });
+  fakeDl.autoUpdater._downloadHandler = async (_token, feed) => {
+    if (!feed || !feed.host) {
+      throw new Error("net::ERR_CONNECTION_RESET");
+    }
+    fakeDl.autoUpdater.emit("update-downloaded", { version: "1.8.0" });
+    return ["Neos75Screen-Setup-1.8.0.exe"];
+  };
+  const winDl = loadMain({
+    version: "1.7.5",
+    isPackaged: true,
+    platform: "win32",
+    fakeUpdater: fakeDl,
+    env: { NEOS75_UPDATE_MIRROR_HOST: "keyboard.test.invalid" },
+  });
+  try {
+    const mainFrame = {};
+    const progressEvents = [];
+    vm.runInContext("win = __testWin", Object.assign(winDl.context, {
+      __testWin: {
+        isDestroyed: () => false,
+        webContents: { mainFrame, send: (ch, data) => { if (ch === "update-progress") progressEvents.push(data); } },
+      },
+    }));
+    const inst = await winDl.handlers.get("install-update")({ senderFrame: mainFrame });
+    assert.equal(inst.ok, true);
+    assert.equal(inst.installing, true);
+    assert.equal(fakeDl.calls.downloadUpdate, 2);
+    assert.equal(fakeDl.calls.setFeedURL.at(-1).host, "keyboard.test.invalid");
+    assert.ok(progressEvents.some(p => /切换国内镜像源重试/.test(p.message || "")));
+    assert.deepEqual(fakeDl.calls.quitAndInstall, [{ isSilent: true, isForceRunAfter: true }]);
+    assert.equal(vm.runInContext("getUpdateCache().resolvedSource", winDl.context), "mirror");
+  } finally {
+    fs.rmSync(winDl.tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("macOS auto mode falls back from api.github.com to mirror API and allows opening mirror links safely", async () => {
+  const { context, handlers, openedUrls, tempRoot } = loadMain({
+    version: "1.7.5",
+    isPackaged: true,
+    platform: "darwin",
+    arch: "arm64",
+    env: { NEOS75_UPDATE_MIRROR_HOST: "keyboard.test.invalid" },
+  });
+  try {
+    const mainFrame = {};
+    vm.runInContext("win = __testWin", Object.assign(context, {
+      __testWin: {
+        isDestroyed: () => false,
+        webContents: { mainFrame, send() {} },
+      },
+    }));
+    const fetchedUrls = [];
+    context.__fetchedUrls = fetchedUrls;
+    context.__release = {
+      tag_name: "v1.8.0",
+      draft: false,
+      prerelease: false,
+      html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.8.0",
+      body: "- 国内镜像同步",
+      assets: [{
+        name: "Neos75Screen-1.8.0-arm64.dmg",
+        browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-1.8.0-arm64.dmg",
+        size: 190000000,
+      }],
+    };
+    vm.runInContext(`
+      fetchJsonHttps = async url => {
+        __fetchedUrls.push(url);
+        if (url.startsWith("https://api.github.com/")) {
+          throw new Error("请求超时");
+        }
+        return __release;
+      };
+    `, context);
+
+    const res = await handlers.get("check-updates")(null, { force: true });
+    assert.equal(res.error, null);
+    assert.equal(res.hasUpdate, true);
+    assert.equal(res.source, "auto");
+    assert.equal(res.resolvedSource, "mirror");
+    assert.equal(fetchedUrls.length, 2);
+    assert.equal(fetchedUrls[0], "https://api.github.com/repos/Tsukumi233/aula-neos75-screen/releases/latest");
+    assert.equal(fetchedUrls[1], "https://keyboard.test.invalid/api/v3/repos/Tsukumi233/aula-neos75-screen/releases/latest");
+    assert.equal(res.downloadUrl, "https://keyboard.test.invalid/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-1.8.0-arm64.dmg");
+    assert.equal(res.releaseUrl, "https://keyboard.test.invalid/?tag=v1.8.0");
+
+    // open-update-link opens the mirror URLs cleanly
+    await handlers.get("open-update-link")({ senderFrame: mainFrame }, "download");
+    await handlers.get("open-update-link")({ senderFrame: mainFrame }, "release");
+    assert.deepEqual(openedUrls, [
+      "https://keyboard.test.invalid/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-1.8.0-arm64.dmg",
+      "https://keyboard.test.invalid/?tag=v1.8.0",
+    ]);
+
+    // Untrusted third-party URLs remain rejected by canonicalReleaseUrl
+    assert.equal(vm.runInContext('canonicalReleaseUrl("https://evil.invalid/Tsukumi233/aula-neos75-screen/releases")', context), null);
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

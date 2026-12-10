@@ -137,3 +137,14 @@ fakes the qmk-via-api object.
 - Prefer maintained open-source libraries over hand-rolled code: qmk-via-api, pykle-serial, websocket-client,
   `binascii.crc_hqx`. Keep our own front end and visual style.
 - Line endings follow `.gitattributes` / `.editorconfig`: LF by default across the repo, CRLF only for Windows scripts (`*.cmd`, `*.bat`, `*.ps1`, `*.nsh`).
+
+## UI / UX Design Principles
+
+Applies to the desktop app (`app/renderer/`), the official website (`tools/cf-mirror/`), and built-in screen pages (`design/neos/`):
+
+- **Restraint over completeness**: Do not cram README paragraphs, technical jargon, parenthetical disclaimers, or developer metadata (file paths, API routes, FPS internals, SHA-256 tables) into primary views. Avoid the "AI-generated" look of dense micro-copy, redundant chips/badges, and multi-column card walls.
+- **One clear focus per view**: Lead with the real artifact (the live 480×360 screen or the 1:1 physical keyboard) and generous breathing room. Let the UI speak through layout and hierarchy rather than instructional walls of text.
+- **Keep copy short and human**: View subtitles and setting descriptions should be one concise Chinese sentence (no nested parentheticals or manual-style explanations). Never repeat the same status in multiple places (e.g., connection/battery already in the titlebar, or a duplicate mini-screen when already on the screen view).
+- **Progressive disclosure**: Keep primary screens focused on common actions. Group settings cleanly by priority, and fold low-frequency, platform-specific, or technical details (advanced rendering params, local paths, firmware target matrices, optional macOS modes, changelogs) behind `<details>` disclosures.
+- **Stay faithful to Neos75 hardware aesthetics**: Use the four official hardware colorway tokens (`hades`, `selene`, `venus`, `athena`), metallic chrome hairline pills (`.pill.primary`), anodized screen bezels, and real `design/neos/` pages. On public web pages, replace vendor official backgrounds only with clean geometric placeholders rather than redesigning the pages.
+- **Verify visually**: After meaningful UI changes to `app/renderer/`, run `npm --prefix app run shots` and inspect the screenshots in `app/screenshots/` rather than relying on code alone.

@@ -560,9 +560,9 @@ function renderCycle() {
   }
   const p5Btn = el("button", "pill stock-page5-btn", "写入离线 Page 5…");
   p5Btn.type = "button";
-  p5Btn.title = "将 GIF / WebP / APNG / MP4 / WebM / MOV / 静图持久化写入键盘外闪 Page 5";
+  p5Btn.title = "将图片、动图或视频持久化写入键盘外闪 Page 5";
   p5Btn.onclick = () => openPage5Dialog();
-  strip.append(el("div", "stock-caption", "原厂 Page 1–6"), thumbs, p5Btn, el("div", "stock-arrow", "→ 继续转动：你的页面"));
+  strip.append(el("div", "stock-caption", "原厂 1–6"), thumbs, p5Btn);
 
   const grid = el("div", "user-grid");
   S.pages.forEach((p, i) => {
@@ -595,7 +595,7 @@ function renderCycle() {
   if (S.pages.length < MAX_PAGES) {
     const slot = el("div", "slot empty");
     const box = el("div", "thumb");
-    box.append(el("div", null, "+ 拖入页面或图片/动图/视频"), el("div", "dim", `还可添加 ${MAX_PAGES - S.pages.length} 个 · 点此选媒体`));
+    box.append(el("div", null, "+ 添加页面或媒体"), el("div", "dim", `还可添加 ${MAX_PAGES - S.pages.length} 个`));
     const meta = el("div", "meta");
     meta.append(el("div", "pill page-pill ghost-pill", labelOf(S.pages.length)));
     slot.append(box, meta);
@@ -781,9 +781,6 @@ function renderLibrary() {
     };
     title.append(add);
     const chips = el("div", "chips");
-    chips.append(el("span", "chip", GROUP[w.group] || w.group));
-    if (w.fps > 1) chips.append(el("span", "chip", `${w.fps} fps`));
-    if (w.options.length) chips.append(el("span", "chip", "可设置"));
     for (const label of used.get(w.name) || []) chips.append(el("span", "chip on", `在 ${label}`));
     card.append(title, el("div", "desc", w.description || w.path), chips);
     card.onclick = () => openDrawer({ mode: "add", name: w.name });
@@ -1131,6 +1128,11 @@ function currentUpdateChannel() {
   return ch === "beta" ? "beta" : "stable";
 }
 
+function currentUpdateSource() {
+  const src = (S.appSettings && S.appSettings.updateSource) || (S.info && S.info.updateSource);
+  return src === "mirror" || src === "github" ? src : "auto";
+}
+
 function renderUpdateChannelControls() {
   const wrap = $("#s-update-channel");
   if (!wrap) return;
@@ -1145,9 +1147,34 @@ function renderUpdateChannelControls() {
   const desc = $("#s-update-channel-desc");
   if (desc) {
     const autoHint = S.appSettings && S.appSettings.updateChannelAuto && ch === "beta"
-      ? "（当前因安装测试版自动跟随，升至正式版后将自动回归；也可在此手动固定）"
+      ? "（当前因测试版自动跟随）"
       : "";
-    desc.textContent = `正式版稳定优先；测试版（Pre-release）可提前体验新功能并接收预发布修复，正式版发布后自动无缝升级${autoHint}`;
+    desc.textContent = `正式版优先稳定；测试版可抢先体验新功能${autoHint}`;
+  }
+}
+
+function renderUpdateSourceControls() {
+  const wrap = $("#s-update-source");
+  if (!wrap) return;
+  const src = currentUpdateSource();
+  const busy = !!(S.updateProgress && S.updateProgress.active);
+  for (const btn of $$("#s-update-source button[data-source]")) {
+    const active = btn.dataset.source === src;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-checked", String(active));
+    btn.disabled = busy;
+  }
+  const desc = $("#s-update-source-desc");
+  if (desc) {
+    const resolved = S.updateInfo && S.updateInfo.resolvedSource;
+    if (src === "mirror") {
+      desc.textContent = "始终通过国内镜像源检查与下载";
+    } else if (src === "github") {
+      desc.textContent = "仅直连 GitHub 官方 Releases";
+    } else {
+      const activeHint = resolved === "mirror" ? "（当前已切至国内镜像）" : "";
+      desc.textContent = `优先 GitHub，受阻时自动切国内镜像${activeHint}`;
+    }
   }
 }
 
@@ -1187,6 +1214,7 @@ function renderUpdateState(info) {
     }
   }
   renderUpdateChannelControls();
+  renderUpdateSourceControls();
   const vEl = $("#s-version");
   if (!vEl) return;
   vEl.textContent = `v${ver}`;
@@ -1195,10 +1223,16 @@ function renderUpdateState(info) {
   const st = $("#s-update-status"), chk = $("#s-check-update"), inst = $("#s-install-update");
   const cancelBtn = $("#s-cancel-update"), dl = $("#s-download-update"), rn = $("#s-release-notes"), notes = $("#s-update-notes");
   if (chk) chk.disabled = busy;
+  const sourcePref = currentUpdateSource();
+  const viaMirror = !!(u && u.resolvedSource === "mirror");
+  const sourceSuffix = viaMirror ? " · 国内镜像源" : "";
   if (!u) {
+    const srcText = sourcePref === "mirror"
+      ? "国内镜像"
+      : (sourcePref === "github" ? "GitHub" : "自动源");
     st.textContent = channel === "beta"
-      ? "当前为测试版通道，点击检查 GitHub Releases 最新测试版与正式版"
-      : "当前为正式版通道，点击检查 GitHub Releases 最新正式版";
+      ? `测试版通道 · ${srcText}`
+      : `正式版通道 · ${srcText}`;
     inst.classList.add("hidden"); cancelBtn.classList.add("hidden");
     dl.classList.add("hidden"); rn.classList.add("hidden"); notes.classList.add("hidden");
     return;
@@ -1212,7 +1246,7 @@ function renderUpdateState(info) {
   if (u.hasUpdate) {
     const sizeHint = u.assetSize ? ` · ${formatBytesMb(u.assetSize)}` : "";
     const targetKind = isPreUpdate ? "测试版" : (currentIsPre ? "正式版" : "新版本");
-    st.textContent = `发现${targetKind} v${u.latest}（当前 v${u.current}）${u.assetName ? ` · ${u.assetName}${sizeHint}` : ""}`;
+    st.textContent = `发现${targetKind} v${u.latest}（当前 v${u.current}）${u.assetName ? ` · ${u.assetName}${sizeHint}` : ""}${sourceSuffix}`;
     const canAuto = !!u.canAutoUpdate;
     inst.textContent = isPreUpdate ? "更新至测试版并重启" : (currentIsPre ? "升级至正式版并重启" : "一键更新并重启");
     inst.classList.toggle("hidden", !canAuto || busy);
@@ -1228,7 +1262,7 @@ function renderUpdateState(info) {
     if (summary) { notes.textContent = summary; notes.classList.remove("hidden"); }
     else notes.classList.add("hidden");
   } else if (u.aheadOfStable) {
-    st.textContent = `当前运行测试版 v${u.current}（正式版通道最新为 v${u.latest}）；将在更高正式版发布后自动更新`;
+    st.textContent = `当前运行测试版 v${u.current}（正式版通道最新为 v${u.latest}）；将在更高正式版发布后自动更新${sourceSuffix}`;
     inst.classList.add("hidden"); cancelBtn.classList.add("hidden");
     dl.textContent = "浏览器下载正式版";
     dl.classList.remove("primary");
@@ -1238,8 +1272,8 @@ function renderUpdateState(info) {
     notes.classList.add("hidden");
   } else {
     st.textContent = channel === "beta"
-      ? (currentIsPre ? `已是最新测试版（v${u.current}）` : `已是最新版本（v${u.current}，测试版通道暂无更新）`)
-      : `已是最新正式版（v${u.current}）`;
+      ? (currentIsPre ? `已是最新测试版（v${u.current}${sourceSuffix}）` : `已是最新版本（v${u.current}，测试版通道暂无更新${sourceSuffix}）`)
+      : `已是最新正式版（v${u.current}${sourceSuffix}）`;
     inst.classList.add("hidden"); cancelBtn.classList.add("hidden");
     dl.classList.add("hidden"); rn.classList.remove("hidden"); notes.classList.add("hidden");
   }
@@ -1439,6 +1473,7 @@ async function openSettings() {
   $("#s-tray").checked = !!appSettings.closeToTray;
   $("#s-auto-check-updates").checked = appSettings.autoCheckUpdates !== false;
   renderUpdateChannelControls();
+  renderUpdateSourceControls();
   $("#s-run").checked = !!settings.run_on_start;
   $("#s-interval").value = settings.interval;
   $("#s-quality").value = settings.quality;
@@ -2108,6 +2143,8 @@ function showView(name) {
   localStorage.setItem("view", name);
   $$(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === name));
   $$(".view").forEach(v => v.classList.toggle("active", v.dataset.view === name));
+  const navFoot = $(".nav-foot");
+  if (navFoot) navFoot.classList.toggle("hidden", name === "screen");
   $("#views").scrollTop = 0;
   if (name !== "screen") closeDrawer();
   if (KB_VIEWS[name]) showKbView(name);
@@ -2296,6 +2333,20 @@ function wire() {
       if (ch !== prev) renderUpdateState(null);
       else renderUpdateChannelControls();
       toast(ch === "beta" ? "已切换至测试版通道（Pre-release）" : "已切换至正式版通道");
+      runUpdateCheck({ force: true, quiet: false }).catch(() => {});
+    };
+  }
+  for (const btn of $$("#s-update-source button[data-source]")) {
+    btn.onclick = async () => {
+      if (S.updateProgress && S.updateProgress.active) return;
+      const raw = btn.dataset.source;
+      const src = raw === "mirror" || raw === "github" ? raw : "auto";
+      const prev = currentUpdateSource();
+      if (src === prev) return;
+      S.appSettings = await window.neos.setAppSettings({ updateSource: src });
+      renderUpdateState(null);
+      const label = src === "mirror" ? "国内镜像源" : (src === "github" ? "GitHub 官方" : "自动（GitHub 优先，失败自动切镜像）");
+      toast(`已切换更新源：${label}`);
       runUpdateCheck({ force: true, quiet: false }).catch(() => {});
     };
   }

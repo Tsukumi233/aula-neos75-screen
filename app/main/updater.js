@@ -1,13 +1,50 @@
 // Auto-updater backed by electron-updater (Windows NSIS: SHA-512 verification, .blockmap differential download,
-// Electron net system-proxy support, native silent NSIS upgrade & relaunch), with graceful GitHub Releases API
-// fallback when latest.yml is absent or on ad-hoc signed macOS / unpackaged dev builds.
+// Electron net system-proxy support, native silent NSIS upgrade & relaunch), with Cloudflare Worker mirror
+// auto-fallback for mainland China users and graceful GitHub Releases API fallback on macOS / dev builds.
 "use strict";
 
-const REPO_SLUG = "Tsukumi233/aula-neos75-screen";
+const REPO_OWNER = "Tsukumi233";
+const REPO_NAME = "aula-neos75-screen";
+const REPO_SLUG = `${REPO_OWNER}/${REPO_NAME}`;
+// Cloudflare Worker mirror domain for mainland China fallback & standalone download page.
+const DEFAULT_MIRROR_HOST = "keyboard.hotaron.top";
 const RELEASES_PAGE = `https://github.com/${REPO_SLUG}/releases`;
-const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO_SLUG}/releases/latest`;
-const RELEASES_LIST_API = `https://api.github.com/repos/${REPO_SLUG}/releases?per_page=20`;
+const VALID_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+const AUTO_GITHUB_TIMEOUT_MS = 6000;
+const DEFAULT_FETCH_TIMEOUT_MS = 10000;
 const SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+
+/** @param {unknown} raw @returns {string | null} */
+function normalizeMirrorHost(raw) {
+  if (typeof raw !== "string") return null;
+  let cleaned = raw.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "").toLowerCase();
+  if (!cleaned || cleaned.includes("/") || cleaned.includes(":") || cleaned.includes("@")) return null;
+  if (cleaned === "github.com" || cleaned === "api.github.com") return null;
+  return VALID_HOST_RE.test(cleaned) ? cleaned : null;
+}
+
+/**
+ * @param {unknown} explicitHost
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined> | null | undefined} [env]
+ * @returns {string}
+ */
+function resolveMirrorHost(explicitHost, env) {
+  return (
+    normalizeMirrorHost(explicitHost)
+    || normalizeMirrorHost(env && env.NEOS75_UPDATE_MIRROR_HOST)
+    || DEFAULT_MIRROR_HOST
+  );
+}
+
+/**
+ * Resolve persisted or requested update source preference.
+ * @param {unknown} source
+ * @returns {UpdateSource}
+ */
+function resolveUpdateSource(source) {
+  if (source === "mirror" || source === "github" || source === "auto") return source;
+  return "auto";
+}
 
 /** @param {string} v */
 function parseSemver(v) {
@@ -84,17 +121,37 @@ function isAllowedGitHubUrl(rawUrl, allowedHosts) {
   }
 }
 
-/** @param {unknown} rawUrl */
-function isAllowedReleaseUrl(rawUrl) {
-  if (!isAllowedGitHubUrl(rawUrl, ["github.com"])) return false;
-  const u = new URL(/** @type {string} */ (rawUrl));
-  const prefix = `/${REPO_SLUG}/releases`;
-  return u.pathname === prefix || u.pathname.startsWith(`${prefix}/`);
+/**
+ * @param {unknown} rawUrl
+ * @param {string} [mirrorHost]
+ */
+function isAllowedReleaseUrl(rawUrl, mirrorHost = DEFAULT_MIRROR_HOST) {
+  if (isAllowedGitHubUrl(rawUrl, ["github.com"])) {
+    const u = new URL(/** @type {string} */ (rawUrl));
+    const prefix = `/${REPO_SLUG}/releases`;
+    return u.pathname === prefix || u.pathname.startsWith(`${prefix}/`);
+  }
+  const host = normalizeMirrorHost(mirrorHost);
+  if (host && isAllowedGitHubUrl(rawUrl, [host])) {
+    const u = new URL(/** @type {string} */ (rawUrl));
+    const prefix = `/${REPO_SLUG}/releases`;
+    return (
+      u.pathname === "/"
+      || u.pathname === "/download"
+      || u.pathname === "/index.html"
+      || u.pathname === prefix
+      || u.pathname.startsWith(`${prefix}/`)
+    );
+  }
+  return false;
 }
 
-/** @param {unknown} rawUrl */
-function canonicalReleaseUrl(rawUrl) {
-  return isAllowedReleaseUrl(rawUrl) ? new URL(/** @type {string} */ (rawUrl)).href : null;
+/**
+ * @param {unknown} rawUrl
+ * @param {string} [mirrorHost]
+ */
+function canonicalReleaseUrl(rawUrl, mirrorHost = DEFAULT_MIRROR_HOST) {
+  return isAllowedReleaseUrl(rawUrl, mirrorHost) ? new URL(/** @type {string} */ (rawUrl)).href : null;
 }
 
 /**
@@ -154,39 +211,56 @@ function isMetadataFallbackError(err) {
   return false;
 }
 
+/** @param {any} err */
+function isFallbackEligibleError(err) {
+  if (!err || isMetadataFallbackError(err)) return false;
+  if (err.cancelled || err.canceled || err.name === "CancellationError") return false;
+  const code = String(err.code || "");
+  const raw = err instanceof Error ? (err.message || String(err)) : String(err || "");
+  const combined = `${code} ${raw}`;
+  if (/ERR_CHECKSUM_MISMATCH|sha512 checksum mismatch|ERR_UPDATER_INVALID_SIGNATURE|not signed by the application owner|ENOSPC|EACCES|EPERM|EBUSY|ERR_INTERNET_DISCONNECTED|HTTP 404|statusCode=404|ERR_UPDATER_NO_PUBLISHED_VERSIONS/i.test(combined)) {
+    return false;
+  }
+  return /ERR_CONNECTION_TIMED_OUT|ETIMEDOUT|ERR_TIMED_OUT|请求超时|AbortError|ERR_UPDATER_PROBE_TIMEOUT|ERR_NAME_NOT_RESOLVED|ENOTFOUND|ERR_ADDRESS_UNREACHABLE|EAI_AGAIN|ERR_CONNECTION_RESET|ERR_CONNECTION_REFUSED|ERR_CONNECTION_CLOSED|ECONNRESET|ECONNREFUSED|EPIPE|ERR_EMPTY_RESPONSE|ERR_SOCKET_NOT_CONNECTED|ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_SSL_|ERR_CERT_|EPROTO|TLS|HTTP 403|statusCode=403|rate limit|HTTP 429|statusCode=429|HTTP 50[0234]|statusCode=50[0234]/i.test(combined);
+}
+
 /**
  * Convert raw electron-updater / network / OS errors into concise, single-line Chinese messages for UI.
  * Full raw details are always preserved in updater.log.
  * @param {unknown} err
+ * @param {UpdateSource | EffectiveUpdateSource} [source]
  * @returns {string}
  */
-function formatUpdaterError(err) {
+function formatUpdaterError(err, source) {
   const obj = /** @type {any} */ (err);
   const code = String((obj && obj.code) || "");
   const raw = err instanceof Error ? (err.message || String(err)) : String(err || "未知错误");
   const firstLine = raw.split(/\r?\n/).map(s => s.trim()).find(Boolean) || "未知错误";
   const combined = `${code} ${raw}`;
+  const sourceLabel = source === "mirror"
+    ? "国内镜像源"
+    : (source === "auto" ? "GitHub 及国内镜像源" : "GitHub");
 
-  if (/ERR_CONNECTION_TIMED_OUT|ETIMEDOUT|请求超时|AbortError/i.test(combined)) {
-    return "连接 GitHub 超时，请检查网络或代理设置后重试";
+  if (/ERR_CONNECTION_TIMED_OUT|ETIMEDOUT|ERR_TIMED_OUT|请求超时|AbortError|ERR_UPDATER_PROBE_TIMEOUT/i.test(combined)) {
+    return `连接 ${sourceLabel} 超时，请检查网络或代理设置后重试`;
   }
-  if (/ERR_NAME_NOT_RESOLVED|ENOTFOUND|ERR_INTERNET_DISCONNECTED|ERR_ADDRESS_UNREACHABLE/i.test(combined)) {
-    return "无法连接 GitHub，请检查网络连接或系统代理";
+  if (/ERR_NAME_NOT_RESOLVED|ENOTFOUND|ERR_INTERNET_DISCONNECTED|ERR_ADDRESS_UNREACHABLE|EAI_AGAIN/i.test(combined)) {
+    return `无法连接 ${sourceLabel}，请检查网络连接或系统代理`;
   }
   if (/ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED/i.test(combined)) {
     return "系统代理连接失败，请检查代理配置后重试";
   }
-  if (/ERR_CONNECTION_RESET|ERR_CONNECTION_REFUSED|ERR_CONNECTION_CLOSED|ECONNRESET|ECONNREFUSED|EPIPE/i.test(combined)) {
-    return "与 GitHub 的连接被中断，请稍后重试";
+  if (/ERR_CONNECTION_RESET|ERR_CONNECTION_REFUSED|ERR_CONNECTION_CLOSED|ECONNRESET|ECONNREFUSED|EPIPE|ERR_EMPTY_RESPONSE/i.test(combined)) {
+    return `与 ${sourceLabel} 的连接被中断，请稍后重试`;
   }
   if (/ERR_CHECKSUM_MISMATCH|sha512 checksum mismatch/i.test(combined)) {
     return "安装包 SHA-512 校验失败，已自动清理损坏文件，请重试或改用浏览器下载";
   }
   if (/ERR_UPDATER_INVALID_SIGNATURE|not signed by the application owner/i.test(combined)) {
-    return "安装包签名校验未通过，请前往 Releases 页面手动下载";
+    return "安装包签名校验未通过，请前往下载页手动安装";
   }
   if (/ERR_UPDATER_LATEST_VERSION_NOT_FOUND|ERR_UPDATER_NO_PUBLISHED_VERSIONS/i.test(combined)) {
-    return "未获取到 GitHub 发布版本信息，请稍后重试";
+    return `未获取到 ${sourceLabel} 发布版本信息，请稍后重试`;
   }
   if (/ERR_UPDATER_WEB_INSTALLER_DISABLED/i.test(combined)) {
     return "不支持在线引导安装器，请改用浏览器下载完整安装包";
@@ -198,7 +272,10 @@ function formatUpdaterError(err) {
     return "安装包被系统或安全软件拦截/占用，请重试或改用浏览器下载";
   }
   if (/HTTP 403|statusCode=403|rate limit/i.test(combined)) {
-    return "GitHub 请求次数受限（403），请稍后再试或前往 Releases 页面手动查看";
+    return `${source === "mirror" ? "国内镜像源" : "GitHub"} 请求次数受限（403），请稍后再试或前往下载页手动查看`;
+  }
+  if (/HTTP 429|statusCode=429/i.test(combined)) {
+    return `${sourceLabel} 请求过于频繁（429），请稍后再试`;
   }
   if (/HTTP 404|statusCode=404/i.test(combined)) {
     return "未找到对应的发布页面或安装包（404）";
@@ -228,6 +305,10 @@ function formatUpdaterError(err) {
  * @param {(val: boolean) => void} deps.setQuitting
  * @param {(val: boolean) => void} [deps.setInstallingUpdate]
  * @param {() => UpdateChannel} [deps.getUpdateChannel]
+ * @param {() => UpdateSource} [deps.getUpdateSource]
+ * @param {string} [deps.mirrorHost]
+ * @param {number} [deps.autoGithubTimeoutMs]
+ * @param {((timeoutMs: number) => Promise<boolean>) | undefined} [deps.probeGitHub]
  * @param {(info: UpdateInfo | null) => void} [deps.onUpdateStatusChange]
  * @param {(prog: UpdateProgress) => void} [deps.onUpdateProgressChange]
  * @param {(err: unknown) => void} [deps.onInstallFailed]
@@ -238,10 +319,16 @@ function createUpdater(deps) {
   const {
     app, fs, path, https, net, processObj,
     WINDOWS, MAC, PACKAGED, FAKE, SHOTS, dataDir, isFirmwareLockActive, isFirmwareBusy, stopService,
-    getWindow, setQuitting, setInstallingUpdate, getUpdateChannel, onUpdateStatusChange, onUpdateProgressChange,
+    getWindow, setQuitting, setInstallingUpdate, getUpdateChannel, getUpdateSource,
+    onUpdateStatusChange, onUpdateProgressChange,
     onInstallFailed, callFetchJsonHttps, loadAutoUpdater,
   } = deps;
   const os = require("os");
+  const mirrorHost = resolveMirrorHost(deps.mirrorHost, processObj && processObj.env);
+  const MIRROR_PAGE = `https://${mirrorHost}/`;
+  const autoGithubTimeoutMs = (typeof deps.autoGithubTimeoutMs === "number" && deps.autoGithubTimeoutMs > 0)
+    ? deps.autoGithubTimeoutMs
+    : AUTO_GITHUB_TIMEOUT_MS;
 
   /** @type {UpdateInfo | null} */
   let updateCache = null;
@@ -249,10 +336,14 @@ function createUpdater(deps) {
   let inFlightCheck = null;
   /** @type {UpdateChannel | null} */
   let inFlightChannel = null;
+  /** @type {UpdateSource | null} */
+  let inFlightSource = null;
   let inFlightSeq = 0;
   let checkSeq = 0;
   /** @type {any} */
   let configuredUpdater = null;
+  /** @type {EffectiveUpdateSource | null} */
+  let configuredFeedSource = null;
   /** @type {(new () => { cancel: () => void, cancelled?: boolean }) | null} */
   let CancellationTokenCtor = null;
   /** @type {{ cancel: () => void, cancelled?: boolean } | null} */
@@ -283,12 +374,52 @@ function createUpdater(deps) {
     return resolveUpdateChannel(null, app.getVersion());
   }
 
+  /** @param {unknown} [override] @returns {UpdateSource} */
+  function activeSource(override) {
+    if (override === "auto" || override === "mirror" || override === "github") return override;
+    if (typeof getUpdateSource === "function") {
+      return resolveUpdateSource(getUpdateSource());
+    }
+    return "auto";
+  }
+
+  /** @param {unknown} rawUrl */
+  function canonicalUrlForUpdater(rawUrl) {
+    return canonicalReleaseUrl(rawUrl, mirrorHost);
+  }
+
+  /**
+   * @param {EffectiveUpdateSource} effectiveSource
+   * @param {string | null} [tag]
+   */
+  function buildReleasePageUrl(effectiveSource, tag) {
+    if (effectiveSource === "mirror") {
+      return tag ? `https://${mirrorHost}/?tag=${encodeURIComponent(tag)}` : MIRROR_PAGE;
+    }
+    return tag
+      ? (canonicalUrlForUpdater(`https://github.com/${REPO_SLUG}/releases/tag/${encodeURIComponent(tag)}`) || RELEASES_PAGE)
+      : RELEASES_PAGE;
+  }
+
+  /**
+   * @param {EffectiveUpdateSource} effectiveSource
+   * @param {string} tag
+   * @param {string} assetName
+   */
+  function buildAssetDownloadUrl(effectiveSource, tag, assetName) {
+    const host = effectiveSource === "mirror" ? mirrorHost : "github.com";
+    return canonicalUrlForUpdater(
+      `https://${host}/${REPO_SLUG}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(assetName)}`,
+    );
+  }
+
   /** @param {{ notify?: boolean }} [opts] */
   function invalidateUpdateCache({ notify = true } = {}) {
     checkSeq += 1;
     updateCache = null;
     inFlightCheck = null;
     inFlightChannel = null;
+    inFlightSource = null;
     inFlightSeq = 0;
     if (notify && onUpdateStatusChange) {
       try { onUpdateStatusChange(null); } catch { /* ignore */ }
@@ -515,11 +646,11 @@ function createUpdater(deps) {
    * @param {number} [redirects]
    * @returns {Promise<any>}
    */
-  async function fetchJsonViaElectronNet(url, timeoutMs = 8000, redirects = 3) {
+  async function fetchJsonViaElectronNet(url, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, redirects = 3) {
     if (!net || typeof net.fetch !== "function") {
       return fetchJsonViaNodeHttps(url, timeoutMs, redirects);
     }
-    if (!isAllowedGitHubUrl(url, ["api.github.com", "github.com"])) {
+    if (!isAllowedGitHubUrl(url, ["api.github.com", "github.com", mirrorHost])) {
       throw new Error("不支持的更新地址");
     }
     const ctrl = new AbortController();
@@ -564,9 +695,9 @@ function createUpdater(deps) {
    * @param {number} [redirects]
    * @returns {Promise<any>}
    */
-  function fetchJsonViaNodeHttps(url, timeoutMs = 8000, redirects = 3) {
+  function fetchJsonViaNodeHttps(url, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, redirects = 3) {
     return new Promise((resolve, reject) => {
-      if (!isAllowedGitHubUrl(url, ["api.github.com", "github.com"])) {
+      if (!isAllowedGitHubUrl(url, ["api.github.com", "github.com", mirrorHost])) {
         reject(new Error("不支持的更新地址"));
         return;
       }
@@ -619,11 +750,90 @@ function createUpdater(deps) {
    * @param {number} [timeoutMs]
    * @param {number} [redirects]
    */
-  function fetchJsonHttps(url, timeoutMs = 8000, redirects = 3) {
+  function fetchJsonHttps(url, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, redirects = 3) {
     if (net && typeof net.fetch === "function") {
       return fetchJsonViaElectronNet(url, timeoutMs, redirects);
     }
     return fetchJsonViaNodeHttps(url, timeoutMs, redirects);
+  }
+
+  /**
+   * Fast, abortable reachability probe before running electron-updater against GitHub in "auto" mode.
+   * Avoids leaving electron-updater's internal checkForUpdatesPromise hung on blackholed TCP packets.
+   * @param {number} timeoutMs
+   * @returns {Promise<boolean>}
+   */
+  async function probeGitHubForAuto(timeoutMs) {
+    if (typeof deps.probeGitHub === "function") {
+      return deps.probeGitHub(timeoutMs);
+    }
+    if (!net || typeof net.fetch !== "function") {
+      return true;
+    }
+    const probeUrl = `https://github.com/${REPO_SLUG}/releases/latest`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await net.fetch(probeUrl, {
+        method: "HEAD",
+        redirect: "manual",
+        signal: ctrl.signal,
+        headers: { "User-Agent": `Neos75Screen/${app.getVersion()}` },
+      });
+      const status = res.status || 0;
+      if (status === 403 || status === 429 || status >= 500) {
+        appendUpdaterLog("WARN", `GitHub reachability probe returned HTTP ${status}; switching to mirror (${mirrorHost})`);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      const err = /** @type {any} */ (e);
+      const msg = err instanceof Error ? err.message : String(err || "");
+      if (/ERR_INTERNET_DISCONNECTED/i.test(`${err && err.code ? err.code : ""} ${msg}`)) {
+        throw err;
+      }
+      if ((err && err.name === "AbortError") || isFallbackEligibleError(err)) {
+        appendUpdaterLog("WARN", `GitHub reachability probe failed (${err && err.name === "AbortError" ? `timeout ${timeoutMs}ms` : msg}); switching to mirror (${mirrorHost})`);
+        return false;
+      }
+      return true;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Point electron-updater at GitHub official or the Cloudflare Worker mirror.
+   * Keeps default app-update.yml untouched until mirror is actually needed.
+   * @param {any} au
+   * @param {EffectiveUpdateSource} effectiveSource
+   */
+  function applyFeedForSource(au, effectiveSource) {
+    if (!au || typeof au.setFeedURL !== "function") {
+      configuredFeedSource = effectiveSource;
+      return;
+    }
+    if (effectiveSource === "mirror") {
+      if (configuredFeedSource !== "mirror") {
+        au.setFeedURL({
+          provider: "github",
+          owner: REPO_OWNER,
+          repo: REPO_NAME,
+          host: mirrorHost,
+          protocol: "https",
+          releaseType: "release",
+        });
+        configuredFeedSource = "mirror";
+      }
+    } else if (configuredFeedSource === "mirror") {
+      au.setFeedURL({
+        provider: "github",
+        owner: REPO_OWNER,
+        repo: REPO_NAME,
+        releaseType: "release",
+      });
+      configuredFeedSource = "github";
+    }
   }
 
   /**
@@ -648,21 +858,31 @@ function createUpdater(deps) {
     return best;
   }
 
-  /** @param {string} current @param {UpdateChannel} channel @returns {Promise<UpdateInfo>} */
-  async function checkViaGitHubApi(current, channel) {
+  /**
+   * @param {string} current
+   * @param {UpdateChannel} channel
+   * @param {UpdateSource} sourcePref
+   * @param {EffectiveUpdateSource} effectiveSource
+   * @param {number} [timeoutMs]
+   * @returns {Promise<UpdateInfo>}
+   */
+  async function checkViaGitHubApi(current, channel, sourcePref, effectiveSource, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
     const fetcher = callFetchJsonHttps || fetchJsonHttps;
+    const apiBase = effectiveSource === "mirror"
+      ? `https://${mirrorHost}/api/v3/repos/${REPO_SLUG}/releases`
+      : `https://api.github.com/repos/${REPO_SLUG}/releases`;
     let rel;
     if (channel === "beta") {
-      const list = await fetcher(RELEASES_LIST_API);
+      const list = await fetcher(`${apiBase}?per_page=20`, timeoutMs);
       rel = selectLatestReleaseFromList(list);
       if (!rel) {
-        const err = Object.assign(new Error("未找到可用的 GitHub 发布版本"), { code: "ERR_UPDATER_NO_PUBLISHED_VERSIONS" });
+        const err = Object.assign(new Error("未找到可用的发布版本"), { code: "ERR_UPDATER_NO_PUBLISHED_VERSIONS" });
         throw err;
       }
     } else {
-      rel = await fetcher(LATEST_RELEASE_API);
+      rel = await fetcher(`${apiBase}/latest`, timeoutMs);
       if (!rel || typeof rel !== "object" || rel.draft) {
-        throw new Error("未获取到有效的 GitHub 正式版本信息");
+        throw new Error("未获取到有效的正式版本信息");
       }
     }
     const rawTag = typeof rel.tag_name === "string" ? rel.tag_name.trim() : "";
@@ -682,8 +902,14 @@ function createUpdater(deps) {
     const wanted = expectedNames
       .map(name => assets.find(a => a.name === name))
       .find(Boolean) || null;
-    const releaseUrl = canonicalReleaseUrl(rel.html_url) || RELEASES_PAGE;
-    const downloadUrl = wanted ? canonicalReleaseUrl(wanted.browser_download_url) : null;
+    const releaseUrl = effectiveSource === "mirror"
+      ? buildReleasePageUrl("mirror", rawTag)
+      : (canonicalUrlForUpdater(rel.html_url) || buildReleasePageUrl("github", rawTag));
+    const downloadUrl = wanted
+      ? (effectiveSource === "mirror"
+        ? buildAssetDownloadUrl("mirror", rawTag, wanted.name)
+        : canonicalUrlForUpdater(wanted.browser_download_url))
+      : null;
     const assetSize = wanted && Number.isFinite(wanted.size) && wanted.size > 0 ? wanted.size : null;
     const hasUpdate = cmp > 0 && !(channel === "stable" && isPrerelease);
     const aheadOfStable = currentIsPrerelease && channel === "stable" && !isPrerelease && cmp < 0;
@@ -692,6 +918,8 @@ function createUpdater(deps) {
       currentIsPrerelease,
       latest,
       channel,
+      source: sourcePref,
+      resolvedSource: effectiveSource,
       isPrerelease,
       aheadOfStable,
       hasUpdate,
@@ -709,10 +937,18 @@ function createUpdater(deps) {
     };
   }
 
-  /** @param {string} current @param {any} au @param {UpdateChannel} channel @returns {Promise<UpdateInfo>} */
-  async function checkViaElectronUpdater(current, au, channel) {
+  /**
+   * @param {string} current
+   * @param {any} au
+   * @param {UpdateChannel} channel
+   * @param {UpdateSource} sourcePref
+   * @param {EffectiveUpdateSource} effectiveSource
+   * @returns {Promise<UpdateInfo>}
+   */
+  async function checkViaElectronUpdater(current, au, channel, sourcePref, effectiveSource) {
     // Only toggle allowPrerelease and keep allowDowngrade=false; never mutate au.channel because
     // electron-updater's channel setter flips allowDowngrade=true and forbids resetting back to null.
+    applyFeedForSource(au, effectiveSource);
     au.allowPrerelease = channel === "beta";
     au.allowDowngrade = false;
     const checkRes = await au.checkForUpdates();
@@ -734,15 +970,15 @@ function createUpdater(deps) {
       ? path.basename(exeFile.url)
       : (typeof info.path === "string" ? path.basename(info.path) : `Neos75Screen-Setup-${latest}.exe`);
     const assetSize = exeFile && Number.isFinite(exeFile.size) && exeFile.size > 0 ? exeFile.size : null;
-    const releaseUrl = canonicalReleaseUrl(`https://github.com/${REPO_SLUG}/releases/tag/${encodeURIComponent(rawTag)}`) || RELEASES_PAGE;
-    const downloadUrl = canonicalReleaseUrl(
-      `https://github.com/${REPO_SLUG}/releases/download/${encodeURIComponent(rawTag)}/${encodeURIComponent(assetName)}`
-    );
+    const releaseUrl = buildReleasePageUrl(effectiveSource, rawTag);
+    const downloadUrl = buildAssetDownloadUrl(effectiveSource, rawTag, assetName);
     return {
       current,
       currentIsPrerelease,
       latest,
       channel,
+      source: sourcePref,
+      resolvedSource: effectiveSource,
       isPrerelease,
       aheadOfStable,
       hasUpdate,
@@ -761,53 +997,106 @@ function createUpdater(deps) {
   }
 
   /**
-   * @param {{ force?: boolean, background?: boolean, channel?: UpdateChannel }} [opts]
+   * @param {string} current
+   * @param {UpdateChannel} channel
+   * @param {UpdateSource} sourcePref
+   * @param {EffectiveUpdateSource} effectiveSource
+   * @param {{ timeoutMs?: number }} [opts]
    * @returns {Promise<UpdateInfo>}
    */
-  async function checkForUpdates({ force = false, background = false, channel: channelOverride } = {}) {
+  async function checkSingleSource(current, channel, sourcePref, effectiveSource, { timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}) {
+    const au = getElectronUpdater();
+    if (au) {
+      try {
+        return await checkViaElectronUpdater(current, au, channel, sourcePref, effectiveSource);
+      } catch (err) {
+        if (isMetadataFallbackError(err)) {
+          appendUpdaterLog("WARN", `electron-updater metadata unavailable (${/** @type {any} */ (err)?.code || "fallback"}); falling back to ${effectiveSource} Releases API [channel=${channel}]`);
+          return await checkViaGitHubApi(current, channel, sourcePref, effectiveSource, timeoutMs);
+        }
+        throw err;
+      }
+    }
+    return await checkViaGitHubApi(current, channel, sourcePref, effectiveSource, timeoutMs);
+  }
+
+  /**
+   * @param {{ force?: boolean, background?: boolean, channel?: UpdateChannel, source?: UpdateSource }} [opts]
+   * @returns {Promise<UpdateInfo>}
+   */
+  async function checkForUpdates({ force = false, background = false, channel: channelOverride, source: sourceOverride } = {}) {
     const current = app.getVersion();
     const currentIsPrerelease = isPrereleaseVersion(current);
     const channel = activeChannel(channelOverride);
+    const sourcePref = activeSource(sourceOverride);
     if (SHOTS) {
       return {
         current,
         currentIsPrerelease,
         latest: current,
         channel,
+        source: sourcePref,
+        resolvedSource: null,
         isPrerelease: currentIsPrerelease,
         aheadOfStable: false,
         hasUpdate: false,
         canAutoUpdate: false,
-        releaseUrl: RELEASES_PAGE,
+        releaseUrl: sourcePref === "mirror" ? MIRROR_PAGE : RELEASES_PAGE,
         skipped: true,
       };
     }
-    if (!force && updateCache && updateCache.channel === channel && updateCache.checkedAt && Date.now() - updateCache.checkedAt < CACHE_TTL_MS) {
+    if (
+      !force
+      && updateCache
+      && updateCache.channel === channel
+      && updateCache.source === sourcePref
+      && updateCache.checkedAt
+      && Date.now() - updateCache.checkedAt < CACHE_TTL_MS
+    ) {
       return updateCache;
     }
-    if (inFlightCheck && inFlightChannel === channel) return inFlightCheck;
+    if (inFlightCheck && inFlightChannel === channel && inFlightSource === sourcePref) return inFlightCheck;
 
     const seq = ++checkSeq;
     inFlightChannel = channel;
+    inFlightSource = sourcePref;
     inFlightSeq = seq;
     inFlightCheck = (async () => {
+      /** @type {UpdateSource | EffectiveUpdateSource} */
+      let errorSource = sourcePref === "mirror" ? "mirror" : "github";
       try {
         /** @type {UpdateInfo} */
         let result;
-        const au = getElectronUpdater();
-        if (au) {
-          try {
-            result = await checkViaElectronUpdater(current, au, channel);
-          } catch (err) {
-            if (isMetadataFallbackError(err)) {
-              appendUpdaterLog("WARN", `electron-updater metadata unavailable (${/** @type {any} */ (err)?.code || "fallback"}); falling back to GitHub API [channel=${channel}]`);
-              result = await checkViaGitHubApi(current, channel);
-            } else {
-              throw err;
+        if (sourcePref === "github") {
+          errorSource = "github";
+          result = await checkSingleSource(current, channel, sourcePref, "github", { timeoutMs: DEFAULT_FETCH_TIMEOUT_MS });
+        } else if (sourcePref === "mirror") {
+          errorSource = "mirror";
+          result = await checkSingleSource(current, channel, sourcePref, "mirror", { timeoutMs: DEFAULT_FETCH_TIMEOUT_MS });
+        } else {
+          // Auto mode: prefer GitHub official, automatically fall back to CF mirror on timeout / network / 403 error.
+          const au = getElectronUpdater();
+          let tryGitHub = true;
+          if (au) {
+            tryGitHub = await probeGitHubForAuto(autoGithubTimeoutMs);
+          }
+          if (!tryGitHub) {
+            errorSource = "auto";
+            result = await checkSingleSource(current, channel, sourcePref, "mirror", { timeoutMs: DEFAULT_FETCH_TIMEOUT_MS });
+          } else {
+            try {
+              errorSource = "github";
+              result = await checkSingleSource(current, channel, sourcePref, "github", { timeoutMs: autoGithubTimeoutMs });
+            } catch (ghErr) {
+              if (!isFallbackEligibleError(ghErr)) throw ghErr;
+              appendUpdaterLog(
+                "WARN",
+                `GitHub check failed [channel=${channel}] (${ghErr instanceof Error ? ghErr.message : String(ghErr)}); automatically falling back to mirror (${mirrorHost})`,
+              );
+              errorSource = "auto";
+              result = await checkSingleSource(current, channel, sourcePref, "mirror", { timeoutMs: DEFAULT_FETCH_TIMEOUT_MS });
             }
           }
-        } else {
-          result = await checkViaGitHubApi(current, channel);
         }
         if (seq === checkSeq) {
           updateCache = result;
@@ -816,9 +1105,16 @@ function createUpdater(deps) {
         return result;
       } catch (e) {
         const rawMsg = e instanceof Error ? (e.stack || e.message) : String(e);
-        const userMsg = formatUpdaterError(e);
-        appendUpdaterLog("ERROR", `checkForUpdates [channel=${channel}] failed: ${rawMsg}`);
-        if (background && seq === checkSeq && updateCache && !updateCache.error && updateCache.channel === channel) {
+        const userMsg = formatUpdaterError(e, errorSource);
+        appendUpdaterLog("ERROR", `checkForUpdates [channel=${channel}, source=${sourcePref}] failed: ${rawMsg}`);
+        if (
+          background
+          && seq === checkSeq
+          && updateCache
+          && !updateCache.error
+          && updateCache.channel === channel
+          && updateCache.source === sourcePref
+        ) {
           // Keep previously detected update state intact across transient offline/sleep wake failures.
           return updateCache;
         }
@@ -828,12 +1124,14 @@ function createUpdater(deps) {
           currentIsPrerelease,
           latest: null,
           channel,
+          source: sourcePref,
+          resolvedSource: null,
           isPrerelease: false,
           aheadOfStable: false,
           hasUpdate: false,
           canAutoUpdate: false,
           autoUpdateKind: null,
-          releaseUrl: RELEASES_PAGE,
+          releaseUrl: sourcePref === "github" ? RELEASES_PAGE : MIRROR_PAGE,
           downloadUrl: null,
           assetName: null,
           assetSize: null,
@@ -848,6 +1146,7 @@ function createUpdater(deps) {
         if (inFlightSeq === seq) {
           inFlightCheck = null;
           inFlightChannel = null;
+          inFlightSource = null;
           inFlightSeq = 0;
         }
       }
@@ -868,13 +1167,15 @@ function createUpdater(deps) {
     if (!au) return { ok: false, error: "自动更新组件未就绪，请点击「浏览器下载」手动安装。" };
 
     const channel = activeChannel();
+    const sourcePref = activeSource();
     const freshCache = updateCache
       && updateCache.channel === channel
+      && updateCache.source === sourcePref
       && updateCache.hasUpdate
       && updateCache.autoUpdateKind === "electron-updater"
       && updateCache.checkedAt
       && (Date.now() - updateCache.checkedAt < CACHE_TTL_MS);
-    const info = freshCache ? updateCache : await checkForUpdates({ force: true, channel });
+    const info = freshCache ? updateCache : await checkForUpdates({ force: true, channel, source: sourcePref });
     if (!info || info.error) return { ok: false, error: (info && info.error) || "检查更新失败" };
     if (!info.hasUpdate) {
       return {
@@ -888,17 +1189,25 @@ function createUpdater(deps) {
       return { ok: false, error: "该版本发布包未附带自动更新清单（latest.yml / beta.yml），请点击「下载新版本」从浏览器安装。" };
     }
 
-    const versionLabel = info.isPrerelease ? `测试版 v${info.latest}` : `v${info.latest}`;
+    let activeInfo = info;
+    /** @type {EffectiveUpdateSource} */
+    let effectiveSource = activeInfo.resolvedSource === "mirror"
+      ? "mirror"
+      : (sourcePref === "mirror" ? "mirror" : "github");
+    let fellBackToMirror = false;
+    const versionLabel = activeInfo.isPrerelease ? `测试版 v${activeInfo.latest}` : `v${activeInfo.latest}`;
     emitUpdateProgress({
       active: true,
       state: "downloading",
-      version: info.latest,
-      assetName: info.assetName || null,
+      version: activeInfo.latest,
+      assetName: activeInfo.assetName || null,
       percent: 0,
       transferred: 0,
-      total: info.assetSize || 0,
+      total: activeInfo.assetSize || 0,
       bytesPerSecond: 0,
-      message: `正在连接更新源并下载 ${versionLabel}…`,
+      message: effectiveSource === "mirror"
+        ? `正在通过国内镜像源下载 ${versionLabel}…`
+        : `正在连接更新源并下载 ${versionLabel}…`,
     });
 
     const token = CancellationTokenCtor ? new CancellationTokenCtor() : {
@@ -910,7 +1219,56 @@ function createUpdater(deps) {
     let stoppedService = false;
     installRecovered = false;
     try {
-      await au.downloadUpdate(token);
+      try {
+        await au.downloadUpdate(token);
+      } catch (dlErr) {
+        const errObj = /** @type {any} */ (dlErr);
+        const wasCancelled = !!(token.cancelled || (errObj && (errObj.cancelled || errObj.canceled || errObj.name === "CancellationError")));
+        if (sourcePref === "auto" && effectiveSource === "github" && !wasCancelled && isFallbackEligibleError(dlErr)) {
+          appendUpdaterLog(
+            "WARN",
+            `GitHub downloadUpdate failed (${dlErr instanceof Error ? dlErr.message : String(dlErr)}); falling back to mirror (${mirrorHost})`,
+          );
+          fellBackToMirror = true;
+          emitUpdateProgress({
+            active: true,
+            state: "downloading",
+            version: activeInfo.latest,
+            assetName: activeInfo.assetName || null,
+            percent: 0,
+            transferred: 0,
+            total: activeInfo.assetSize || 0,
+            bytesPerSecond: 0,
+            message: `连接 GitHub 下载受阻，正在切换国内镜像源重试 ${versionLabel}…`,
+          });
+          const mirrorInfo = await checkViaElectronUpdater(app.getVersion(), au, channel, sourcePref, "mirror");
+          if (token.cancelled) {
+            throw Object.assign(new Error("Cancelled"), { name: "CancellationError" });
+          }
+          if (!mirrorInfo.hasUpdate || !mirrorInfo.canAutoUpdate) {
+            throw new Error("国内镜像源暂未获取到可更新版本，请稍后重试或改用浏览器下载");
+          }
+          activeInfo = mirrorInfo;
+          effectiveSource = "mirror";
+          updateCache = mirrorInfo;
+          publishUpdateStatus(mirrorInfo);
+          const mirrorLabel = mirrorInfo.isPrerelease ? `测试版 v${mirrorInfo.latest}` : `v${mirrorInfo.latest}`;
+          emitUpdateProgress({
+            active: true,
+            state: "downloading",
+            version: mirrorInfo.latest,
+            assetName: mirrorInfo.assetName || null,
+            percent: 0,
+            transferred: 0,
+            total: mirrorInfo.assetSize || 0,
+            bytesPerSecond: 0,
+            message: `正在通过国内镜像源下载 ${mirrorLabel}…`,
+          });
+          await au.downloadUpdate(token);
+        } else {
+          throw dlErr;
+        }
+      }
       activeCancellationToken = null;
       if (checkFirmwareBusy()) {
         throw new Error("检测到屏幕固件刷写正在进行，已推迟安装更新。");
@@ -920,7 +1278,7 @@ function createUpdater(deps) {
         state: "installing",
         percent: 100,
         bytesPerSecond: 0,
-        message: `校验通过，正在退出并静默升级至 v${info.latest}（完成后自动重启）…`,
+        message: `校验通过，正在退出并静默升级至 v${activeInfo.latest}（完成后自动重启）…`,
       });
       clearPreviewCache();
       if (setInstallingUpdate) setInstallingUpdate(true);
@@ -932,7 +1290,7 @@ function createUpdater(deps) {
       if (!installHandoffActive) {
         return { ok: false, error: updateJob.message || "启动安装程序失败，请改用浏览器下载安装。" };
       }
-      return { ok: true, installing: true, version: info.latest || undefined };
+      return { ok: true, installing: true, version: activeInfo.latest || undefined };
     } catch (e) {
       installHandoffActive = false;
       activeCancellationToken = null;
@@ -940,7 +1298,7 @@ function createUpdater(deps) {
       setQuitting(false);
       const err = /** @type {any} */ (e);
       const cancelled = !!(token.cancelled || (err && (err.cancelled || err.canceled || err.name === "CancellationError")));
-      const msg = cancelled ? "已取消更新下载" : formatUpdaterError(err);
+      const msg = cancelled ? "已取消更新下载" : formatUpdaterError(err, fellBackToMirror ? "auto" : effectiveSource);
       appendUpdaterLog(cancelled ? "INFO" : "ERROR", `startInAppUpdate ${cancelled ? "cancelled" : "failed"}: ${err instanceof Error ? (err.stack || err.message) : String(err)}`);
       emitUpdateProgress({
         active: false,
@@ -976,7 +1334,9 @@ function createUpdater(deps) {
 
   return {
     RELEASES_PAGE,
-    canonicalReleaseUrl,
+    MIRROR_HOST: mirrorHost,
+    MIRROR_PAGE,
+    canonicalReleaseUrl: canonicalUrlForUpdater,
     getUpdateCache: () => updateCache,
     invalidateUpdateCache,
     snapshotUpdateJob,
@@ -992,14 +1352,19 @@ function createUpdater(deps) {
 module.exports = {
   createUpdater,
   REPO_SLUG,
+  DEFAULT_MIRROR_HOST,
   RELEASES_PAGE,
   parseSemver,
   compareSemver,
   isPrereleaseVersion,
   resolveUpdateChannel,
+  resolveUpdateSource,
+  normalizeMirrorHost,
+  resolveMirrorHost,
   isAllowedGitHubUrl,
   isAllowedReleaseUrl,
   canonicalReleaseUrl,
+  isFallbackEligibleError,
   normalizeReleaseNotes,
   formatUpdaterError,
 };

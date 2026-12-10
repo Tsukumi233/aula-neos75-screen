@@ -13,7 +13,7 @@ const { pathToFileURL } = require("url");
 const { spawn, execFile, execFileSync } = require("child_process");
 const { startRenderBridge } = require(path.join(__dirname, "main", "render"));
 const { createFlasher } = require(path.join(__dirname, "main", "flasher"));
-const { createUpdater, isPrereleaseVersion, resolveUpdateChannel } = require(path.join(__dirname, "main", "updater"));
+const { createUpdater, isPrereleaseVersion, resolveUpdateChannel, resolveUpdateSource } = require(path.join(__dirname, "main", "updater"));
 const { ensurePackagedCustomDir } = require(path.join(__dirname, "main", "custom-dir"));
 
 /** @type {typeof import("./main/platform")} */
@@ -98,21 +98,23 @@ function readSavedAppSettingsFile() {
     return parsed && typeof parsed === "object" ? parsed : {};
   } catch { return {}; }
 }
-/** @returns {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel: UpdateChannel, updateChannelAuto: boolean }} */
+/** @returns {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel: UpdateChannel, updateChannelAuto: boolean, updateSource: UpdateSource }} */
 function readAppSettings() {
   const defaults = { closeToTray: true, theme: /** @type {ThemePref} */ ("hades"), autoCheckUpdates: true };
   const parsed = readSavedAppSettingsFile();
   const hasExplicitChannel = parsed.updateChannel === "stable" || parsed.updateChannel === "beta";
   const updateChannel = resolveUpdateChannel(hasExplicitChannel ? parsed.updateChannel : null, app.getVersion());
+  const updateSource = resolveUpdateSource(parsed.updateSource);
   return {
     closeToTray: typeof parsed.closeToTray === "boolean" ? parsed.closeToTray : defaults.closeToTray,
     theme: typeof parsed.theme === "string" ? /** @type {ThemePref} */ (parsed.theme) : defaults.theme,
     autoCheckUpdates: typeof parsed.autoCheckUpdates === "boolean" ? parsed.autoCheckUpdates : defaults.autoCheckUpdates,
     updateChannel,
     updateChannelAuto: !hasExplicitChannel,
+    updateSource,
   };
 }
-/** @param {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel?: UpdateChannel }} s */
+/** @param {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel?: UpdateChannel, updateSource?: UpdateSource }} s */
 function writeAppSettings(s) {
   /** @type {Record<string, unknown>} */
   const out = {
@@ -122,6 +124,9 @@ function writeAppSettings(s) {
   };
   if (s.updateChannel === "stable" || s.updateChannel === "beta") {
     out.updateChannel = s.updateChannel;
+  }
+  if (s.updateSource === "auto" || s.updateSource === "mirror" || s.updateSource === "github") {
+    out.updateSource = s.updateSource;
   }
   fs.mkdirSync(dataDir(), { recursive: true });
   fs.writeFileSync(appSettingsPath(), JSON.stringify(out, null, 2));
@@ -432,6 +437,7 @@ const updater = createUpdater({
   setQuitting: val => { quitting = val; },
   setInstallingUpdate: val => { installingUpdate = val; },
   getUpdateChannel: () => readAppSettings().updateChannel,
+  getUpdateSource: () => readAppSettings().updateSource,
   onUpdateStatusChange: () => refreshTrayMenu(),
   onUpdateProgressChange: () => refreshTrayMenu(),
   onInstallFailed: () => recoverServiceAfterFailedUpdate(),
@@ -441,6 +447,8 @@ const updater = createUpdater({
 fetchJsonHttps = updater.fetchJsonHttps;
 const {
   RELEASES_PAGE,
+  MIRROR_HOST,
+  MIRROR_PAGE,
   canonicalReleaseUrl,
   getUpdateCache,
   invalidateUpdateCache,
@@ -622,9 +630,11 @@ ipcMain.handle("info", async () => {
   const { skillFile, apiDoc, customDir } = resolveSkillPaths();
   const justUpdated = pendingUpdatedNotice;
   pendingUpdatedNotice = false;
+  const appSettings = readAppSettings();
   return { service, fakeRequested: FAKE, root: ROOT, art: fs.existsSync(ART) ? pathToFileURL(ART).href : null,
            version: app.getVersion(), isPrerelease: isPrereleaseVersion(app.getVersion()),
-           updateChannel: readAppSettings().updateChannel, dataDir: dataDir(), skillFile, apiDoc, customDir,
+           updateChannel: appSettings.updateChannel, updateSource: appSettings.updateSource, mirrorHost: MIRROR_HOST,
+           dataDir: dataDir(), skillFile, apiDoc, customDir,
            autostartSupported: platform.autostartSupported, shots: !!SHOTS, justUpdated, updateInfo: getUpdateCache(),
            updateProgress: snapshotUpdateJob() };
 });
@@ -636,7 +646,10 @@ ipcMain.handle("open-update-link", (e, kind) => {
   const cached = getUpdateCache();
   let target = null;
   if (kind === "download") target = cached && canonicalReleaseUrl(cached.downloadUrl);
-  else if (kind === "release") target = (cached && canonicalReleaseUrl(cached.releaseUrl)) || RELEASES_PAGE;
+  else if (kind === "release") {
+    const fallbackPage = readAppSettings().updateSource === "github" ? RELEASES_PAGE : MIRROR_PAGE;
+    target = (cached && canonicalReleaseUrl(cached.releaseUrl)) || fallbackPage;
+  }
   if (!target) return false;
   return shell.openExternal(target);
 });
@@ -737,10 +750,12 @@ ipcMain.handle("set-app-settings", (_e, changes) => {
   /** @type {UpdateChannel | undefined} */
   let explicitChannel = (raw.updateChannel === "stable" || raw.updateChannel === "beta") ? raw.updateChannel : undefined;
   let channelChanged = false;
+  let sourceChanged = false;
   const s = {
     closeToTray: prev.closeToTray,
     theme: prev.theme,
     autoCheckUpdates: prev.autoCheckUpdates,
+    updateSource: prev.updateSource,
   };
   if (typeof changes.closeToTray === "boolean") s.closeToTray = changes.closeToTray;
   if (typeof changes.autoCheckUpdates === "boolean") s.autoCheckUpdates = changes.autoCheckUpdates;
@@ -752,9 +767,13 @@ ipcMain.handle("set-app-settings", (_e, changes) => {
     explicitChannel = changes.updateChannel;
     channelChanged = prev.updateChannel !== changes.updateChannel;
   }
+  if ((changes.updateSource === "auto" || changes.updateSource === "mirror" || changes.updateSource === "github") && !snapshotUpdateJob().active) {
+    sourceChanged = prev.updateSource !== changes.updateSource;
+    s.updateSource = changes.updateSource;
+  }
   writeAppSettings(explicitChannel ? { ...s, updateChannel: explicitChannel } : s);
   if (typeof changes.autoCheckUpdates === "boolean") syncAutoUpdateSchedule();
-  if (channelChanged) invalidateUpdateCache();
+  if (channelChanged || sourceChanged) invalidateUpdateCache();
   if (typeof changes.autostart === "boolean" && !SHOTS) {
     platform.setAutostart(changes.autostart);
   }

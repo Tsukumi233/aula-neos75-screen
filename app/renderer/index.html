@@ -54,37 +54,37 @@
   <main class="views" id="views">
     <!-- keyboard views share one head: title, layer, link -->
     <section class="view kb-view" data-view="keys">
-      <div class="view-head"><div><h2>按键</h2><p class="dim">点键盘上的一个键，再在下面选它要变成什么。改动立即写进键盘，换电脑、不开本应用也有效。</p></div>
+      <div class="view-head"><div><h2>按键</h2><p class="dim">点击按键直接改键，立即写入键盘。</p></div>
         <div class="view-tools" data-kb-tools></div></div>
       <div class="kb-body" data-kb-body></div>
     </section>
     <section class="view kb-view" data-view="knobs">
-      <div class="view-head"><div><h2>旋钮</h2><p class="dim">两个旋钮的每个动作，可以写进键盘（任何电脑都有效），也可以交给电脑端执行（打开程序、组合键、按住转动；需本应用在运行）。</p></div>
+      <div class="view-head"><div><h2>旋钮</h2><p class="dim">为两个旋钮配置键盘键值或电脑端手势。</p></div>
         <div class="view-tools" data-kb-tools></div></div>
       <div class="kb-body" data-kb-body></div>
     </section>
     <section class="view kb-view" data-view="macros">
-      <div class="view-head"><div><h2>宏</h2><p class="dim">一个键按下后依次发出一串按键、延时和文字。宏存在键盘里；到「按键」把某个键设成「宏 n」即可使用。</p></div>
+      <div class="view-head"><div><h2>宏</h2><p class="dim">录制并保存按键序列，在「按键」页绑定使用。</p></div>
         <div class="view-tools" data-kb-tools></div></div>
       <div class="kb-body" data-kb-body></div>
     </section>
     <section class="view kb-view" data-view="advanced">
-      <div class="view-head"><div><h2>高级键</h2><p class="dim">一个键按“点按、按住、双击、点按后按住”分别做不同的事（官方驱动里的“按住/单击 MT”）。存在键盘里，到「按键」把某个键设成「高级键 n」。</p></div>
+      <div class="view-head"><div><h2>高级键</h2><p class="dim">为单键设置点按、按住与双击，在「按键」页绑定使用。</p></div>
         <div class="view-tools" data-kb-tools></div></div>
       <div class="kb-body" data-kb-body></div>
     </section>
     <section class="view kb-view" data-view="lighting">
-      <div class="view-head"><div><h2>灯光</h2><p class="dim">键盘背光的灯效、亮度、速度和颜色，保存在键盘里。</p></div>
+      <div class="view-head"><div><h2>灯光</h2><p class="dim">背光灯效、亮度、速度与颜色。</p></div>
         <div class="view-tools" data-kb-tools></div></div>
       <div class="kb-body" data-kb-body></div>
     </section>
     <section class="view kb-view" data-view="performance">
-      <div class="view-head"><div><h2>性能</h2><p class="dim">按键响应、防抖、睡眠和系统模式，保存在键盘里。</p></div>
+      <div class="view-head"><div><h2>性能</h2><p class="dim">响应、防抖、休眠与系统模式。</p></div>
         <div class="view-tools" data-kb-tools></div></div>
       <div class="kb-body" data-kb-body></div>
     </section>
     <section class="view kb-view" data-view="device">
-      <div class="view-head"><div><h2>设备与备份</h2><p class="dim">键盘和屏幕的连接、电量、固件与备份。</p></div>
+      <div class="view-head"><div><h2>设备与备份</h2><p class="dim">连接状态、固件信息与自动备份。</p></div>
         <div class="view-tools" data-kb-tools></div></div>
       <div class="kb-body" data-kb-body></div>
     </section>
@@ -140,9 +140,8 @@
           </div>
 
           <div class="agent-hint">
-            <div class="section-label">给智能体</div>
-            <p class="dim">一段技能提示词（命令行、页面写法、旋钮动作，带本机路径）。粘贴给 Claude Code、Codex 等智能体，它就能查看和操作屏幕、写新页面。</p>
-            <button class="pill" id="btn-agent-prompt">复制提示词</button>
+            <span class="dim" title="复制包含本机路径与接口的技能提示词，粘贴给 Claude Code、Codex 等 AI 智能体即可直接控制屏幕或编写新页面">AI 智能体</span>
+            <button class="pill ghost" id="btn-agent-prompt" title="复制包含本机路径与接口的技能提示词">复制提示词</button>
           </div>
         </aside>
 
@@ -152,10 +151,10 @@
             <div class="section-head">
               <div>
                 <h2>旋钮循环</h2>
-                <p class="dim">转动屏幕旋钮依次经过原厂 Page 1–6，然后是你的页面（最多 8 个）。支持拖动排序，或直接把图片 / 动图 / 视频 / HTML 拖进来。</p>
+                <p class="dim">拖动排序，或直接拖入图片、动图、视频与 HTML。</p>
               </div>
               <div class="cycle-head-tools">
-                <button type="button" class="pill primary" id="btn-add-media">+ 图片 / 动图 / 视频…</button>
+                <button type="button" class="pill primary" id="btn-add-media">+ 添加媒体…</button>
                 <div class="count pill" id="cycle-count">0 / 8</div>
               </div>
             </div>
@@ -166,7 +165,7 @@
             <div class="section-head">
               <div>
                 <h2>页面库</h2>
-                <p class="dim">内置小组件点一下即可添加；也可导入自己的 480×360 HTML 页面，或直接拖入窗口。</p>
+                <p class="dim">内置 480×360 页面，点击或拖入上方即可使用。</p>
               </div>
               <div class="library-tools">
                 <div class="filters" id="filters">
@@ -189,7 +188,7 @@
       <div class="view-head">
         <div>
           <h2>屏幕固件</h2>
-          <p class="dim">一键刷入实时屏幕固件以解锁 14 套实时页面与自定义网页；随时支持一键无损还原原厂固件（无本机备份亦可从闪存校验还原）。</p>
+          <p class="dim">一键刷入实时屏幕补丁，随时支持无损还原原厂固件。</p>
         </div>
         <div class="view-tools">
           <button type="button" class="pill" id="fw-btn-refresh">刷新状态</button>
@@ -204,7 +203,7 @@
                 <span class="fw-badge" id="fw-state-badge">检测中…</span>
                 <span class="fw-build dim" id="fw-build-text"></span>
               </div>
-              <p class="fw-desc dim" id="fw-state-desc">正在检查键盘屏幕与本地备份状态…</p>
+              <p class="fw-desc dim" id="fw-state-desc">正在检查屏幕与本地备份状态…</p>
             </div>
             <div class="fw-hero-actions">
               <button type="button" class="pill primary" id="fw-btn-patch">一键刷入实时屏幕固件</button>
@@ -213,18 +212,18 @@
             </div>
           </div>
           <div class="fw-opts-row" id="fw-opts-row">
-            <label class="check hidden" id="fw-force-wrap"><input type="checkbox" id="fw-force"> 强制重新刷写（即使已是最新）</label>
+            <label class="check hidden" id="fw-force-wrap"><input type="checkbox" id="fw-force"> 强制重新刷写</label>
             <div class="fw-backup-pick hidden" id="fw-backup-pick">
-              <label for="fw-backup-select" class="dim">还原原厂来源：</label>
+              <label for="fw-backup-select" class="dim">还原来源：</label>
               <select class="field fw-restore-select" id="fw-backup-select" aria-describedby="fw-restore-hint"></select>
               <button type="button" class="pill ghost" id="fw-btn-pick-backup">选择备份目录…</button>
             </div>
           </div>
           <p class="dim fw-restore-hint hidden" id="fw-restore-hint"></p>
           <div class="fw-guards">
-            <span>① 自动备份原厂（无备份亦可从闪存无损剥离并校验 SHA-256 还原）</span>
-            <span>② 仅擦写 App 必要扇区（不动 Bootloader / Config）</span>
-            <span>③ 逐字节回读校验 + 异常自动回滚</span>
+            <span>自动全量备份</span>
+            <span>仅写 App 区，不动引导区</span>
+            <span>逐字节校验 · 无备份亦可无损还原</span>
           </div>
         </div>
 
@@ -249,93 +248,118 @@
           </details>
         </div>
 
-        <div class="info-grid">
-          <div class="panel info-card">
-            <h3>本机原厂备份与刷写环境</h3>
-            <dl class="facts wide" id="fw-env-facts"></dl>
-            <div class="fw-backups" id="fw-backups"></div>
+        <details class="panel fw-details">
+          <summary>本机备份、刷写环境与支持固件详情</summary>
+          <div class="info-grid fw-details-grid">
+            <div class="info-card">
+              <h3>本机原厂备份与环境</h3>
+              <dl class="facts wide" id="fw-env-facts"></dl>
+              <div class="fw-backups" id="fw-backups"></div>
+            </div>
+            <div class="info-card">
+              <h3>支持的原厂固件</h3>
+              <p class="dim">写入前自动核对官方构建 SHA-256，未适配版本会在备份后安全中止。需使用 USB 有线直连并先退出 Aula Hub。</p>
+              <div class="fw-targets" id="fw-targets"></div>
+            </div>
           </div>
-          <div class="panel info-card">
-            <h3>支持的原厂屏幕固件与防变砖说明</h3>
-            <p class="dim">刷写与还原前都会先读取键盘闪存并比对官方构建 SHA-256，未适配的新版本会在只读备份后安全中止写入，绝不盲刷。</p>
-            <div class="fw-targets" id="fw-targets"></div>
-            <p class="dim fw-foot-note">请通过 USB 数据线直连电脑操作（2.4G / 蓝牙模式无法传输 DFU），操作前请先退出 Aula Hub。本补丁保留原厂 DFU 入口与板级签名，也兼容直接用官方 Aula Hub 覆盖刷回原厂（需先退出本软件）。</p>
-          </div>
-        </div>
+        </details>
       </div>
     </section>
 
     <!-- app settings -->
     <section class="view" data-view="settings">
-      <div class="view-head"><div><h2>应用设置</h2><p class="dim">这台电脑上的本应用和屏幕服务。</p></div></div>
-      <section class="panel narrow-panel mac-panel hidden" id="s-mac-panel" aria-labelledby="s-mac-title">
-        <div class="update-head">
-          <h3 id="s-mac-title">macOS 系统能力与权限</h3>
-          <button type="button" class="pill" id="s-mac-refresh">刷新状态</button>
-        </div>
-        <p class="dim">实时屏幕、VIA 改键和原生 USB DFU 均无需系统隐私授权。下方分别显示可选功能的系统授权和运行状态。</p>
-        <div id="s-mac-perms" aria-live="polite"></div>
-        <p class="mac-tip dim">若 ad-hoc 签名版本升级后权限未刷新，请在系统设置中移除并重新添加「Neos75 屏幕」。第三方播放器可通过本机 <code>POST /api/media/now-playing</code> 上报曲目。</p>
-      </section>
-      <div class="panel narrow-panel">
-        <div class="setting col">
-          <div><div>外观主题</div><div class="dim">按 AULA Neos75 四款实机配色提取（哈迪斯黑、塞勒涅灰、维纳斯银、雅典娜白），同时联动改键页面的键盘外观</div></div>
-          <div class="theme-grid" id="s-themes" role="radiogroup" aria-label="外观主题"></div>
-        </div>
-        <div class="setting"><div><div>开机时启动</div><div class="dim">登录后在后台启动</div></div>
-          <label class="switch"><input type="checkbox" id="s-autostart"><i></i></label></div>
-        <div class="setting"><div><div>关闭窗口时隐藏到托盘</div><div class="dim">屏幕继续显示、旋钮动作继续生效；从托盘图标退出</div></div>
-          <label class="switch"><input type="checkbox" id="s-tray"><i></i></label></div>
-        <div class="setting"><div><div>服务启动后自动开始显示</div><div class="dim">关闭后需在「屏幕页面」里手动点“开始显示”</div></div>
-          <label class="switch"><input type="checkbox" id="s-run"><i></i></label></div>
-        <div class="setting"><div><div>刷新间隔</div><div class="dim">页面未设置 data-fps 时，每帧间隔（秒）</div></div>
-          <input class="field narrow" type="number" id="s-interval" min="0.1" max="60" step="0.1"></div>
-        <div class="setting"><div><div>画质</div><div class="dim">发送到屏幕的 JPEG 质量（30–95）</div></div>
-          <input class="field narrow" type="number" id="s-quality" min="30" max="95" step="1"></div>
-        <div class="setting col"><div><div>额外页面文件夹</div><div class="dim">这些文件夹里的 .html 也会出现在页面库</div></div>
-          <div class="dirs" id="s-dirs"></div>
-          <div><button class="pill" id="s-add-dir">添加文件夹…</button></div></div>
-        <div class="setting">
-          <div>
-            <label class="setting-label" for="s-auto-check-updates">自动检查新版本</label>
-            <div class="dim" id="s-auto-check-updates-desc">默认开启；启动时及运行期间自动检查新版本并在顶栏和侧边栏提示，不会强制自动安装</div>
+      <div class="view-head"><div><h2>应用设置</h2><p class="dim">外观、通用选项与软件更新。</p></div></div>
+
+      <div class="settings-stack">
+        <section class="panel narrow-panel">
+          <div class="group-title">外观与通用</div>
+          <div class="setting col">
+            <div><div>外观主题</div><div class="dim">按 Neos75 四款实机配色提取，联动按键页外观</div></div>
+            <div class="theme-grid" id="s-themes" role="radiogroup" aria-label="外观主题"></div>
           </div>
-          <label class="switch"><input type="checkbox" id="s-auto-check-updates" role="switch" aria-describedby="s-auto-check-updates-desc" checked><i></i></label>
-        </div>
-        <div class="setting">
-          <div>
-            <div class="setting-label" id="s-update-channel-label">更新通道</div>
-            <div class="dim" id="s-update-channel-desc">正式版稳定优先；测试版（Pre-release）可提前体验新功能并接收预发布修复，正式版发布后自动无缝升级</div>
+          <div class="setting"><div><div>开机时启动</div><div class="dim">登录后在后台自动运行</div></div>
+            <label class="switch"><input type="checkbox" id="s-autostart"><i></i></label></div>
+          <div class="setting"><div><div>关闭窗口时隐藏到托盘</div><div class="dim">保持屏幕显示与旋钮动作</div></div>
+            <label class="switch"><input type="checkbox" id="s-tray"><i></i></label></div>
+          <div class="setting"><div><div>启动后自动开始显示</div><div class="dim">关闭后需在「屏幕页面」手动开启</div></div>
+            <label class="switch"><input type="checkbox" id="s-run"><i></i></label></div>
+        </section>
+
+        <section class="panel narrow-panel">
+          <div class="group-title">软件更新</div>
+          <div class="setting col" id="s-update">
+            <div class="update-head">
+              <div>
+                <div>当前版本 <span class="chip" id="s-version">v—</span> <span class="chip beta hidden" id="s-version-channel">测试版</span></div>
+                <div class="dim" id="s-update-status" role="status" aria-live="polite">检查最新版本</div>
+              </div>
+              <div class="update-actions">
+                <button class="pill" id="s-check-update">检查更新</button>
+                <button class="pill primary hidden" id="s-install-update">一键更新并重启</button>
+                <button class="pill hidden" id="s-cancel-update">取消下载</button>
+                <button class="pill ghost hidden" id="s-download-update">浏览器下载</button>
+                <button class="pill ghost hidden" id="s-release-notes">查看说明</button>
+              </div>
+            </div>
+            <div class="fw-progress hidden" id="s-update-progress">
+              <div class="fw-progress-bar" id="s-update-bar" role="progressbar" aria-label="软件更新下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="s-update-fill"></i></div>
+              <div class="fw-progress-meta">
+                <span id="s-update-text">准备下载…</span>
+                <span class="dim" id="s-update-pct">0%</span>
+              </div>
+            </div>
+            <div class="update-notes hidden" id="s-update-notes"></div>
           </div>
-          <div class="seg" id="s-update-channel" role="radiogroup" aria-labelledby="s-update-channel-label" aria-describedby="s-update-channel-desc">
-            <button type="button" class="pill active" data-channel="stable" role="radio" aria-checked="true">正式版</button>
-            <button type="button" class="pill" data-channel="beta" role="radio" aria-checked="false">测试版</button>
-          </div>
-        </div>
-        <div class="setting col" id="s-update">
-          <div class="update-head">
+          <div class="setting">
             <div>
-              <div>软件版本与更新 <span class="chip" id="s-version">v—</span> <span class="chip beta hidden" id="s-version-channel">测试版</span></div>
-              <div class="dim" id="s-update-status" role="status" aria-live="polite">检查 GitHub Releases 最新版本</div>
+              <label class="setting-label" for="s-auto-check-updates">自动检查更新</label>
+              <div class="dim" id="s-auto-check-updates-desc">有新版本时在顶栏提示，不自动安装</div>
             </div>
-            <div class="update-actions">
-              <button class="pill" id="s-check-update">检查更新</button>
-              <button class="pill primary hidden" id="s-install-update">一键更新并重启</button>
-              <button class="pill hidden" id="s-cancel-update">取消下载</button>
-              <button class="pill ghost hidden" id="s-download-update">浏览器下载</button>
-              <button class="pill ghost hidden" id="s-release-notes">查看说明</button>
+            <label class="switch"><input type="checkbox" id="s-auto-check-updates" role="switch" aria-describedby="s-auto-check-updates-desc" checked><i></i></label>
+          </div>
+          <div class="setting">
+            <div>
+              <div class="setting-label" id="s-update-channel-label">更新通道</div>
+              <div class="dim" id="s-update-channel-desc">正式版优先稳定；测试版可抢先体验新功能</div>
+            </div>
+            <div class="seg" id="s-update-channel" role="radiogroup" aria-labelledby="s-update-channel-label" aria-describedby="s-update-channel-desc">
+              <button type="button" class="pill active" data-channel="stable" role="radio" aria-checked="true">正式版</button>
+              <button type="button" class="pill" data-channel="beta" role="radio" aria-checked="false">测试版</button>
             </div>
           </div>
-          <div class="fw-progress hidden" id="s-update-progress">
-            <div class="fw-progress-bar" id="s-update-bar" role="progressbar" aria-label="软件更新下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="s-update-fill"></i></div>
-            <div class="fw-progress-meta">
-              <span id="s-update-text">准备下载…</span>
-              <span class="dim" id="s-update-pct">0%</span>
+          <div class="setting">
+            <div>
+              <div class="setting-label" id="s-update-source-label">更新源</div>
+              <div class="dim" id="s-update-source-desc">自动模式优先 GitHub，受阻时自动切国内镜像</div>
+            </div>
+            <div class="seg" id="s-update-source" role="radiogroup" aria-labelledby="s-update-source-label" aria-describedby="s-update-source-desc">
+              <button type="button" class="pill active" data-source="auto" role="radio" aria-checked="true">自动</button>
+              <button type="button" class="pill" data-source="mirror" role="radio" aria-checked="false">国内镜像</button>
+              <button type="button" class="pill" data-source="github" role="radio" aria-checked="false">GitHub</button>
             </div>
           </div>
-          <div class="update-notes hidden" id="s-update-notes"></div>
-        </div>
-        <div class="about dim" id="s-about"></div>
+        </section>
+
+        <section class="panel narrow-panel mac-panel hidden" id="s-mac-panel" aria-labelledby="s-mac-title">
+          <div class="update-head">
+            <h3 id="s-mac-title">macOS 系统权限</h3>
+            <button type="button" class="pill ghost" id="s-mac-refresh">刷新</button>
+          </div>
+          <p class="dim">实时屏幕、改键与刷机免授权；以下仅用于音频频谱、电脑端旋钮和曲目读取。</p>
+          <div id="s-mac-perms" aria-live="polite"></div>
+        </section>
+
+        <details class="panel narrow-panel settings-advanced">
+          <summary>高级设置与本机路径</summary>
+          <div class="setting"><div><div>默认刷新间隔（秒）</div><div class="dim">未指定帧率页面的发送间隔</div></div>
+            <input class="field narrow" type="number" id="s-interval" min="0.1" max="60" step="0.1"></div>
+          <div class="setting"><div><div>屏幕画质</div><div class="dim">JPEG 压缩质量（30–95）</div></div>
+            <input class="field narrow" type="number" id="s-quality" min="30" max="95" step="1"></div>
+          <div class="setting col"><div><div>额外页面文件夹</div><div class="dim">此目录中的 .html 也会显示在页面库</div></div>
+            <div class="dirs" id="s-dirs"></div>
+            <div><button class="pill" id="s-add-dir">添加文件夹…</button></div></div>
+          <div class="about dim" id="s-about"></div>
+        </details>
       </div>
     </section>
 
@@ -343,8 +367,8 @@
     <section class="view" data-view="faq">
       <div class="view-head">
         <div>
-          <h2>常见问题与排障（Q&amp;A）</h2>
-          <p class="dim">涵盖设备型号 ZG06 说明、原厂/实时固件、2.4G 与蓝牙区别、Aula Hub 冲突、离线 Page 5 与常见报错排查。</p>
+          <h2>常见 Q&amp;A</h2>
+          <p class="dim">快速排查设备连接、固件与无线模式问题。</p>
         </div>
         <div class="view-tools">
           <button type="button" class="pill" id="faq-copy-diag">复制诊断信息</button>
@@ -355,7 +379,7 @@
       <search class="faq-toolbar">
         <div class="faq-search-row">
           <label class="visually-hidden" for="faq-search">搜索常见问题或报错关键词</label>
-          <input class="field faq-search-input" id="faq-search" type="search" placeholder="输入关键词搜索，例如：ZG06、原厂固件、2.4G、黑屏、Zadig、Aula Hub、Page 5…">
+          <input class="field faq-search-input" id="faq-search" type="search" placeholder="搜索问题，如 ZG06、原厂固件、2.4G、黑屏、Aula Hub…">
           <button type="button" class="pill ghost hidden" id="faq-search-clear">清空</button>
         </div>
         <div class="faq-cats" id="faq-cats" role="group" aria-label="问题分类"></div>
@@ -367,7 +391,7 @@
     <!-- log -->
     <section class="view" data-view="log">
       <div class="view-head">
-        <div><h2>日志</h2><p class="dim">屏幕服务的最近记录（键盘写入、旋钮动作、屏幕连接）。</p></div>
+        <div><h2>日志</h2><p class="dim">屏幕服务的近期运行记录。</p></div>
         <div class="view-tools">
           <button type="button" class="pill" id="btn-copy-diag">复制诊断信息</button>
           <button type="button" class="pill ghost" id="btn-log-faq">常见 Q&amp;A</button>
