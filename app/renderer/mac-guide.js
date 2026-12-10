@@ -34,7 +34,7 @@ const GUIDE_COPY = {
   },
   audio_capture: {
     title: "开启「系统音频采集」",
-    desc: "用于为 Hi-Fi 播放器页面提供 24 段实时音频频谱。",
+    desc: "用于采集系统输出音频，供需要实时音频数据的页面使用。",
     path: "系统设置 → 隐私与安全性 → 屏幕与系统音频录制",
     steps: [
       "在「仅系统音频录制」栏中找到 Neos75 屏幕 并打开开关（无需勾选屏幕录制）。",
@@ -134,8 +134,8 @@ function renderGuide(state) {
     doneBtn.textContent = "稍后";
   } else {
     statusText.textContent = state.pane === "automation"
-      ? "勾选播放器后，回到播放界面即可自动生效"
-      : state.pane === "audio_capture" ? "开启后，回到播放器页面查看实时频谱"
+      ? "勾选播放器后即可自动生效"
+      : state.pane === "audio_capture" ? "开启后，回到对应页面即可生效"
       : "正在监听授权状态，打开开关后会自动生效…";
     doneBtn.className = "pill";
     doneBtn.textContent = "稍后";
@@ -165,7 +165,7 @@ function renderSystemMedia(state) {
     }
     void pending.then(result => {
       if (result.ok) {
-        desc.textContent = "已启用：回到播放界面即可看到所有播放器的曲目。";
+        desc.textContent = "已启用，可直接读取所有播放器的曲目信息。";
         button.textContent = "已启用";
         return;
       }

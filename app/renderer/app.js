@@ -1798,13 +1798,11 @@ async function runUpdateCheck({ force = false, quiet = false } = {}) {
 // --- settings and log ------------------------------------------------------------------------------------
 /** @type {Array<[PrivacyPane, string, string]>} */
 const MAC_PERMISSIONS = [
-  ["audio_capture", "系统音频采集", "读取系统输出，为 Hi-Fi 播放器页生成 24 段实时频谱。"],
+  ["audio_capture", "系统音频采集", "采集系统输出音频，供需要实时音频数据的页面使用。"],
   ["input_monitoring", "输入监控", "识别音量旋钮和双旋钮的按下手势。"],
   ["accessibility", "辅助功能", "发送自定义快捷键，以及按需拦截媒体键。"],
   ["automation", "自动化", "系统媒体信息未启用时，从运行中的 Apple Music 或 Spotify 读取曲目。"],
 ];
-
-const MAC_AUDIO_PAGES = new Set(["neos_hifi_player"]);
 
 const MAC_MEDIA_SOURCES = {
   "com.apple.Music": "Apple Music",
@@ -1894,18 +1892,16 @@ function renderMacScreenHint() {
     bar.classList.add("hidden");
     return;
   }
-  const pageNames = new Set((S.pages || []).map(p => String(p.name || p.entry || "").split("?")[0]));
   const providers = S.status?.providers;
-  const hasAudioPage = [...pageNames].some(n => MAC_AUDIO_PAGES.has(n));
 
   /** @type {{ key: string, pane: PrivacyPane, warn?: boolean, text: string } | null} */
   let hint = null;
-  if (hasAudioPage && providers?.audio?.state === "permission_denied" && !isMacHintDismissed("audio_capture")) {
+  if (providers?.audio?.state === "permission_denied" && !isMacHintDismissed("audio_capture")) {
     hint = {
       key: "audio_capture",
       pane: "audio_capture",
       warn: true,
-      text: "「系统音频采集」未开启，Hi-Fi 播放器页无法获取 24 段实时频谱。",
+      text: "「系统音频采集」未开启，当前页面无法获取实时音频数据。",
     };
   }
 
@@ -1958,9 +1954,9 @@ function renderMacSetupDialog() {
     },
     {
       pane: "audio_capture",
-      title: "24 段实时音频频谱",
+      title: "实时音频采集",
       tag: "系统音频采集",
-      desc: "切换到 Hi-Fi 播放器页时由系统自动提示，无需提前设置。",
+      desc: "使用需要系统音频的页面时由系统自动提示，无需提前设置。",
       granted: audioRunning,
       autoOnUse: !audioRunning && !audioDenied,
     },
@@ -2053,8 +2049,8 @@ function macRuntimeState(pane, probe, providers) {
   if (providers?.mac_helper_ready === false) return "服务未找到 Helper";
   if (pane === "automation") return states[media?.native_state] || "Apple Music / Spotify";
   if (!probe.coreAudioTapSupported) return "需要 macOS 14.2 或更高版本";
-  if (audio?.state === "running") return "24 段频谱运行中";
-  if (audio?.state === "idle") return "待机（切到频谱页时启动）";
+  if (audio?.state === "running") return "系统音频采集中";
+  if (audio?.state === "idle") return "待机（按需启动）";
   return states[audio?.state] || audio?.state || "等待服务状态";
 }
 

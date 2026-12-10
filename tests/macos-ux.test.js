@@ -260,6 +260,7 @@ test("macOS floating guide resolves .app bundle, starts native drag, and closes 
   assert.equal(createdWin.isDestroyed(), false);
   controller.close();
 });
+
 test("macOS guide surfaces stale-after-drag warning and clears it once permission is granted", async t => {
   const handlers = new Map();
   const listeners = new Map();
@@ -490,6 +491,8 @@ class Element {
       contains: c => this.classes.has(c),
     };
   }
+  get className() { return [...this.classes].join(" "); }
+  set className(value) { this.classes = new Set(String(value || "").split(/\s+/).filter(Boolean)); }
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children = [...nodes]; }
   setAttribute(key, value) { this[key] = value; }
@@ -505,15 +508,17 @@ class Element {
 function renderer(platform) {
   const list = new Element("div");
   const panel = new Element("section");
+  const hintBar = new Element("div");
   const context = vm.createContext({
     document: { documentElement: { dataset: {} }, createElement: tag => new Element(tag),
-      querySelector: selector => selector === "#s-mac-perms" ? list : selector === "#s-mac-panel" ? panel : null },
+      querySelector: selector => selector === "#s-mac-perms" ? list : selector === "#s-mac-panel" ? panel
+        : selector === "#mac-screen-hint" ? hintBar : null },
     window: { matchMedia: () => ({}), neos: { platform, info: () => new Promise(() => {}) } },
     structuredClone,
   });
   for (const name of ["troubleshoot", "keyboard", "app"]) vm.runInContext(read(`app/renderer/${name}.js`), context);
   const run = code => vm.runInContext(code, context);
-  return { run, context, kb: run("KB"), list, panel };
+  return { run, context, kb: run("KB"), list, panel, hintBar };
 }
 
 test("shortcut recorder distinguishes Command from Windows, including modified Escape", () => {
@@ -598,7 +603,7 @@ test("settings shows separate permission and provider states and routes every pa
   const html = read("app/renderer/index.html").split('class="view" data-view="settings"')[1].split("<!-- common")[0];
   for (const id of ["s-mac-panel", "s-mac-refresh", "s-mac-perms"]) assert.ok(html.includes(`id="${id}"`));
   assert.match(html, /class="[^"]*hidden" id="s-mac-panel"/);
-  const { context, run, list } = renderer("darwin"), panes = [];
+  const { context, run, list, hintBar } = renderer("darwin"), panes = [];
   context.window.neos.openSystemSettings = async pane => { panes.push(pane); return { ok: true }; };
   context.probe = { helperReady: true, knobHelper: true, coreAudioTapSupported: true, permissions: probe.permissions };
   run('S.view = "settings"; macProbe = probe; S.status = {providers:{audio:{state:"idle"}}}; renderMacPermissions()');
@@ -607,7 +612,11 @@ test("settings shows separate permission and provider states and routes every pa
   assert.match(list.children[1].text, /已授权.*固件转动免权限/);
   assert.match(list.children[2].text, /未授权/);
   run('S.status.providers.audio.state = "running"; renderMacPermissions()');
-  assert.match(list.children[0].text, /已授权.*24 段频谱运行中/);
+  assert.match(list.children[0].text, /已授权.*系统音频采集中/);
+  run('S.pages = [{name:"custom_32band_meter"}]; S.status.providers.audio.state = "permission_denied"; renderMacScreenHint()');
+  assert.equal(hintBar.classList.contains("hidden"), false);
+  assert.match(hintBar.text, /系统音频采集.*实时音频/);
+  assert.doesNotMatch(hintBar.text, /Hi-Fi 播放器|24 段/);
   run('macProbe = {helperReady:false}; S.status = null; renderMacPermissions()');
   assert.match(list.text, /状态未知.*Helper 未就绪/);
   for (const row of list.children) await row.children.at(-1).onclick();

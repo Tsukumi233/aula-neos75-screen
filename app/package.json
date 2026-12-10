@@ -87,8 +87,8 @@
       "entitlements": "mac-entitlements.plist",
       "entitlementsInherit": "mac-entitlements.plist",
       "extendInfo": {
-        "NSAudioCaptureUsageDescription": "采集当前系统播放声音，用于在键盘屏幕上实时显示频谱和左右声道电平。",
-        "NSAppleEventsUsageDescription": "读取已打开的 Apple Music 或 Spotify 曲目信息，用于键盘屏幕的正在播放页面。",
+        "NSAudioCaptureUsageDescription": "采集系统输出音频，供键盘屏幕页面使用实时音频数据。",
+        "NSAppleEventsUsageDescription": "读取已打开的 Apple Music 或 Spotify 曲目信息，供键盘屏幕页面显示。",
         "NSAccessibilityUsageDescription": "用于在 macOS 上发送自定义旋钮快捷键与按需拦截媒体键。"
       }
     },
