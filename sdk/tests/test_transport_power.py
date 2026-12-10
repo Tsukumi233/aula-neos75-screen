@@ -43,6 +43,11 @@ class Device:
         return item
 
 
+@pytest.fixture(autouse=True)
+def fast_hid_poll(monkeypatch):
+    monkeypatch.setattr(c, "READ_POLL_MS", 5)
+
+
 @pytest.fixture
 def pipe():
     device = Device()

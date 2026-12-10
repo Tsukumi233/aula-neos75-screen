@@ -190,7 +190,7 @@ def test_ba_split_property() -> None:
                       *(rng.randrange(1, 60000) for _ in range(300))})
     for length in lengths:
         if rng.random() < 0.5:
-            stream = bytes(rng.getrandbits(8) for _ in range(length))
+            stream = rng.randbytes(length)
         else:  # every even offset starts with `AA <type>`, so every naive 6-byte chunk is ambiguous
             stream = (rng.choice(patterns) * (length // 2 + 1))[:length]
         packets = p.split_ba_packets(0x5B, stream)

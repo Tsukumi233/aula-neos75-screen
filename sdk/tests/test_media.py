@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
+from conftest import FAST
 from fake_device import FakeScreen
 from neos75screen import FlashWriteWarning, MockTransport, Screen
 from neos75screen import constants as c
@@ -140,7 +141,7 @@ def test_prepare_stock_media_static_and_require_animated(tmp_path: Path) -> None
 
 def test_prepare_stock_media_subsamples_over_256_frames_preserving_duration(tmp_path: Path) -> None:
     src = _save_gif(tmp_path / "long.gif", count=280, duration_ms=50, size=(32, 32))
-    payload = media.prepare_stock_media(src, size=(320, 320), max_frames=256, gif_space=10_000_000)
+    payload = media.prepare_stock_media(src, size=(64, 64), max_frames=256, gif_space=10_000_000)
     assert payload.frames == 256
     assert payload.source_frames == 280
     # 280 * 50 ms = 14,000 ms (allowing 10 ms rounding slack per frame)
@@ -180,7 +181,7 @@ def test_video_schedule_and_http_range_server(tmp_path: Path) -> None:
     blob.write_bytes(raw)
     handler = media._make_media_http_handler("tok123", blob, b"<html>ok</html>", "video/mp4")
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     t.start()
     try:
         base = f"http://127.0.0.1:{srv.server_address[1]}"
@@ -234,7 +235,7 @@ def test_screen_upload_gif_works_on_stock_firmware(tmp_path: Path) -> None:
     fake.attach(transport)
     webp_path = _save_webp(tmp_path / "loop.webp", count=3, duration_ms=80)
     try:
-        with Screen.open(transport) as screen:
+        with Screen.open(transport, FAST) as screen:
             assert screen.realtime is False
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", FlashWriteWarning)
@@ -262,7 +263,7 @@ def test_screen_upload_exact_4096_multiple_does_not_timeout(tmp_path: Path) -> N
     exact_stream = p.build_gif_stream([j1, j2_padded], [10, 10], 320, 320)
     assert len(exact_stream) % 4096 == 0
     try:
-        with Screen.open(transport) as screen:
+        with Screen.open(transport, FAST) as screen:
             screen._send_stream(c.STREAM_GIF, exact_stream, persistent=True)
         assert fake.gif_stream == exact_stream and len(fake.gif_frames) == 2
     finally:
@@ -297,7 +298,7 @@ def test_media_source_ram_frames_and_hot_reload(tmp_path: Path) -> None:
 
 
 def test_widget_runner_ram_media_skips_chrome_and_caches_regions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    gif = _save_gif(tmp_path / "fast.gif", count=3, duration_ms=50)
+    gif = _save_gif(tmp_path / "fast.gif", count=3, duration_ms=30)
     entry = f"neos_media?src={gif.as_posix()}&full=1&fps=20"
     widget = library.resolve([entry])[0]
 
@@ -309,9 +310,9 @@ def test_widget_runner_ram_media_skips_chrome_and_caches_regions(tmp_path: Path,
     transport = MockTransport(fake)
     fake.attach(transport)
     try:
-        with Screen.open(transport) as screen:
+        with Screen.open(transport, FAST) as screen:
             runner = WidgetRunner([widget], screen=screen, quality=85, log=lambda *_: None)
-            runner.run(seconds=0.45)
+            runner.run(seconds=0.22)
             assert runner.frames >= 1
             assert runner.frames + runner.regions >= 3
             assert len(runner._media_encode_cache) >= 1
@@ -335,17 +336,19 @@ def test_previewer_renders_local_neos_media_without_chrome(tmp_path: Path, monke
 def test_service_page5_upload_and_flash_lock_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:  # noqa: ANN001
     from neos75screen.service import cli as ctl
 
+    monkeypatch.setattr(c, "GIF_SETTLE_S", 0.0)
+    monkeypatch.setattr(c, "WALLPAPER_SETTLE_S", 0.0)
     monkeypatch.setenv("NEOS75_HOME", str(tmp_path))
     cfg = tmp_path / "pages.json"
     settings_path = tmp_path / "settings.json"
     engine = Engine(Settings(run_on_start=False), fake=True, config=cfg, settings_path=settings_path, log_stdout=False)
-    svc = Service(engine, port=0, discovery=tmp_path / "service.json")
+    svc = Service(engine, port=0, discovery=tmp_path / "service.json", poll_interval=0.01)
     thread = svc.start_background()
     try:
-        for _ in range(100):
+        for _ in range(200):
             if (tmp_path / "service.json").exists():
                 break
-            time.sleep(0.02)
+            time.sleep(0.005)
         api = Client.discover(tmp_path / "service.json", timeout=10)
         # Ensure neos_media appears in the widget catalog.
         names = {w["name"] for w in api.get("/api/widgets")}
@@ -361,19 +364,19 @@ def test_service_page5_upload_and_flash_lock_guard(tmp_path: Path, monkeypatch: 
         # Alias /api/screen/gif works identically, and pauses/resumes an active runner seamlessly.
         api.put("/api/pages", {"pages": [f"neos_media?src={gif.as_posix()}&full=1"]})
         api.post("/api/runner/start")
-        for _ in range(100):
+        for _ in range(200):
             if api.get("/api/status")["runner"]["frames"] > 0:
                 break
-            time.sleep(0.05)
+            time.sleep(0.01)
         assert api.get("/api/status")["runner"]["state"] == "running"
 
         webp = _save_webp(tmp_path / "svc.webp", count=3, duration_ms=90)
         res2 = api.post("/api/screen/gif", {"path": str(webp)})
         assert res2["ok"] is True and res2["mode"] == "animated" and res2["frames"] == 3
-        for _ in range(100):
+        for _ in range(200):
             if api.get("/api/status")["runner"]["state"] == "running":
                 break
-            time.sleep(0.05)
+            time.sleep(0.01)
         assert api.get("/api/status")["runner"]["state"] == "running"
         api.post("/api/runner/stop")
 

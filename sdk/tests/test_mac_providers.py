@@ -95,9 +95,11 @@ def test_capture_error_reaches_status_without_retry():
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("xcrun"), reason="needs macOS Swift")
 def test_apple_music_and_spotify_normalization(tmp_path):
     # Exercise the actual Swift adapter with synthetic Apple Event descriptors. No sendEvent call.
+    import hashlib
+    import os
+
     source = Path(__file__).resolve().parents[2] / "native/macos/MediaPlayer.swift"
-    main = tmp_path / "main.swift"
-    main.write_text("""
+    harness = """
 import Foundation
 for spotify in [false, true] {
     let row = try trackSnapshot(spotify: spotify) { key, _ in
@@ -110,10 +112,18 @@ for spotify in [false, true] {
     }
     print(String(decoding: try JSONSerialization.data(withJSONObject: row), as: UTF8.self))
 }
-""")
-    exe = tmp_path / "fixture"
-    subprocess.run(["xcrun", "swiftc", "-module-cache-path", Path(tempfile.gettempdir()) / "neos75-swift-modules",
-                    main, source, "-o", exe], check=True)
+"""
+    digest = hashlib.sha256(source.read_bytes() + b"\0" + harness.encode("utf-8")).hexdigest()[:16]
+    cache_dir = Path(tempfile.gettempdir()) / "neos75-swift-test-cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    exe = cache_dir / f"media-player-{digest}"
+    if not exe.is_file():
+        main = tmp_path / "main.swift"
+        main.write_text(harness)
+        built = cache_dir / f"media-player-{digest}.{os.getpid()}.tmp"
+        subprocess.run(["xcrun", "swiftc", "-module-cache-path", Path(tempfile.gettempdir()) / "neos75-swift-modules",
+                        main, source, "-o", built], check=True)
+        os.replace(built, exe)
     rows = [json.loads(line) for line in subprocess.check_output([exe]).splitlines()]
     assert [row["app"] for row in rows] == ["Apple Music", "Spotify"]
     for row in rows:

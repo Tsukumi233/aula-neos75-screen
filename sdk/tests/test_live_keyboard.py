@@ -172,22 +172,37 @@ def test_page_cache_warmup_then_one_stale_page_at_a_time() -> None:
 
 
 
-def test_sender_sends_the_newest_frame_and_survives_errors() -> None:
+def _wait_until(predicate, timeout: float = 2.0) -> None:  # noqa: ANN001
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if predicate():
+            return
+        time.sleep(0.005)
+    assert predicate()
+
+
+def test_sender_sends_the_newest_frame_and_survives_errors(monkeypatch) -> None:  # noqa: ANN001
     import threading
-    from types import SimpleNamespace
     from PIL import Image
     from neos75screen import FrameRejected
+    from neos75screen.live import runner as runner_module
     from neos75screen.live.runner import _Sender
 
+    monkeypatch.setattr(runner_module.time, "sleep", lambda _s: None)
     shown = []
+    entered = threading.Event()
     gate = threading.Event()
+    rejected = threading.Event()
 
     class Runner:
         log = staticmethod(lambda *_: None)
         _still_on = staticmethod(lambda page: True)
         def _show(self, frame, previous):  # noqa: ANN001, ANN201
+            entered.set()
             gate.wait(2)
             if frame.getpixel((0, 0)) == (1, 1, 1):
+                rejected.set()
                 raise FrameRejected(3)
             shown.append((frame.getpixel((0, 0))[0], previous is None))
             return True
@@ -197,19 +212,22 @@ def test_sender_sends_the_newest_frame_and_survives_errors() -> None:
     sender = _Sender(Runner()); sender.start()
     frames = [Image.new("RGB", (4, 4), (v, v, v)) for v in (10, 20, 30)]
     sender.post(frames[0], True)
-    import time; time.sleep(0.1)          # the sender is now busy with frame 10 (gate closed)
+    assert entered.wait(2)                # the sender is now busy with frame 10 (gate closed)
     sender.post(frames[1], False); sender.post(frames[2], False)   # 20 is replaced by 30
     sender.cache(3, b"x")
-    gate.set(); time.sleep(0.3)
+    gate.set()
+    _wait_until(lambda: len(shown) == 3)
     assert shown == [(10, True), (30, False), ("cache", 3)]
-    sender.post(Image.new("RGB", (4, 4), (1, 1, 1)), False); time.sleep(0.3)   # rejected: logged, goes on
-    sender.post(frames[0], False); time.sleep(0.5)
+    sender.post(Image.new("RGB", (4, 4), (1, 1, 1)), False)        # rejected: logged, goes on
+    assert rejected.wait(2)
+    _wait_until(lambda: sender.failures == 1)
+    sender.post(frames[0], False)
+    _wait_until(lambda: len(shown) == 4)
     assert shown[-1] == (10, True)        # after a failure the next frame is sent in full
     sender.stop()
 
 
 def test_sender_drops_frames_of_a_page_the_knob_left() -> None:
-    import time
     from PIL import Image
     from neos75screen.live.runner import _Sender
 
@@ -227,10 +245,13 @@ def test_sender_drops_frames_of_a_page_the_knob_left() -> None:
             return True
 
     r = Runner(); sender = _Sender(r); sender.start()
-    sender.post(Image.new("RGB", (4, 4), (10, 10, 10)), True, 1); time.sleep(0.2)
+    sender.post(Image.new("RGB", (4, 4), (10, 10, 10)), True, 1)
+    _wait_until(lambda: sent == [10])
     r.page = 2                                                      # the knob moved to page 2
-    sender.post(Image.new("RGB", (4, 4), (20, 20, 20)), False, 1); time.sleep(0.2)   # rendered before: dropped
-    sender.post(Image.new("RGB", (4, 4), (30, 30, 30)), True, 2); time.sleep(0.2)
+    sender.post(Image.new("RGB", (4, 4), (20, 20, 20)), False, 1)   # rendered before: dropped
+    _wait_until(lambda: sender.frame is None and sender.shown is None)
+    sender.post(Image.new("RGB", (4, 4), (30, 30, 30)), True, 2)
+    _wait_until(lambda: sent == [10, 30] and sender.shown is not None)
     sender.stop()
     assert sent == [10, 30] and sender.shown is not None
 
@@ -239,15 +260,15 @@ def test_sender_drops_frames_of_a_page_the_knob_left() -> None:
 class _Tab:
     """A browser tab with a picture that only changes when told to; counts renders."""
 
-    def __init__(self, audio: bool) -> None:
+    def __init__(self, audio: bool, fps: float = 12) -> None:
         import io
         from PIL import Image
-        self.audio, self.shots, self.color = audio, 0, (10, 10, 10)
+        self.audio, self.fps, self.shots, self.color = audio, fps, 0, (10, 10, 10)
         self._io, self._image = io, Image
 
     def evaluate(self, function: str, arg: object = None) -> object:
         if "dataset.fps" in function:
-            return 12
+            return self.fps
         if "'audio' in" in function:
             return self.audio
         return 0
@@ -262,7 +283,8 @@ class _Tab:
         pass
 
 
-def _run_with_stubs(monkeypatch, runner, tabs, seconds):  # noqa: ANN001, ANN202
+def _run_with_stubs(monkeypatch, runner, tabs, seconds, *, idle_after: float = 0.3,  # noqa: ANN001, ANN202
+                    idle_fps: float | None = None):
     """Run the render loop for `seconds` with stub tabs and data sources; returns the spectrum starts."""
     import threading
     from contextlib import nullcontext
@@ -300,20 +322,28 @@ def _run_with_stubs(monkeypatch, runner, tabs, seconds):  # noqa: ANN001, ANN202
     monkeypatch.setattr(R.cdp, "launch", lambda args: Browser())
     monkeypatch.setattr(R.contextlib, "closing", lambda b: nullcontext(b))
     monkeypatch.setattr(R.WidgetRunner, "_open", lambda self, page, widget: None)
-    monkeypatch.setattr(R, "IDLE_AFTER_S", 0.3)
+    monkeypatch.setattr(R, "IDLE_AFTER_S", idle_after)
+    if idle_fps is not None:
+        monkeypatch.setattr(R, "IDLE_FPS", idle_fps)
     t = threading.Thread(target=runner.run, kwargs={"seconds": seconds}, daemon=True)
     t.start()
-    t.join(seconds + 5)
+    wake = threading.Timer(seconds + 0.02, runner._wake.set)
+    wake.daemon = True
+    wake.start()
+    try:
+        t.join(seconds + 5)
+    finally:
+        wake.cancel()
     return Spectrum.starts
 
 
 def test_unchanged_page_is_rendered_less_often(connect: Connect, monkeypatch) -> None:  # noqa: ANN001
     screen, _, _ = connect(profile="v2-knob")
     runner = WidgetRunner(["a.html"], screen=screen, log=lambda *_: None)
-    tab = _Tab(audio=False)
-    _run_with_stubs(monkeypatch, runner, [tab], 2.0)
-    # 12 fps for the first 0.3 s, then 4 fps: far fewer than 2 s x 12
-    assert 5 <= tab.shots <= 14
+    tab = _Tab(audio=False, fps=40)
+    _run_with_stubs(monkeypatch, runner, [tab], 0.45, idle_after=0.08, idle_fps=10.0)
+    # 40 fps for the first 0.08 s (~3 shots), then 10 fps (~4 shots): far fewer than 0.45 s x 40 = 18
+    assert 4 <= tab.shots <= 11
 
 
 def test_hidden_slot_is_not_rendered_and_audio_only_when_asked(connect: Connect, monkeypatch) -> None:  # noqa: ANN001
@@ -322,10 +352,10 @@ def test_hidden_slot_is_not_rendered_and_audio_only_when_asked(connect: Connect,
     runner = WidgetRunner(["a.html"], screen=screen, log=lambda *_: None)
     runner._on_visibility(VisibilityEvent(False, 0))
     tab = _Tab(audio=True)
-    assert _run_with_stubs(monkeypatch, runner, [tab], 1.0) == 0 and tab.shots == 0
+    assert _run_with_stubs(monkeypatch, runner, [tab], 0.15) == 0 and tab.shots == 0
     runner = WidgetRunner(["a.html"], screen=screen, log=lambda *_: None)
     tab = _Tab(audio=True)
-    assert _run_with_stubs(monkeypatch, runner, [tab], 0.5) == 1 and tab.shots > 0
+    assert _run_with_stubs(monkeypatch, runner, [tab], 0.15) == 1 and tab.shots > 0
     runner = WidgetRunner(["a.html"], screen=screen, log=lambda *_: None)
     tab = _Tab(audio=False)
-    assert _run_with_stubs(monkeypatch, runner, [tab], 0.5) == 0 and tab.shots > 0
+    assert _run_with_stubs(monkeypatch, runner, [tab], 0.15) == 0 and tab.shots > 0

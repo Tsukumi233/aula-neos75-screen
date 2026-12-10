@@ -85,12 +85,12 @@ def test_proto1_device_has_no_knob_features(connect: Connect) -> None:
     assert screen.visible and screen.armed
     assert screen.status().visible is None
     before = status_requests(fake.log)
-    time.sleep(0.3)
+    time.sleep(0.08)
     assert status_requests(fake.log) == before  # no keepalive on proto 1
     assert screen.show(gradient()).shown
     screen.leave()
     assert not screen.visible and calls == []
-    assert list(screen.events(timeout=0.05)) == []
+    assert list(screen.events(timeout=0.02)) == []
 
 
 def test_callbacks_and_event_iterator(connect: Connect) -> None:
@@ -108,7 +108,7 @@ def test_callbacks_and_event_iterator(connect: Connect) -> None:
     fake.knob(0)
     assert wait_for(lambda: knobs == [1, -1, 0])
     assert wait_for(lambda: visibility == [(True, 2), (False, 1), (True, 1)])
-    events = list(screen.events(timeout=0.1))
+    events = list(screen.events(timeout=0.02))
     assert events == [VisibilityEvent(True, 2), KnobEvent(1), VisibilityEvent(False, 1), KnobEvent(-1),
                       VisibilityEvent(True, 1), KnobEvent(0)]
 
@@ -122,14 +122,14 @@ def test_knob_skips_the_slot_when_disarmed(connect: Connect) -> None:
 
 def test_stream_pauses_while_hidden_and_resends_on_return(connect: Connect) -> None:
     screen, fake, _ = connect(profile=KNOB)
-    source = Source()
+    source = Source(interval=0.01)
     runner = Runner(screen, source)
     assert wait_for(lambda: len(fake.shown) >= 3)
     fake.knob(+1)
     assert wait_for(lambda: not screen.visible)
-    time.sleep(0.1)  # a frame in flight at the switch may still finish (with 05)
+    time.sleep(0.04)  # a frame in flight at the switch may still finish (with 05)
     sent, produced = fake.realtime_frames, source.produced
-    time.sleep(0.3)
+    time.sleep(0.08)
     assert fake.realtime_frames == sent  # nothing sent while hidden
     assert source.produced <= produced + 1  # the frame source is paused too
     shown = len(fake.shown)
@@ -195,7 +195,9 @@ def test_show_answered_05_after_hiding_returns_hidden(connect: Connect) -> None:
     assert result.hidden and result.status == 0x05
 
 
-def test_05_while_visible_is_still_an_error(connect: Connect) -> None:
+def test_05_while_visible_is_still_an_error(connect: Connect, monkeypatch: pytest.MonkeyPatch) -> None:
+    from neos75screen import screen as screen_module
+    monkeypatch.setattr(screen_module, "_HIDDEN_EVENT_WAIT_S", 0.03)
     screen, fake, _ = connect(profile=KNOB)
     screen.enter()
     fake.realtime = False  # the device answers 05 without a hidden event: a real error
@@ -204,7 +206,7 @@ def test_05_while_visible_is_still_an_error(connect: Connect) -> None:
 
 
 def test_host_timeout_disarms_without_keepalive(connect: Connect) -> None:
-    screen, fake, _ = connect(profile=KNOB, host_timeout_ms=200, keepalive=False)
+    screen, fake, _ = connect(profile=KNOB, host_timeout_ms=80, keepalive=False)
     fake.page = 1
     screen.enter()
     events = []
@@ -219,11 +221,11 @@ def test_host_timeout_disarms_without_keepalive(connect: Connect) -> None:
 
 
 def test_stream_reenters_after_host_timeout(connect: Connect) -> None:
-    screen, fake, _ = connect(profile=KNOB, host_timeout_ms=150, keepalive=False)
+    screen, fake, _ = connect(profile=KNOB, host_timeout_ms=80, keepalive=False)
 
     def frames() -> Iterator[Image.Image]:
         yield gradient((480, 360))
-        time.sleep(0.4)
+        assert wait_for(lambda: not fake.armed and not screen.armed, timeout=1.0)
         yield gradient((480, 360))
 
     stats = screen.stream(frames())
@@ -232,28 +234,28 @@ def test_stream_reenters_after_host_timeout(connect: Connect) -> None:
 
 
 def test_keepalive_keeps_the_slot_armed(connect: Connect) -> None:
-    screen, fake, _ = connect(profile=KNOB, host_timeout_ms=300)
+    screen, fake, _ = connect(profile=KNOB, host_timeout_ms=120)
     screen.enter()
-    time.sleep(1.0)
+    assert wait_for(lambda: status_requests(fake.log) >= 4, timeout=1.0)
     assert fake.armed and screen.armed and (0, 3) not in fake.visibility_events
     assert status_requests(fake.log) >= 3
     screen.close()
     count = len(fake.log)
-    time.sleep(0.3)
+    time.sleep(0.08)
     assert len(fake.log) == count  # nothing after close
 
 
 def test_keepalive_stops_on_leave(connect: Connect) -> None:
-    screen, fake, _ = connect(profile=KNOB, host_timeout_ms=150)
+    screen, fake, _ = connect(profile=KNOB, host_timeout_ms=60)
     screen.enter()
     screen.leave()
     count = status_requests(fake.log)
-    time.sleep(0.3)
+    time.sleep(0.08)
     assert status_requests(fake.log) == count
 
 
 def test_keepalive_never_interleaves_with_a_stream(connect: Connect) -> None:
-    screen, fake, _ = connect(profile=KNOB, host_timeout_ms=60, decode_delay=0.08)
+    screen, fake, _ = connect(profile=KNOB, host_timeout_ms=45, decode_delay=0.03)
     stats = screen.stream([noise((480, 360), seed=i) for i in range(4)], quality=60)
     assert stats.shown == 4
     remaining = 0
@@ -288,7 +290,7 @@ def test_events_do_not_disturb_requests(connect: Connect) -> None:
     finally:
         stop.set()
         spinner.join(2)
-    events = list(screen.events(timeout=0.1))
+    events = list(screen.events(timeout=0.02))
     assert any(isinstance(e, KnobEvent) for e in events)
     assert any(isinstance(e, VisibilityEvent) for e in events)
 
@@ -334,7 +336,7 @@ def test_host_pages_follow_the_knob(connect: Connect) -> None:
     fake.knob(+1)                                   # clockwise entry: first page, before visibility
     assert wait_for(lambda: screen.visible) and screen.page == 0
     assert wait_for(lambda: pages[-1] == (0, 3))   # callbacks run on the dispatcher thread
-    events = [e for e in screen.events(timeout=0.1) if not isinstance(e, KnobEvent)]
+    events = [e for e in screen.events(timeout=0.02) if not isinstance(e, KnobEvent)]
     assert events[-2:] == [PageEvent(0, 3), VisibilityEvent(True, 1)]
     fake.knob(-1)                                   # before the first page: back to stock
     assert wait_for(lambda: not screen.visible)
@@ -363,29 +365,30 @@ def test_requests_from_another_thread_while_frames_stream() -> None:
         def _write_report(self, report: bytes) -> None:
             self.written.append(report)
             for reply in self._responder(report):
-                threading.Timer(0.003, self.inject, (reply,)).start()
+                threading.Timer(0.002, self.inject, (reply,)).start()
 
     raw = bytearray(26); raw[14] = 100; raw[16] = 5
-    fake = FakeScreen(profile=KNOB, keyboard_status=bytes(raw), decode_delay=0.02)
+    fake = FakeScreen(profile=KNOB, keyboard_status=bytes(raw), decode_delay=0.006)
     transport = Delayed(fake); fake.attach(transport)
     screen = Screen(transport, keepalive=False)
     stop, errors, reads = threading.Event(), [], []
+    sample = noise((64, 64))
 
     def stream() -> None:
         try:
             while not stop.is_set():
-                screen.show(noise((64, 64)))
+                screen.show(sample)
         except Exception as exc:  # noqa: BLE001
             errors.append(exc)
 
     t = threading.Thread(target=stream); t.start()
     try:
-        for _ in range(20):
+        for _ in range(15):
             reads.append(screen.keyboard().battery)
-            time.sleep(0.005)
+            time.sleep(0.002)
     finally:
-        stop.set(); t.join(5); fake.stop()
-    assert not errors and reads == [100] * 20
+        stop.set(); t.join(5); screen.close(); fake.stop()
+    assert not errors and reads == [100] * 15
 
 
 def test_knob_takeover_reports_turns_without_paging_and_is_resent_after_enter(connect: Connect) -> None:

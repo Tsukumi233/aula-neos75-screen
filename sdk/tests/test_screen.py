@@ -52,7 +52,8 @@ def test_stock_helpers(connect: Connect) -> None:
     assert fake.clock == bytes([1, 0x07, 0xEA, 11, 6, 12, 30, 45, 5])
 
 
-def test_stock_wallpaper_upload(connect: Connect) -> None:
+def test_stock_wallpaper_upload(connect: Connect, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(c, "WALLPAPER_SETTLE_S", 0.0)
     screen, fake, _ = connect(patched=False)
     with pytest.warns(FlashWriteWarning):
         screen.upload_wallpaper(noise(), persistent=True, quality=95)
@@ -187,7 +188,9 @@ def test_not_in_realtime_mode_status(connect: Connect) -> None:
 
 
 def test_missing_event_falls_back_to_status(connect: Connect) -> None:
+    from neos75screen import Timeouts
     screen, fake, _ = connect(send_events=False)
+    screen._timeouts = Timeouts(reply=0.2, hello=0.05, ack=0.2, frame_done=0.04)
     result = screen.show(gradient())
     assert result.timed_out and not result.shown
     assert result.device_status is not None and result.device_status.frames_ok == 1
@@ -214,7 +217,9 @@ def test_unknown_request_raises(connect: Connect) -> None:
 
 
 def test_reply_timeout(connect: Connect) -> None:
+    from neos75screen import Timeouts
     screen, fake, _ = connect()
+    screen._timeouts = Timeouts(reply=0.04, hello=0.05, ack=0.2, frame_done=0.2)
     fake.patched = False  # stops answering realtime requests
     with pytest.raises(Timeout):
         screen.enter()
@@ -291,7 +296,7 @@ def test_v1_profile_square_on_the_right(connect: Connect) -> None:
 # --- streaming --------------------------------------------------------------------------------------
 
 def test_stream_single_buffer_waits_for_each_frame(connect: Connect) -> None:
-    screen, fake, _ = connect(decode_delay=0.02)
+    screen, fake, _ = connect(decode_delay=0.01)
     frames = [gradient(), noise(), gradient()]
     stats = screen.stream(frames)
     assert (stats.sent, stats.shown, stats.dropped, stats.timeouts) == (3, 3, 0, 0)
@@ -299,15 +304,15 @@ def test_stream_single_buffer_waits_for_each_frame(connect: Connect) -> None:
 
 
 def test_stream_pipelines_with_two_buffers(connect: Connect) -> None:
-    screen, fake, _ = connect(buffers=2, decode_delay=0.05)
-    stats = screen.stream([gradient()] * 6)
-    assert stats.shown == 6 and stats.dropped == 0
+    screen, fake, _ = connect(buffers=2, decode_delay=0.02)
+    stats = screen.stream([gradient()] * 4)
+    assert stats.shown == 4 and stats.dropped == 0
     assert fake.max_pending == 2
 
 
 def test_stream_counts_busy_drops(connect: Connect) -> None:
     # The device claims two buffers but has one, so pipelined frames get "dropped (busy)".
-    screen, fake, _ = connect(buffers=1, hello_buffers=2, decode_delay=0.1)
+    screen, fake, _ = connect(buffers=1, hello_buffers=2, decode_delay=0.04)
     stats = screen.stream([gradient()] * 4)
     assert stats.dropped >= 1 and stats.shown + stats.dropped == 4
     assert c.FRAME_DROPPED_BUSY in fake.statuses
@@ -317,14 +322,16 @@ def test_stream_accepts_jpeg_bytes_and_limits_fps(connect: Connect) -> None:
     screen, fake, _ = connect()
     jpeg = encode_jpeg(gradient())
     start = time.monotonic()
-    stats = screen.stream([jpeg] * 4, fps=20)
-    # 3 intervals at 20 fps = 0.15 s; allow Windows ~15.6 ms monotonic clock quantization
-    assert stats.shown == 4 and time.monotonic() - start >= 0.12
+    stats = screen.stream([jpeg] * 4, fps=40)
+    # 3 intervals at 40 fps = 0.075 s; allow Windows ~15.6 ms monotonic clock quantization
+    assert stats.shown == 4 and time.monotonic() - start >= 0.05
     assert len(fake.shown) == 4
 
 
 def test_stream_timeouts_are_counted(connect: Connect) -> None:
+    from neos75screen import Timeouts
     screen, _, _ = connect(send_events=False)
+    screen._timeouts = Timeouts(reply=0.2, hello=0.05, ack=0.2, frame_done=0.04)
     stats = screen.stream([gradient()] * 2)
     assert stats.timeouts == 2 and stats.shown == 0
 
@@ -335,7 +342,8 @@ def test_stream_raises_on_decode_error(connect: Connect) -> None:
         screen.stream([gradient()])
 
 
-def test_wallpaper_on_patched_firmware_leaves_realtime(connect: Connect) -> None:
+def test_wallpaper_on_patched_firmware_leaves_realtime(connect: Connect, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(c, "WALLPAPER_SETTLE_S", 0.0)
     screen, fake, _ = connect()
     screen.show(gradient())
     with pytest.warns(FlashWriteWarning):

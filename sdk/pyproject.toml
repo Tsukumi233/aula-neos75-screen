@@ -60,3 +60,6 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "browser: tests that drive headless Chrome or Edge",
+]

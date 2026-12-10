@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from conftest import gradient
+from conftest import FAST, gradient
 from fake_device import FakeScreen
 from neos75screen import MockTransport, apps
 from neos75screen import screen as screen_module
@@ -66,7 +66,9 @@ def _gif(path: Path, count: int, duration: int) -> None:
     frames[0].save(path, save_all=True, append_images=frames[1:], duration=duration, loop=0)
 
 
-def test_gif_frames_keep_order_and_encode(tmp_path: Path) -> None:
+def test_gif_frames_keep_order_and_encode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from neos75screen.apps import gif as gif_module
+    monkeypatch.setattr(gif_module, "wait_until", lambda _due: None)
     path = tmp_path / "anim.gif"
     _gif(path, 3, 50)
     frames = list(apps.gif_frames(path, loops=2))
@@ -84,7 +86,13 @@ def test_cli_hello_info_and_show(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
         fake.attach(transport)
         return transport
 
+    orig_open = screen_module.Screen.open
     monkeypatch.setattr(screen_module, "open_transport", fresh_transport)
+    monkeypatch.setattr(
+        screen_module.Screen,
+        "open",
+        classmethod(lambda cls, transport=None, timeouts=None, keepalive=True: orig_open(transport, timeouts or FAST, keepalive)),
+    )
     assert main(["hello"]) == 0
     out = capsys.readouterr().out
     assert "protocol   v1, patch 2" in out and "image      480x360" in out

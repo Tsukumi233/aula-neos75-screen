@@ -33,7 +33,8 @@ try:
     HAS_BROWSER = True
 except cdp.CDPError:
     HAS_BROWSER = False
-browser = pytest.mark.skipif(not HAS_BROWSER, reason="needs Chrome or Edge")
+def browser(fn):  # noqa: ANN001, ANN201
+    return pytest.mark.browser(pytest.mark.skipif(not HAS_BROWSER, reason="needs Chrome or Edge")(fn))
 
 _SHARED_BROWSER_ARGS = (
     "--allow-file-access-from-files",
@@ -596,7 +597,7 @@ def test_media_session_closure_resets_snapshot_and_local_clock() -> None:
 @browser
 def test_check_reports_offline_font_and_idle_only_problems(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from neos75screen.service.check import check
-    monkeypatch.setattr(check_module, "SETTLE_S", 0.05)
+    monkeypatch.setattr(check_module, "SETTLE_S", 0.01)
 
     path = tmp_path / "idle_check.html"
     path.write_text("""<link rel="stylesheet" href="http://127.0.0.1:1/fonts.css">
@@ -709,7 +710,7 @@ def test_cli_new_page_from_the_template(tmp_path: Path, capsys: pytest.CaptureFi
 @browser
 def test_cli_check_reports_a_good_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                        capsys: pytest.CaptureFixture) -> None:
-    monkeypatch.setattr(check_module, "SETTLE_S", 0.05)
+    monkeypatch.setattr(check_module, "SETTLE_S", 0.01)
     code, report = run_cli(capsys, "check", "neos_clock", "-o", str(tmp_path / "clock.png"))
     assert code == 0 and report["ok"] and report["has_update"] and (tmp_path / "clock.png").stat().st_size > 1000
 
@@ -717,7 +718,7 @@ def test_cli_check_reports_a_good_page(tmp_path: Path, monkeypatch: pytest.Monke
 @browser
 def test_cli_check_reports_script_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                          capsys: pytest.CaptureFixture) -> None:
-    monkeypatch.setattr(check_module, "SETTLE_S", 0.05)
+    monkeypatch.setattr(check_module, "SETTLE_S", 0.01)
     bad = tmp_path / "bad.html"
     bad.write_text("<html><body><script>window.neos75Update = d => { throw new Error('boom') }</script></body></html>",
                    encoding="utf-8")
@@ -1024,7 +1025,7 @@ def test_cli_kb_full_via_and_vial_coverage(service, capsys: pytest.CaptureFixtur
 @browser
 def test_cli_check_detects_broken_image_and_bad_options_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                              capsys: pytest.CaptureFixture) -> None:
-    monkeypatch.setattr(check_module, "SETTLE_S", 0.05)
+    monkeypatch.setattr(check_module, "SETTLE_S", 0.01)
     bad = tmp_path / "broken_img.html"
     bad.write_text(
         '<!doctype html><html><head><meta name="neos75:options" content="not-json"></head>'
