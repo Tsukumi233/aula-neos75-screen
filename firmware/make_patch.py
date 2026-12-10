@@ -1,6 +1,7 @@
 """Build deterministic patches for supported stock firmware builds, without USB access."""
 from __future__ import annotations
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import json
@@ -473,16 +474,20 @@ def build_prebuilt_bundle(dest_dir: Path, variant: str = 'release') -> list[dict
     require(variant == 'release', 'Prebuilt bundle only supports release variant')
     dest_dir = Path(dest_dir).resolve()
     dest_dir.mkdir(parents=True, exist_ok=True)
-    manifests: list[dict] = []
-    for target in TARGETS:
+
+    def _build_one(target: Target) -> dict:
         code, _, _, manifest = compile_runtime(target, variant, dest_dir / target.name)
         expected_code_len = target.known_patch_images[0][0] - (CODE - BASE)
         require(len(code) == expected_code_len,
                 f'Prebuilt runtime length mismatch for {target.name}: {len(code)} != {expected_code_len}')
         loaded = load_prebuilt(target, dest_dir)
         require(loaded is not None, f'Failed to verify prebuilt bundle for {target.name}')
-        manifests.append(manifest)
-    return manifests
+        return manifest
+
+    if len(TARGETS) <= 1:
+        return [_build_one(t) for t in TARGETS]
+    with ThreadPoolExecutor(max_workers=len(TARGETS)) as pool:
+        return list(pool.map(_build_one, TARGETS))
 
 
 def _publish_patch_outputs(outdir: Path, target: Target, variant: str, padded: bytes, image: bytes,
@@ -615,11 +620,21 @@ def main():
     target, padded = check_input(data)
     print(f'target: {target.name} ({target.build_string})')
     variants = ('dev', 'release') if args.variant == 'both' else (args.variant,)
-    for variant in variants:
-        try:
-            _, meta = build(padded, variant, args.output.resolve())
-        except subprocess.CalledProcessError as e:
-            raise SystemExit(e.stderr.decode() if isinstance(e.stderr, bytes) else e.stderr) from e
+    outdir = args.output.resolve()
+
+    def _build_variant(variant: str) -> tuple[str, dict]:
+        _, meta = build(padded, variant, outdir)
+        return variant, meta
+
+    try:
+        if len(variants) > 1:
+            with ThreadPoolExecutor(max_workers=len(variants)) as pool:
+                results = list(pool.map(_build_variant, variants))
+        else:
+            results = [_build_variant(variants[0])]
+    except subprocess.CalledProcessError as e:
+        raise SystemExit(e.stderr.decode() if isinstance(e.stderr, bytes) else e.stderr) from e
+    for variant, meta in results:
         print(f'{variant}: {meta["sha256"]} ({meta["bytes"]} bytes)')
 
 

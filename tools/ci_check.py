@@ -97,7 +97,7 @@ class CommandResult:
 
 
 def tracked_files() -> list[str]:
-    out = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True)
+    out = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True, encoding="utf-8", errors="replace")
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
@@ -194,6 +194,8 @@ def _check_js_syntax(node: str) -> list[str]:
         [node, "-e", _NODE_SYNTAX_SCRIPT, ROOT.as_posix(), json.dumps(js_files)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if proc.returncode != 0:
         msg = (proc.stderr or proc.stdout).strip().splitlines()[0] if (proc.stderr or proc.stdout).strip() else "syntax error"
@@ -208,7 +210,13 @@ def _check_tsc(tsc_bin: Path, cfg: str) -> list[str]:
     cfg_path = ROOT / cfg
     if not cfg_path.is_file():
         return []
-    proc = subprocess.run([str(tsc_bin), "-p", str(cfg_path), "--noEmit"], capture_output=True, text=True)
+    proc = subprocess.run(
+        [str(tsc_bin), "-p", str(cfg_path), "--noEmit"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
     if proc.returncode == 0:
         return []
     out_lines = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if ln.strip()]
@@ -281,6 +289,8 @@ def check_markdown_links(files: list[str]) -> list[str]:
             cwd=ROOT,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         ignored = {ln.strip() for ln in proc.stdout.splitlines() if ln.strip()}
         for rel, target, target_rel in untracked_to_check:
@@ -333,7 +343,7 @@ def _plan_pytest_shards(jobs: int) -> list[list[str]]:
 def _run_pytest_shard(args: list[str]) -> CommandResult:
     cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short", *args]
     t0 = time.perf_counter()
-    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
     # Exit code 5 = no tests collected; valid for a complementary `-k` browser sub-shard if empty.
     rc = 0 if (proc.returncode == 5 and "-k" in args) else proc.returncode
     return CommandResult(rc, proc.stdout, proc.stderr, time.perf_counter() - t0)
@@ -388,9 +398,9 @@ def run_node_tests() -> CommandResult:
     if not js_tests:
         return CommandResult(0, "", "", time.perf_counter() - t0, "0 tests")
     cmd = [node, "--test", *[p.relative_to(ROOT).as_posix() for p in js_tests]]
-    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
     passed = skipped = failed = 0
-    for line in proc.stdout.splitlines():
+    for line in (proc.stdout or "").splitlines():
         m = re.match(r"^[ℹi#]\s+(pass|fail|skipped)\s+(\d+)\s*$", line.strip())
         if m:
             kind, n = m.group(1), int(m.group(2))
@@ -413,7 +423,7 @@ def run_node_tests() -> CommandResult:
 
 def _default_jobs() -> int:
     cpus = os.cpu_count() or 2
-    return min(5, max(1, cpus))
+    return min(12, max(1, cpus))
 
 
 def main() -> int:
@@ -428,7 +438,7 @@ def main() -> int:
     files = tracked_files()
     # Include newly added non-ignored files in the working tree so contributors can run before `git add`
     extra = subprocess.check_output(
-        ["git", "ls-files", "--others", "--exclude-standard"], cwd=ROOT, text=True
+        ["git", "ls-files", "--others", "--exclude-standard"], cwd=ROOT, text=True, encoding="utf-8", errors="replace"
     ).splitlines()
     all_files = sorted(set(files) | {e.strip() for e in extra if e.strip()})
 

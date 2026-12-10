@@ -98,16 +98,34 @@ function extractReleaseAssets(rel) {
   const tag = String(rel.tag_name || "").trim();
   const ver = tag.replace(/^v/i, "");
   const assets = Array.isArray(rel.assets) ? rel.assets : [];
-  const winAsset = assets.find(a => a && a.name === `Neos75Screen-Setup-${ver}.exe`)
-    || assets.find(a => a && typeof a.name === "string" && a.name.toLowerCase().endsWith(".exe"))
+  const winX64 = assets.find(a => a && a.name === `Neos75Screen-Setup-${ver}-x64.exe`)
+    || assets.find(a => a && a.name === `Neos75Screen-Setup-${ver}.exe`)
+    || assets.find(a => a && typeof a.name === "string" && a.name.toLowerCase().endsWith(".exe") && !/-arm64\.exe$/i.test(a.name))
     || null;
-  const macDmg = assets.find(a => a && a.name === `Neos75Screen-${ver}-arm64.dmg`)
-    || assets.find(a => a && typeof a.name === "string" && a.name.toLowerCase().endsWith(".dmg"))
+  const winArm64 = assets.find(a => a && a.name === `Neos75Screen-Setup-${ver}-arm64.exe`)
+    || assets.find(a => a && typeof a.name === "string" && /-arm64\.exe$/i.test(a.name))
     || null;
-  const macZip = assets.find(a => a && a.name === `Neos75Screen-${ver}-arm64.zip`)
-    || assets.find(a => a && typeof a.name === "string" && a.name.toLowerCase().endsWith(".zip"))
+  const macArm64 = assets.find(a => a && a.name === `Neos75Screen-${ver}-arm64.dmg`)
+    || assets.find(a => a && a.name === `Neos75Screen-${ver}-arm64.zip`)
+    || assets.find(a => a && typeof a.name === "string" && /-arm64\.(?:dmg|zip)$/i.test(a.name))
     || null;
-  return { tag, ver, winAsset, macAsset: macDmg || macZip };
+  const macX64 = assets.find(a => a && a.name === `Neos75Screen-${ver}-x64.dmg`)
+    || assets.find(a => a && a.name === `Neos75Screen-${ver}-x64.zip`)
+    || assets.find(a => a && typeof a.name === "string" && /-x64\.(?:dmg|zip)$/i.test(a.name))
+    || null;
+  const macFallback = (!macArm64 && !macX64)
+    ? (assets.find(a => a && typeof a.name === "string" && /\.(?:dmg|zip)$/i.test(a.name)) || null)
+    : null;
+  return {
+    tag,
+    ver,
+    winX64,
+    winArm64,
+    macArm64: macArm64 || macFallback,
+    macX64,
+    winAsset: winX64 || winArm64,
+    macAsset: macArm64 || macX64 || macFallback,
+  };
 }
 
 /** @param {string} md @param {number} [maxLines] */
@@ -224,30 +242,55 @@ function pickReleasesForPage(list, requestedTag) {
 
 /** @param {any} rel @param {string} repoSlug @param {{ badge: string, isPre: boolean, primary?: boolean, downloadOrigin?: string }} opts */
 function renderReleaseCard(rel, repoSlug, { badge, isPre, primary = false, downloadOrigin = "" }) {
-  const { tag, ver, winAsset, macAsset } = extractReleaseAssets(rel);
+  const { tag, ver, winX64, winArm64, macArm64, macX64 } = extractReleaseAssets(rel);
   const date = formatDateCn(rel.published_at);
 
   const rows = [];
-  if (winAsset) {
-    const href = mirrorDownloadPath(repoSlug, tag, winAsset.name, downloadOrigin);
-    const size = formatBytesMb(winAsset.size);
+  if (winX64) {
+    const href = mirrorDownloadPath(repoSlug, tag, winX64.name, downloadOrigin);
+    const size = formatBytesMb(winX64.size);
+    const label = winArm64 ? "x64 安装包" : "64 位安装包";
     rows.push(`
-      <a class="dl-row" data-os="win" href="${escapeHtml(href)}" title="${escapeHtml(winAsset.name)}">
+      <a class="dl-row" data-os="win" data-arch="x64" href="${escapeHtml(href)}" title="${escapeHtml(winX64.name)}">
         <span class="dl-info">
           <strong>Windows 10 / 11</strong>
-          <span class="dim">64 位安装包${size ? ` · ${escapeHtml(size)}` : ""}</span>
+          <span class="dim">${label}${size ? ` · ${escapeHtml(size)}` : ""}</span>
         </span>
         <span class="pill ${primary ? "primary" : ""}">下载</span>
       </a>`);
   }
-  if (macAsset) {
-    const href = mirrorDownloadPath(repoSlug, tag, macAsset.name, downloadOrigin);
-    const size = formatBytesMb(macAsset.size);
+  if (winArm64) {
+    const href = mirrorDownloadPath(repoSlug, tag, winArm64.name, downloadOrigin);
+    const size = formatBytesMb(winArm64.size);
     rows.push(`
-      <a class="dl-row" data-os="mac" href="${escapeHtml(href)}" title="${escapeHtml(macAsset.name)}">
+      <a class="dl-row" data-os="win" data-arch="arm64" href="${escapeHtml(href)}" title="${escapeHtml(winArm64.name)}">
+        <span class="dl-info">
+          <strong>Windows 11</strong>
+          <span class="dim">ARM64 安装包${size ? ` · ${escapeHtml(size)}` : ""}</span>
+        </span>
+        <span class="pill ${!winX64 && primary ? "primary" : ""}">下载</span>
+      </a>`);
+  }
+  if (macArm64) {
+    const href = mirrorDownloadPath(repoSlug, tag, macArm64.name, downloadOrigin);
+    const size = formatBytesMb(macArm64.size);
+    rows.push(`
+      <a class="dl-row" data-os="mac" data-arch="arm64" href="${escapeHtml(href)}" title="${escapeHtml(macArm64.name)}">
         <span class="dl-info">
           <strong>macOS</strong>
           <span class="dim">Apple Silicon${size ? ` · ${escapeHtml(size)}` : ""}</span>
+        </span>
+        <span class="pill">下载</span>
+      </a>`);
+  }
+  if (macX64) {
+    const href = mirrorDownloadPath(repoSlug, tag, macX64.name, downloadOrigin);
+    const size = formatBytesMb(macX64.size);
+    rows.push(`
+      <a class="dl-row" data-os="mac" data-arch="x64" href="${escapeHtml(href)}" title="${escapeHtml(macX64.name)}">
+        <span class="dl-info">
+          <strong>macOS</strong>
+          <span class="dim">Intel (x64)${size ? ` · ${escapeHtml(size)}` : ""}</span>
         </span>
         <span class="pill">下载</span>
       </a>`);
@@ -277,16 +320,22 @@ function renderReleaseCard(rel, repoSlug, { badge, isPre, primary = false, downl
 function renderHistoryDisclosure(recent, repoSlug, downloadOrigin = "") {
   if (recent.length <= 1) return "";
   const items = recent.map(rel => {
-    const { tag, ver, winAsset, macAsset } = extractReleaseAssets(rel);
+    const { tag, ver, winX64, winArm64, macArm64, macX64 } = extractReleaseAssets(rel);
     const parsed = parseSemver(tag);
     const isPre = Boolean(rel.prerelease) || Boolean(parsed && parsed.pre.length > 0);
     const date = formatDateCn(rel.published_at);
     const links = [];
-    if (winAsset) {
-      links.push(`<a href="${escapeHtml(mirrorDownloadPath(repoSlug, tag, winAsset.name, downloadOrigin))}">Windows</a>`);
+    if (winX64) {
+      links.push(`<a href="${escapeHtml(mirrorDownloadPath(repoSlug, tag, winX64.name, downloadOrigin))}">${winArm64 ? "Windows x64" : "Windows"}</a>`);
     }
-    if (macAsset) {
-      links.push(`<a href="${escapeHtml(mirrorDownloadPath(repoSlug, tag, macAsset.name, downloadOrigin))}">macOS</a>`);
+    if (winArm64) {
+      links.push(`<a href="${escapeHtml(mirrorDownloadPath(repoSlug, tag, winArm64.name, downloadOrigin))}">Windows ARM64</a>`);
+    }
+    if (macArm64) {
+      links.push(`<a href="${escapeHtml(mirrorDownloadPath(repoSlug, tag, macArm64.name, downloadOrigin))}">${macX64 ? "macOS ARM64" : "macOS"}</a>`);
+    }
+    if (macX64) {
+      links.push(`<a href="${escapeHtml(mirrorDownloadPath(repoSlug, tag, macX64.name, downloadOrigin))}">macOS Intel</a>`);
     }
     return `
       <div class="hist-row">

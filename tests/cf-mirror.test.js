@@ -278,7 +278,10 @@ test("cf-mirror renders official website with interactive LCD, 4 themes, favicon
       published_at: "2026-12-11T09:00:00Z",
       body: "- 测试版新增镜像\n<script>alert(1)</script>",
       assets: [
-        { name: "Neos75Screen-Setup-1.8.0-beta.1.exe", size: 150 * 1024 * 1024 },
+        { name: "Neos75Screen-Setup-1.8.0-beta.1-x64.exe", size: 150 * 1024 * 1024 },
+        { name: "Neos75Screen-Setup-1.8.0-beta.1-arm64.exe", size: 148 * 1024 * 1024 },
+        { name: "Neos75Screen-1.8.0-beta.1-arm64.dmg", size: 185 * 1024 * 1024 },
+        { name: "Neos75Screen-1.8.0-beta.1-x64.dmg", size: 192 * 1024 * 1024 },
       ],
     },
     {
@@ -326,6 +329,11 @@ test("cf-mirror renders official website with interactive LCD, 4 themes, favicon
   assert.match(html, /v1\.7\.5/);
   assert.match(html, /\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.7\.5\/Neos75Screen-Setup-1\.7\.5\.exe/);
   assert.match(html, /\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.7\.5\/Neos75Screen-1\.7\.5-arm64\.dmg/);
+  assert.match(html, /\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.8\.0-beta\.1\/Neos75Screen-Setup-1\.8\.0-beta\.1-x64\.exe/);
+  assert.match(html, /\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.8\.0-beta\.1\/Neos75Screen-Setup-1\.8\.0-beta\.1-arm64\.exe/);
+  assert.match(html, /\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.8\.0-beta\.1\/Neos75Screen-1\.8\.0-beta\.1-x64\.dmg/);
+  assert.match(html, /Intel \(x64\)/);
+  assert.match(html, /ARM64 安装包/);
   assert.match(html, /最新测试版/);
   assert.match(html, /v1\.8\.0-beta\.1/);
   assert.match(html, /xattr -cr \/Applications\/Neos75Screen\.app/);

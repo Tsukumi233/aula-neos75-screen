@@ -37,6 +37,24 @@ SEMVER_RE = re.compile(
     r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"
 )
 SUPPORTED_PRERELEASE_CHANNELS = ("beta", "alpha")
+PLATFORM_ARCHES: dict[str, tuple[str, ...]] = {
+    "win32": ("x64", "arm64"),
+    "darwin": ("arm64", "x64"),
+}
+
+
+def resolve_arches(arch: str | None, platform_name: str = sys.platform) -> tuple[str, ...]:
+    supported = PLATFORM_ARCHES["darwin"] if platform_name == "darwin" else PLATFORM_ARCHES["win32"]
+    if not arch or arch == "all":
+        return supported
+    norm = arch.strip().lower()
+    if norm in ("amd64", "x86_64"):
+        norm = "x64"
+    elif norm == "aarch64":
+        norm = "arm64"
+    if norm not in supported:
+        raise ValueError(f"平台 {platform_name} 不支持架构 {arch!r}（支持：{', '.join(supported)}）")
+    return (norm,)
 
 
 def parse_semver(version: str) -> tuple[int, int, int, tuple[str, ...]]:
@@ -213,18 +231,29 @@ def extract_changelog_section(changelog_path: Path, version: str) -> str | None:
     return body or None
 
 
-def expected_release_assets(dist_dir: Path, version: str, platform_name: str = sys.platform) -> list[Path]:
+def expected_release_assets(
+    dist_dir: Path,
+    version: str,
+    platform_name: str = sys.platform,
+    arches: tuple[str, ...] | list[str] | None = None,
+) -> list[Path]:
+    selected = tuple(arches) if arches is not None else resolve_arches("all", platform_name)
     if platform_name == "darwin":
-        return [
-            dist_dir / f"Neos75Screen-{version}-arm64.dmg",
-            dist_dir / f"Neos75Screen-{version}-arm64.zip",
-        ]
-    exe_name = f"Neos75Screen-Setup-{version}.exe"
-    assets = [
-        dist_dir / exe_name,
-        dist_dir / f"{exe_name}.blockmap",
-        dist_dir / "latest.yml",
-    ]
+        assets: list[Path] = []
+        for arch in selected:
+            assets.extend([
+                dist_dir / f"Neos75Screen-{version}-{arch}.dmg",
+                dist_dir / f"Neos75Screen-{version}-{arch}.zip",
+            ])
+        return assets
+    assets = []
+    for arch in selected:
+        exe_name = f"Neos75Screen-Setup-{version}-{arch}.exe"
+        assets.extend([
+            dist_dir / exe_name,
+            dist_dir / f"{exe_name}.blockmap",
+        ])
+    assets.append(dist_dir / "latest.yml")
     pre_id = prerelease_identifier(version)
     if pre_id is not None:
         assets.append(dist_dir / f"{pre_id}.yml")
@@ -252,6 +281,7 @@ def check_release_readiness(
     root: Path,
     *,
     platform_name: str = sys.platform,
+    arches: tuple[str, ...] | list[str] | None = None,
     require_clean: bool = False,
     check_dist: bool = False,
     allow_other_prerelease: bool = False,
@@ -288,20 +318,25 @@ def check_release_readiness(
 
     if check_dist:
         dist_dir = app_dir / "dist"
-        assets = expected_release_assets(dist_dir, pkg_ver, platform_name)
+        selected_arches = tuple(arches) if arches is not None else resolve_arches("all", platform_name)
+        assets = expected_release_assets(dist_dir, pkg_ver, platform_name, selected_arches)
         missing = [p for p in assets if not p.is_file()]
         if missing:
             errors.append("缺少发布产物：\n" + "\n".join(f"    - {p}" for p in missing))
         elif platform_name != "darwin":
-            unpacked_res = dist_dir / "win-unpacked" / "resources"
-            if unpacked_res.is_dir():
+            unpacked_candidates = [
+                dist_dir / ("win-arm64-unpacked" if a == "arm64" else "win-unpacked") / "resources"
+                for a in selected_arches
+            ]
+            unpacked_res = next((p for p in unpacked_candidates if p.is_dir()), None)
+            if unpacked_res is not None:
                 try:
                     mod = _load_build_app_module(root)
-                    mod.verify_updater_artifacts(dist_dir, unpacked_res, pkg_ver)
+                    mod.verify_updater_artifacts(dist_dir, unpacked_res, pkg_ver, arches=selected_arches)
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f"更新清单校验失败：{exc}")
             else:
-                warnings.append(f"未找到 {unpacked_res}，跳过 app-update.yml 校验（请确认产物来自 tools/build_app.py）")
+                warnings.append(f"未找到 {unpacked_candidates[0]}，跳过 app-update.yml 校验（请确认产物来自 tools/build_app.py）")
 
     return errors, warnings
 
@@ -357,7 +392,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     dirty = bool(_git_output(ROOT, "status", "--porcelain"))
     tag_exists = bool(_git_output(ROOT, "tag", "-l", tag))
     has_changelog = extract_changelog_section(ROOT / "CHANGELOG.md", pkg_ver) is not None
-    assets = expected_release_assets(app_dir / "dist", pkg_ver, args.platform)
+    arches = resolve_arches(args.arch, args.platform)
+    assets = expected_release_assets(app_dir / "dist", pkg_ver, args.platform, arches)
 
     print(f"当前版本:   {pkg_ver} ({'测试版 Pre-release' if pre else '正式版 Stable'})")
     print(f"目标 Tag:   {tag} ({'本地已存在' if tag_exists else '尚未打 tag'})")
@@ -365,7 +401,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     lock_ok = lock_top == pkg_ver and lock_root == pkg_ver
     print(f"锁文件同步: {'OK' if lock_ok else f'不一致 (top={lock_top}, root={lock_root})'}")
     print(f"更新日志:   {'CHANGELOG.md 已包含 ## [' + pkg_ver + ']' if has_changelog else 'CHANGELOG.md 暂无 ## [' + pkg_ver + ']'}")
-    print(f"构建产物 ({args.platform}):")
+    print(f"构建产物 ({args.platform} / {', '.join(arches)}):")
     for p in assets:
         if p.is_file():
             print(f"  [OK]   {p.relative_to(ROOT)} ({p.stat().st_size / 1e6:.2f} MB)")
@@ -413,9 +449,11 @@ def cmd_bump(args: argparse.Namespace) -> int:
 def cmd_check(args: argparse.Namespace) -> int:
     pkg_ver, _, _ = read_app_versions(ROOT / "app")
     pre = is_prerelease(pkg_ver)
+    arches = resolve_arches(args.arch, args.platform)
     errors, warnings = check_release_readiness(
         ROOT,
         platform_name=args.platform,
+        arches=arches,
         require_clean=args.require_clean,
         check_dist=args.check_dist,
         allow_other_prerelease=args.allow_other_prerelease,
@@ -438,9 +476,11 @@ def cmd_publish(args: argparse.Namespace) -> int:
     pre = is_prerelease(pkg_ver)
     tag = f"v{pkg_ver}"
 
+    arches = resolve_arches(args.arch, args.platform)
     errors, warnings = check_release_readiness(
         ROOT,
         platform_name=args.platform,
+        arches=arches,
         require_clean=args.require_clean,
         check_dist=True,
         allow_other_prerelease=args.allow_other_prerelease,
@@ -456,7 +496,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
             print(f"  FAIL: {e}", file=sys.stderr)
         return 1
 
-    assets = expected_release_assets(app_dir / "dist", pkg_ver, args.platform)
+    assets = expected_release_assets(app_dir / "dist", pkg_ver, args.platform, arches)
     notes_file: Path | None = None
     tmp_notes: Path | None = None
 
@@ -550,6 +590,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_status = sub.add_parser("status", help="查看当前版本、通道、标签、日志与本地构建产物状态")
     p_status.add_argument("--platform", default=sys.platform, choices=("win32", "darwin"), help="检查指定平台产物")
+    p_status.add_argument("--arch", default="all", choices=("all", "x64", "arm64"), help="检查指定 CPU 架构产物（默认全部）")
     p_status.set_defaults(func=cmd_status)
 
     p_bump = sub.add_parser("bump", help="切换版本号并同步 app/package.json 与 app/package-lock.json")
@@ -562,6 +603,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_check = sub.add_parser("check", help="发布前门禁检查（版本规范、锁文件、CHANGELOG、产物清单）")
     p_check.add_argument("--platform", default=sys.platform, choices=("win32", "darwin"))
+    p_check.add_argument("--arch", default="all", choices=("all", "x64", "arm64"))
     p_check.add_argument("--require-clean", action="store_true", help="要求 Git 工作区干净")
     p_check.add_argument("--check-dist", action="store_true", help="校验 app/dist 下的安装包与更新清单")
     p_check.add_argument("--allow-other-prerelease", action="store_true")
@@ -569,6 +611,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_pub = sub.add_parser("publish", help="防呆生成或执行 gh release 命令（默认仅预览，加 --execute 才发布）")
     p_pub.add_argument("--platform", default=sys.platform, choices=("win32", "darwin"))
+    p_pub.add_argument("--arch", default="all", choices=("all", "x64", "arm64"))
     p_pub.add_argument("--upload-only", action="store_true", help="向已有同 Tag Release 补传第二平台产物（先核对 isPrerelease）")
     p_pub.add_argument("--draft", action="store_true", help="以草稿形式创建 Release")
     p_pub.add_argument("--title", help="自定义 Release 标题")

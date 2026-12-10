@@ -19,7 +19,6 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 import dfu_ops as hid
-import libusb_package
 import usb.backend.libusb1
 import usb.core
 
@@ -553,7 +552,7 @@ def main():
     try:
         phase('backup_hashes')
         backups()
-        BE = usb.backend.libusb1.get_backend(find_library=libusb_package.find_library)
+        BE = usb.backend.libusb1.get_backend(find_library=hid.find_libusb_library)
         assert BE is not None
         if args.phase in ('preflight', 'preflight-resume'):
             assert not STATE.get('preflight_passed'), 'Preflight already done'

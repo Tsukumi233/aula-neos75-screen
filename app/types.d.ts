@@ -88,12 +88,14 @@ interface PlatformCapabilities {
 interface UpdateInfo {
   current: string;
   currentIsPrerelease?: boolean;
+  arch?: string;
   latest: string | null;
   channel?: UpdateChannel;
   source?: UpdateSource;
   resolvedSource?: EffectiveUpdateSource | null;
   isPrerelease?: boolean;
   aheadOfStable?: boolean;
+  assetMissingForArch?: boolean;
   hasUpdate: boolean;
   canAutoUpdate: boolean;
   autoUpdateKind?: "electron-updater" | null;

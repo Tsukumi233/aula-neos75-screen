@@ -302,3 +302,31 @@ def running_service_status(directory):
         return status
     except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, OverflowError) as exc:
         raise RuntimeError('无法确认 neos75d 已释放屏幕，请先停止 neos75d（neos75ctl stop）再试。') from exc
+
+
+def find_libusb_library(candidate=None):
+    """Locate libusb-1.0 shared library for pyusb across x64 and arm64 bundles.
+
+    Prefers `libusb-package` (installed on macOS arm64/x64 and Windows x64), then falls back
+    to the bundled `flasher/libusb/libusb-1.0.dll` shipped for Windows arm64 builds, and finally
+    to `ctypes.util.find_library`.
+    """
+    try:
+        import libusb_package
+        found = libusb_package.find_library(candidate)
+        if found:
+            return found
+    except ImportError:
+        pass
+    lib_name = 'libusb-1.0.dll' if sys.platform == 'win32' else ('libusb-1.0.dylib' if sys.platform == 'darwin' else 'libusb-1.0.so')
+    bundled_candidates = [
+        Path(__file__).resolve().parent.parent / 'libusb' / lib_name,
+    ]
+    neos_root = os.environ.get('NEOS75_ROOT')
+    if neos_root:
+        bundled_candidates.append(Path(neos_root) / 'flasher' / 'libusb' / lib_name)
+    for path in bundled_candidates:
+        if path.is_file():
+            return str(path)
+    import ctypes.util
+    return ctypes.util.find_library(candidate or 'usb-1.0')

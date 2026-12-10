@@ -267,6 +267,25 @@ def test_build_app_verifies_electron_updater_manifests(tmp_path):
     (dist / "beta.yml").write_text(beta_latest, encoding="utf-8")
     mod.verify_updater_artifacts(dist, res, beta_ver)
 
+    # Multi-arch Windows (x64 + arm64) unified manifest generation & verification
+    multi_ver = "1.8.0-beta.2"
+    x64_exe = dist / f"Neos75Screen-Setup-{multi_ver}-x64.exe"
+    arm_exe = dist / f"Neos75Screen-Setup-{multi_ver}-arm64.exe"
+    x64_exe.write_bytes(payload + b"x64")
+    arm_exe.write_bytes(payload + b"arm64")
+    (dist / f"{x64_exe.name}.blockmap").write_bytes(bm.read_bytes())
+    (dist / f"{arm_exe.name}.blockmap").write_bytes(bm.read_bytes())
+    mod.write_windows_update_manifests(dist, multi_ver, ("arm64", "x64"))
+    multi_manifest = (dist / "latest.yml").read_text(encoding="utf-8")
+    assert f"path: {x64_exe.name}" in multi_manifest, "x64 must stay primary path for legacy updater compatibility"
+    assert multi_manifest.index(x64_exe.name) < multi_manifest.index(arm_exe.name)
+    mod.verify_updater_artifacts(dist, res, multi_ver, arches=("x64", "arm64"))
+
+    # Tampering arm64 installer fails multi-arch SHA-512 check
+    arm_exe.write_bytes(payload + b"corrupted")
+    with pytest.raises(RuntimeError, match="sha512 mismatch"):
+        mod.verify_updater_artifacts(dist, res, multi_ver, arches=("x64", "arm64"))
+
     # Reject unsupported prerelease prefix (-rc.1) incompatible with electron-updater GitHubProvider
     with pytest.raises(RuntimeError, match="unsupported prerelease channel"):
         mod.verify_updater_artifacts(dist, res, "1.8.0-rc.1")
@@ -366,18 +385,36 @@ def test_release_tool_version_bumps_lockfile_sync_and_gh_safeguards(tmp_path):
     # gh publish command hard safeguards: prerelease NEVER gets --latest; stable NEVER gets --prerelease
     beta_assets = rel.expected_release_assets(app_dir / "dist", "1.8.0-beta.1", "win32")
     assert [p.name for p in beta_assets] == [
-        "Neos75Screen-Setup-1.8.0-beta.1.exe",
-        "Neos75Screen-Setup-1.8.0-beta.1.exe.blockmap",
+        "Neos75Screen-Setup-1.8.0-beta.1-x64.exe",
+        "Neos75Screen-Setup-1.8.0-beta.1-x64.exe.blockmap",
+        "Neos75Screen-Setup-1.8.0-beta.1-arm64.exe",
+        "Neos75Screen-Setup-1.8.0-beta.1-arm64.exe.blockmap",
         "latest.yml",
         "beta.yml",
+    ]
+    beta_x64_only = rel.expected_release_assets(app_dir / "dist", "1.8.0-beta.1", "win32", arches=("x64",))
+    assert [p.name for p in beta_x64_only] == [
+        "Neos75Screen-Setup-1.8.0-beta.1-x64.exe",
+        "Neos75Screen-Setup-1.8.0-beta.1-x64.exe.blockmap",
+        "latest.yml",
+        "beta.yml",
+    ]
+    mac_assets = rel.expected_release_assets(app_dir / "dist", "1.8.0", "darwin")
+    assert [p.name for p in mac_assets] == [
+        "Neos75Screen-1.8.0-arm64.dmg",
+        "Neos75Screen-1.8.0-arm64.zip",
+        "Neos75Screen-1.8.0-x64.dmg",
+        "Neos75Screen-1.8.0-x64.zip",
     ]
     cmd_beta = rel.build_gh_publish_command("1.8.0-beta.1", beta_assets)
     assert "--prerelease" in cmd_beta and "--latest" not in cmd_beta
 
     stable_assets = rel.expected_release_assets(app_dir / "dist", "1.8.0", "win32")
     assert [p.name for p in stable_assets] == [
-        "Neos75Screen-Setup-1.8.0.exe",
-        "Neos75Screen-Setup-1.8.0.exe.blockmap",
+        "Neos75Screen-Setup-1.8.0-x64.exe",
+        "Neos75Screen-Setup-1.8.0-x64.exe.blockmap",
+        "Neos75Screen-Setup-1.8.0-arm64.exe",
+        "Neos75Screen-Setup-1.8.0-arm64.exe.blockmap",
         "latest.yml",
     ]
     cmd_stable = rel.build_gh_publish_command("1.8.0", stable_assets)

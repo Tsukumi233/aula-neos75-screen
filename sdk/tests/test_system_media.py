@@ -1,6 +1,7 @@
 """The optional system wide media source. No helper, perl host or MediaRemote call is started."""
 from __future__ import annotations
 
+import sys
 import threading
 from pathlib import Path
 
@@ -20,6 +21,7 @@ def bundle(root: Path, version: str = "0.9.1") -> Path:
 @pytest.fixture
 def target(tmp_path, monkeypatch):
     path = tmp_path / "data/media-remote"
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setenv("NEOS75_MEDIA_DIR", str(path))
     return path
 

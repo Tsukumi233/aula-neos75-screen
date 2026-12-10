@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import configparser
 import datetime as dt
 import gzip
@@ -31,11 +32,16 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
+import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
+import threading
 import time
+import tomllib
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -50,7 +56,41 @@ RES = BUILD / "resources"
 CACHE = BUILD / "cache"
 MAC = sys.platform == "darwin"
 VENV_PY = ROOT / "sdk" / ".venv" / ("bin/python" if MAC else "Scripts/python.exe")
-MAC_RUNTIME = "cpython-3.12.13-macos-aarch64-none"  # uv verifies the python-build-standalone download
+MAC_ARCHES = ("arm64", "x64")
+WIN_ARCHES = ("x64", "arm64")
+MAC_RUNTIMES = {
+    "arm64": "cpython-3.12.13-macos-aarch64-none",
+    "x64": "cpython-3.12.13-macos-x86_64-none",
+}
+MAC_RUNTIME = MAC_RUNTIMES["arm64"]  # legacy alias kept for backwards compatibility
+WIN_EMBED_ARCH = {"x64": "amd64", "arm64": "arm64"}
+PE_MACHINE = {"x64": 0x8664, "arm64": 0xAA64}
+MACHO_ARCH = {"arm64": "arm64", "x64": "x86_64"}
+
+# Official libusb 1.0.30 wheel (pure-Python wrapper bundling signed official Windows ARM64 libusb-1.0.dll)
+LIBUSB_WHEEL_NAME = "libusb-1.0.30.post2-py3-none-any.whl"
+LIBUSB_WHEEL_URL = (
+    "https://files.pythonhosted.org/packages/fe/b0/"
+    "778c036595889968c9f6c8fcf04067000a6aba0787603751ad75d618c6d2/"
+    "libusb-1.0.30.post2-py3-none-any.whl"
+)
+LIBUSB_WHEEL_SHA256 = "479a796a6bc52b1c8e4bf03c70a043f60063501b0a9d8c24ac310b7beafc2b7c"
+
+# Official qmk-via-api sdist + cargo-xwin binary for cross-compiling win_arm64 wheel when absent on PyPI
+QMK_VIA_API_VERSION = "0.10.1"
+QMK_VIA_API_SDIST_NAME = f"qmk_via_api-{QMK_VIA_API_VERSION}.tar.gz"
+QMK_VIA_API_SDIST_URL = (
+    "https://files.pythonhosted.org/packages/80/21/"
+    "a7f039e4c401e9347088fd12f8f68bfc5238d834b3d2f33ead7a9780e6d0/"
+    "qmk_via_api-0.10.1.tar.gz"
+)
+QMK_VIA_API_SDIST_SHA256 = "d92a6e5e4ecab0c9cb87a41adf0048c6eb5741068da1de80df3ba78888dad1d9"
+CARGO_XWIN_WIN_NAME = "cargo-xwin-v0.24.2.windows-x64.zip"
+CARGO_XWIN_WIN_URL = (
+    "https://github.com/rust-cross/cargo-xwin/releases/download/v0.24.2/"
+    "cargo-xwin-v0.24.2.windows-x64.zip"
+)
+CARGO_XWIN_WIN_SHA256 = "70d72b041bde89a63f9858247c74d20d9d7a443d3a3c0e3e1457491d9e12fc9a"
 
 DESIGN = [  # (source under design/, ignored names)
     ("neos", []),
@@ -118,26 +158,157 @@ def is_prerelease_version(version: str) -> bool:
     return prerelease_channel_name(version) is not None
 
 
-def expected_windows_release_assets(dist_dir: Path, version: str) -> list[Path]:
-    exe_name = f"Neos75Screen-Setup-{version}.exe"
-    assets = [
-        dist_dir / exe_name,
-        dist_dir / f"{exe_name}.blockmap",
-        dist_dir / "latest.yml",
-    ]
+def normalize_arch(raw: str) -> str:
+    value = raw.strip().lower()
+    if value in ("x64", "amd64", "x86_64"):
+        return "x64"
+    if value in ("arm64", "aarch64"):
+        return "arm64"
+    raise ValueError(f"unsupported architecture: {raw!r} (expected x64 or arm64)")
+
+
+def host_arch() -> str:
+    return "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+
+
+def resolve_build_arches(raw: str | None, *, platform_name: str = sys.platform, stage_only: bool = False) -> tuple[str, ...]:
+    supported = MAC_ARCHES if platform_name == "darwin" else WIN_ARCHES
+    if not raw:
+        if stage_only:
+            return (host_arch(),)
+        return supported
+    cleaned = raw.strip().lower()
+    if cleaned == "all":
+        return supported
+    arch = normalize_arch(cleaned)
+    if arch not in supported:
+        raise ValueError(f"architecture {arch!r} is not supported on {platform_name} (supported: {supported})")
+    return (arch,)
+
+
+def can_execute_target_arch(arch: str) -> bool:
+    if arch == host_arch():
+        return True
+    if MAC and arch == "x64":
+        try:
+            proc = subprocess.run(["arch", "-x86_64", "/usr/bin/true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return proc.returncode == 0
+        except OSError:
+            return False
+    return False
+
+
+def windows_installer_name(version: str, arch: str | None = "x64") -> str:
+    if not arch:
+        return f"Neos75Screen-Setup-{version}.exe"
+    return f"Neos75Screen-Setup-{version}-{normalize_arch(arch)}.exe"
+
+
+def unpacked_dir_for(dist_dir: Path, arch: str, *, mac: bool = MAC) -> Path:
+    norm = normalize_arch(arch)
+    if mac:
+        folder = "mac-arm64" if norm == "arm64" else "mac"
+        return dist_dir / folder / "Neos75Screen.app"
+    folder = "win-arm64-unpacked" if norm == "arm64" else "win-unpacked"
+    return dist_dir / folder
+
+
+def expected_windows_release_assets(dist_dir: Path, version: str, arches: tuple[str, ...] | list[str] = WIN_ARCHES) -> list[Path]:
+    ordered = tuple(dict.fromkeys(normalize_arch(a) for a in arches))
+    assets: list[Path] = []
+    for arch in ordered:
+        exe_name = windows_installer_name(version, arch)
+        assets.extend([
+            dist_dir / exe_name,
+            dist_dir / f"{exe_name}.blockmap",
+        ])
+    assets.append(dist_dir / "latest.yml")
     pre_name = prerelease_channel_name(version)
     if pre_name is not None:
         assets.append(dist_dir / f"{pre_name}.yml")
     return assets
 
 
+def expected_mac_release_assets(dist_dir: Path, version: str, arches: tuple[str, ...] | list[str] = MAC_ARCHES) -> list[Path]:
+    ordered = tuple(dict.fromkeys(normalize_arch(a) for a in arches))
+    assets: list[Path] = []
+    for arch in ordered:
+        assets.extend([
+            dist_dir / f"Neos75Screen-{version}-{arch}.dmg",
+            dist_dir / f"Neos75Screen-{version}-{arch}.zip",
+        ])
+    return assets
+
+
+def _pe_machine(path: Path) -> int | None:
+    try:
+        with path.open("rb") as fh:
+            dos = fh.read(64)
+            if len(dos) < 64 or dos[:2] != b"MZ":
+                return None
+            pe_off = struct.unpack_from("<I", dos, 60)[0]
+            fh.seek(pe_off)
+            hdr = fh.read(6)
+            if len(hdr) < 6 or hdr[:4] != b"PE\x00\x00":
+                return None
+            return struct.unpack_from("<H", hdr, 4)[0]
+    except OSError:
+        return None
+
+
+def _sdk_widget_requirements() -> list[str]:
+    data = tomllib.loads((ROOT / "sdk" / "pyproject.toml").read_text(encoding="utf-8"))
+    proj = data.get("project", {})
+    deps = list(proj.get("dependencies", []))
+    deps.extend(proj.get("optional-dependencies", {}).get("widgets", []))
+    return deps
+
+
+def _req_name(spec: str) -> str:
+    return re.split(r"[<>=!;~\[\s]", spec.strip(), maxsplit=1)[0].lower().replace("_", "-")
+
+
+_PRINT_LOCK = threading.Lock()
+_DIST_LOCK = threading.Lock()
+_CACHE_LOCKS_GUARD = threading.Lock()
+_CACHE_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _cpu_jobs() -> int:
+    return max(1, os.cpu_count() or 4)
+
+
+def _cache_lock(key: str) -> threading.Lock:
+    with _CACHE_LOCKS_GUARD:
+        lock = _CACHE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _CACHE_LOCKS[key] = lock
+        return lock
+
+
 def step(text: str) -> None:
-    print(f"\n== {text}", flush=True)
+    with _PRINT_LOCK:
+        print(f"\n== {text}", flush=True)
 
 
 def run(cmd: list, **kw) -> None:
-    print("   $", " ".join(str(c) for c in cmd), flush=True)
+    with _PRINT_LOCK:
+        print("   $", " ".join(str(c) for c in cmd), flush=True)
     subprocess.run([str(c) for c in cmd], check=True, **kw)
+
+
+def _build_sdk_wheel(dest_dir: Path) -> Path | None:
+    """Build the pure-Python `neos75screen` wheel once so parallel arch workers never race on sdk/build."""
+    uv = shutil.which("uv")
+    if not uv:
+        return None
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for stale in dest_dir.glob("neos75screen-*.whl"):
+        stale.unlink(missing_ok=True)
+    run([uv, "build", "--wheel", "--out-dir", dest_dir, ROOT / "sdk"])
+    wheels = sorted(dest_dir.glob("neos75screen-*.whl"), reverse=True)
+    return wheels[0] if wheels else None
 
 
 def venv_version() -> str:
@@ -146,49 +317,78 @@ def venv_version() -> str:
     return out.stdout.strip()
 
 
-def python_runtime(version: str) -> None:
-    step(f"Python {version} (embeddable)")
-    name = f"python-{version}-embed-amd64.zip"
+def python_runtime(version: str, arch: str = "x64", res_dir: Path | None = None) -> None:
+    norm = normalize_arch(arch)
+    base = res_dir or RES
+    embed_tag = WIN_EMBED_ARCH[norm]
+    step(f"Python {version} ({norm} embeddable)")
+    name = f"python-{version}-embed-{embed_tag}.zip"
     archive = CACHE / name
-    if not archive.is_file():
-        CACHE.mkdir(parents=True, exist_ok=True)
-        url = f"https://www.python.org/ftp/python/{version}/{name}"
-        print("   download", url, flush=True)
-        tmp = archive.with_suffix(".part")
-        with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
-            shutil.copyfileobj(r, f)
-        tmp.replace(archive)
-    target = RES / "python"
+    with _cache_lock(name):
+        if not archive.is_file():
+            CACHE.mkdir(parents=True, exist_ok=True)
+            url = f"https://www.python.org/ftp/python/{version}/{name}"
+            print("   download", url, flush=True)
+            tmp = archive.with_suffix(".part")
+            with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
+                shutil.copyfileobj(r, f)
+            tmp.replace(archive)
+    target = base / "python"
     with zipfile.ZipFile(archive) as z:
         z.extractall(target)
     # the ._pth file fixes sys.path: add site-packages and let `site` run
     pth = next(target.glob("python3*._pth"))
     lines = [ln for ln in pth.read_text().splitlines() if ln.strip() and ln.strip() != "#import site"]
     pth.write_text("\n".join([*lines, "Lib\\site-packages", "import site", ""]))
+    py_exe = target / "python.exe"
+    got_machine = _pe_machine(py_exe)
+    if got_machine != PE_MACHINE[norm]:
+        raise RuntimeError(f"unexpected PE machine 0x{got_machine or 0:04X} for {py_exe} (expected {norm})")
 
 
-def mac_runtime() -> None:
-    if platform.machine() != "arm64":
-        sys.exit("macOS packaging requires an arm64 host")
+def mac_runtime(arch: str = "arm64", res_dir: Path | None = None, *, sdk_wheel: Path | None = None) -> None:
+    norm = normalize_arch(arch)
+    base = res_dir or RES
+    runtime_name = MAC_RUNTIMES[norm]
     uv = shutil.which("uv")
     if not uv:
         sys.exit("uv is required to stage the standalone macOS Python")
-    step(f"Python ({MAC_RUNTIME})")
-    run([uv, "python", "install", "--install-dir", CACHE, "--no-bin", MAC_RUNTIME])
-    target = RES / "python"
-    shutil.copytree(CACHE / MAC_RUNTIME, target, symlinks=True,
+    step(f"Python ({runtime_name})")
+    with _cache_lock(runtime_name):
+        if not (CACHE / runtime_name).is_dir():
+            run([uv, "python", "install", "--install-dir", CACHE, "--no-bin", runtime_name])
+    target = base / "python"
+    shutil.copytree(CACHE / runtime_name, target, symlinks=True,
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     python = target / "bin/python3"
-    step("SDK and widget dependencies")
-    packages = subprocess.check_output([python, "-I", "-c",
-                                        "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True).strip()
-    if not Path(packages).is_relative_to(target):
-        sys.exit(f"standalone interpreter resolved site-packages outside its bundle: {packages}")
-    run([uv, "pip", "install", "--python", python, "--target", packages, f"{ROOT / 'sdk'}[widgets]", *FLASHER_PACKAGES])
+    step(f"SDK and widget dependencies (macOS {norm})")
+    sdk_target = str(sdk_wheel) if sdk_wheel is not None else str(ROOT / "sdk")
+    if can_execute_target_arch(norm):
+        packages = Path(subprocess.check_output(
+            [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True,
+        ).strip())
+        if not packages.is_relative_to(target):
+            sys.exit(f"standalone interpreter resolved site-packages outside its bundle: {packages}")
+        if sdk_wheel is not None:
+            deps = [r for r in _sdk_widget_requirements() if "win32" not in r]
+            run([uv, "pip", "install", "--python", python, "--target", packages, *deps, *FLASHER_PACKAGES, sdk_target])
+        else:
+            run([uv, "pip", "install", "--python", python, "--target", packages, f"{ROOT / 'sdk'}[widgets]", *FLASHER_PACKAGES])
+    else:
+        py_lib_dir = next((target / "lib").glob("python3.*"))
+        packages = py_lib_dir / "site-packages"
+        packages.mkdir(parents=True, exist_ok=True)
+        py_mm = py_lib_dir.name.removeprefix("python")
+        platform_tag = "x86_64-apple-darwin" if norm == "x64" else "aarch64-apple-darwin"
+        deps = [r for r in _sdk_widget_requirements() if "win32" not in r]
+        run([uv, "pip", "install", "--python-platform", platform_tag, "--python-version", py_mm,
+             "--only-binary", ":all:", "--target", packages, *deps, *FLASHER_PACKAGES])
+        run([uv, "pip", "install", "--no-deps", "--python-platform", platform_tag, "--python-version", py_mm,
+             "--target", packages, sdk_target])
     # Console scripts contain build-time shebangs. The app and CLI use python3 -m.
-    shutil.rmtree(Path(packages) / "bin", ignore_errors=True)
-    _prune_site_packages(Path(packages))
-    for metadata in Path(packages).glob("neos75screen-*.dist-info"):
+    shutil.rmtree(packages / "bin", ignore_errors=True)
+    _prune_site_packages(packages)
+    for metadata in packages.glob("neos75screen-*.dist-info"):
         for name in ("direct_url.json", "uv_cache.json"):
             (metadata / name).unlink(missing_ok=True)
     for script in (target / "bin").iterdir():
@@ -211,17 +411,185 @@ def _prune_site_packages(target: Path) -> None:
     print(f"   pruned site-packages: {before / 1024 / 1024:.1f} -> {after / 1024 / 1024:.1f} MiB", flush=True)
 
 
-def site_packages() -> None:
-    step("SDK, widget, and built-in flasher dependencies")
-    target = RES / "python" / "Lib" / "site-packages"
-    run([VENV_PY, "-m", "pip", "install", "--disable-pip-version-check", "--no-warn-script-location", "-q",
-         "--target", target, f"{ROOT / 'sdk'}[widgets]", *FLASHER_PACKAGES])
+def _verify_win_arm64_wheel(wheel_path: Path) -> None:
+    with zipfile.ZipFile(wheel_path) as zf:
+        pyds = [n for n in zf.namelist() if n.lower().endswith(".pyd")]
+        if not pyds:
+            raise RuntimeError(f"wheel {wheel_path} contains no .pyd extension")
+        for member in pyds:
+            data = zf.read(member)
+            if len(data) < 64 or data[:2] != b"MZ":
+                raise RuntimeError(f"invalid PE header in {wheel_path}:{member}")
+            pe_off = struct.unpack_from("<I", data, 60)[0]
+            if len(data) < pe_off + 6 or data[pe_off:pe_off + 4] != b"PE\x00\x00":
+                raise RuntimeError(f"invalid PE signature in {wheel_path}:{member}")
+            machine = struct.unpack_from("<H", data, pe_off + 4)[0]
+            if machine != PE_MACHINE["arm64"]:
+                raise RuntimeError(f"{wheel_path}:{member} is PE 0x{machine:04X}, expected ARM64 (0xAA64)")
+
+
+def ensure_win_arm64_qmk_via_api_wheel(wheel_dir: Path | None = None) -> Path:
+    """Locate or cross-compile `qmk_via_api-*-win_arm64.whl` (missing from PyPI)."""
+    with _cache_lock("qmk-via-api-arm64"):
+        return _ensure_win_arm64_qmk_via_api_wheel_unlocked(wheel_dir)
+
+
+def _ensure_win_arm64_qmk_via_api_wheel_unlocked(wheel_dir: Path | None = None) -> Path:
+    search_dirs = [d for d in (wheel_dir, CACHE / "wheels") if d is not None]
+    for directory in search_dirs:
+        if directory.is_dir():
+            for cand in sorted(directory.glob("qmk_via_api-*-win_arm64.whl"), reverse=True):
+                _verify_win_arm64_wheel(cand)
+                print(f"   using cached wheel: {cand}", flush=True)
+                return cand
+
+    step(f"Cross-compiling qmk-via-api {QMK_VIA_API_VERSION} for Windows arm64")
+    uv = shutil.which("uv")
+    cargo = shutil.which("cargo")
+    rustup = shutil.which("rustup")
+    if not (uv and cargo and rustup):
+        sys.exit(
+            "building Windows arm64 requires `qmk_via_api-*-win_arm64.whl` (not published on PyPI). "
+            "Install uv + Rust (rustup/cargo) + LLVM (clang-cl/lld-link), or pass --wheel-dir DIR."
+        )
+    clang_cl = shutil.which("clang-cl")
+    lld_link = shutil.which("lld-link")
+    if not (clang_cl and lld_link):
+        sys.exit(
+            "building qmk-via-api for Windows arm64 requires LLVM (`clang-cl` and `lld-link`, e.g. `scoop install llvm`), "
+            "or pass a prebuilt wheel via --wheel-dir DIR."
+        )
+
+    sdist = CACHE / "sdist" / QMK_VIA_API_SDIST_NAME
+    _download_verified(QMK_VIA_API_SDIST_URL, sdist, QMK_VIA_API_SDIST_SHA256)
+
+    cargo_xwin_exe = shutil.which("cargo-xwin")
+    xwin_bin_dir: Path | None = None
+    if not cargo_xwin_exe:
+        xwin_zip = CACHE / CARGO_XWIN_WIN_NAME
+        _download_verified(CARGO_XWIN_WIN_URL, xwin_zip, CARGO_XWIN_WIN_SHA256)
+        xwin_bin_dir = CACHE / "cargo-xwin"
+        xwin_bin_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(xwin_zip) as zf:
+            zf.extractall(xwin_bin_dir)
+        found = list(xwin_bin_dir.rglob("cargo-xwin.exe"))
+        if not found:
+            sys.exit(f"cargo-xwin.exe not found inside {xwin_zip}")
+        cargo_xwin_exe = str(found[0])
+        xwin_bin_dir = found[0].parent
+
+    run([rustup, "target", "add", "aarch64-pc-windows-msvc"])
+    out_dir = CACHE / "wheels"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    if xwin_bin_dir is not None:
+        env["PATH"] = f"{xwin_bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env.setdefault("XWIN_CACHE_DIR", str(CACHE / "xwin"))
+    jobs = str(_cpu_jobs())
+    env.setdefault("CARGO_BUILD_JOBS", jobs)
+    env.setdefault("NUM_JOBS", jobs)
+
+    xwin_env_out = subprocess.check_output(
+        [cargo_xwin_exe, "env", "--target", "aarch64-pc-windows-msvc", "--xwin-arch", "aarch64"],
+        env=env,
+        text=True,
+        encoding="utf-8",
+    )
+    for raw_line in xwin_env_out.splitlines():
+        line = raw_line.strip().rstrip(";")
+        if line.startswith("unset "):
+            env.pop(line[6:].strip(), None)
+        elif line.startswith("export ") and "=" in line:
+            key, rhs = line[7:].split("=", 1)
+            key = key.strip()
+            if key == "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUNNER":
+                continue
+            tokens = shlex.split(rhs.strip())
+            env[key] = tokens[0] if tokens else ""
+
+    with tempfile.TemporaryDirectory(prefix="neos75_qmk_arm64_") as tmp:
+        tmp_path = Path(tmp)
+        with tarfile.open(sdist, "r:gz") as tf:
+            tf.extractall(tmp_path, filter="data")
+        src_dir = next(tmp_path.glob("qmk_via_api-*"))
+        run(
+            [uv, "tool", "run", "--from", "maturin>=1.7,<2.0", "maturin", "build",
+             "--release", "--target", "aarch64-pc-windows-msvc", "--out", out_dir],
+            cwd=src_dir,
+            env=env,
+        )
+
+    built = sorted(out_dir.glob("qmk_via_api-*-win_arm64.whl"), reverse=True)
+    if not built:
+        sys.exit(f"maturin did not produce qmk_via_api-*-win_arm64.whl in {out_dir}")
+    _verify_win_arm64_wheel(built[0])
+    print(f"   ok: built & verified {built[0].name}", flush=True)
+    return built[0]
+
+
+def _bundle_win_arm64_libusb(res_dir: Path | None = None) -> Path:
+    base = res_dir or RES
+    whl = CACHE / LIBUSB_WHEEL_NAME
+    with _cache_lock(LIBUSB_WHEEL_NAME):
+        _download_verified(LIBUSB_WHEEL_URL, whl, LIBUSB_WHEEL_SHA256)
+    dest = base / "flasher" / "libusb" / "libusb-1.0.dll"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(whl) as zf:
+        data = zf.read("libusb/_platform/windows/arm64/libusb-1.0.dll")
+    dest.write_bytes(data)
+    machine = _pe_machine(dest)
+    if machine != PE_MACHINE["arm64"]:
+        raise RuntimeError(f"bundled {dest} has PE machine 0x{machine or 0:04X}, expected ARM64 (0xAA64)")
+    return dest
+
+
+def site_packages(
+    py_version: str | None = None,
+    arch: str = "x64",
+    res_dir: Path | None = None,
+    *,
+    wheel_dir: Path | None = None,
+    sdk_wheel: Path | None = None,
+) -> None:
+    norm = normalize_arch(arch)
+    base = res_dir or RES
+    step(f"SDK, widget, and built-in flasher dependencies (Windows {norm})")
+    target = base / "python" / "Lib" / "site-packages"
+    uv = shutil.which("uv")
+    sdk_target = str(sdk_wheel) if sdk_wheel is not None else str(ROOT / "sdk")
+    if norm == host_arch():
+        if uv:
+            ver = py_version or venv_version()
+            py_mm = ".".join(ver.split(".")[:2])
+            platform_tag = "aarch64-pc-windows-msvc" if norm == "arm64" else "x86_64-pc-windows-msvc"
+            deps = _sdk_widget_requirements()
+            run([uv, "pip", "install", "--python-platform", platform_tag, "--python-version", py_mm,
+                 "--only-binary", ":all:", "--target", target, *deps, *FLASHER_PACKAGES])
+            run([uv, "pip", "install", "--no-deps", "--python-platform", platform_tag, "--python-version", py_mm,
+                 "--target", target, sdk_target])
+        else:
+            run([VENV_PY, "-m", "pip", "install", "--disable-pip-version-check", "--no-warn-script-location", "-q",
+                 "--target", target, f"{ROOT / 'sdk'}[widgets]", *FLASHER_PACKAGES])
+    else:
+        if not uv:
+            sys.exit(f"uv is required to cross-install Windows {norm} packages")
+        ver = py_version or venv_version()
+        py_mm = ".".join(ver.split(".")[:2])
+        qmk_whl = ensure_win_arm64_qmk_via_api_wheel(wheel_dir)
+        third_party = [r for r in _sdk_widget_requirements() if _req_name(r) != "qmk-via-api"]
+        flasher = [r for r in FLASHER_PACKAGES if _req_name(r) != "libusb-package"]
+        platform_tag = "aarch64-pc-windows-msvc" if norm == "arm64" else "x86_64-pc-windows-msvc"
+        run([uv, "pip", "install", "--python-platform", platform_tag, "--python-version", py_mm,
+             "--only-binary", ":all:", "--target", target, *third_party, *flasher, str(qmk_whl)])
+        run([uv, "pip", "install", "--no-deps", "--python-platform", platform_tag, "--python-version", py_mm,
+             "--target", target, sdk_target])
     shutil.rmtree(target / "bin", ignore_errors=True)
     _prune_site_packages(target)
-    # setuptools leaves these in the source tree when it builds the wheel
-    shutil.rmtree(ROOT / "sdk" / "build", ignore_errors=True)
-    for egg in (ROOT / "sdk" / "src").glob("*.egg-info"):
-        shutil.rmtree(egg, ignore_errors=True)
+    if sdk_wheel is None:
+        # setuptools leaves these in the source tree when it builds the wheel directly from sdk/
+        shutil.rmtree(ROOT / "sdk" / "build", ignore_errors=True)
+        for egg in (ROOT / "sdk" / "src").glob("*.egg-info"):
+            shutil.rmtree(egg, ignore_errors=True)
 
 
 def _file_sha256(path: Path) -> str:
@@ -270,17 +638,18 @@ def load_prebuilt_bundle(directory: Path) -> dict:
     return bundle
 
 
-def flasher_bundle(prebuilt=None, *, stage_only=False) -> None:
-    step("Built-in screen firmware flasher")
+def flasher_bundle(prebuilt=None, *, stage_only=False, arch: str = "x64", res_dir: Path | None = None) -> None:
+    base = res_dir or RES
+    step(f"Built-in screen firmware flasher ({arch})")
     for rel_src, rel_dst in FLASHER_FILES:
         src = ROOT / rel_src
         if not src.is_file():
             sys.exit(f"missing flasher source file: {src}")
-        dst = RES / rel_dst
+        dst = base / rel_dst
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
 
-    dest = RES / "flasher" / "prebuilt"
+    dest = base / "flasher" / "prebuilt"
     if prebuilt is not None:
         for name, (code, manifest) in prebuilt.items():
             directory = dest / name
@@ -300,17 +669,24 @@ def flasher_bundle(prebuilt=None, *, stage_only=False) -> None:
     if MAC:
         return
 
+    if normalize_arch(arch) == "arm64":
+        dll = _bundle_win_arm64_libusb(base)
+        print(f"   ok: bundled official ARM64 libusb ({dll.name})", flush=True)
+
     zadig_cache = CACHE / ZADIG_FILENAME
-    _download_verified(ZADIG_URL, zadig_cache, ZADIG_SHA256)
-    tools_dst = RES / "flasher" / "tools"
+    with _cache_lock(ZADIG_FILENAME):
+        _download_verified(ZADIG_URL, zadig_cache, ZADIG_SHA256)
+    tools_dst = base / "flasher" / "tools"
     tools_dst.mkdir(parents=True, exist_ok=True)
     shutil.copy2(zadig_cache, tools_dst / ZADIG_FILENAME)
     (tools_dst / "zadig.ini").write_text(ZADIG_INI, encoding="utf-8", newline="\r\n")
 
 
-def design() -> None:
+def design(res_dir: Path | None = None, *, sync_fonts: bool = True) -> None:
+    base = res_dir or RES
     step("Pages and artwork")
-    run([sys.executable, ROOT / "tools/sync_fonts.py"])
+    if sync_fonts:
+        run([sys.executable, ROOT / "tools/sync_fonts.py"])
     for sub, ignore in DESIGN:
         src = ROOT / "design" / sub
         if not src.is_dir():
@@ -319,31 +695,33 @@ def design() -> None:
             if sub.startswith("vendor"):
                 sys.exit("design/vendor/misans is missing: run setup.ps1 first")
             continue
-        shutil.copytree(src, RES / "design" / sub,
+        shutil.copytree(src, base / "design" / sub,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", *ignore), dirs_exist_ok=True)
-    shutil.copy2(ROOT / "design" / "SOURCES.md", RES / "design" / "SOURCES.md")
+    shutil.copy2(ROOT / "design" / "SOURCES.md", base / "design" / "SOURCES.md")
     definition = ROOT / "design" / "official" / "AULA-Neos75_via_v3.json"   # keyboard layout (from Aula Hub)
     if definition.is_file():
-        shutil.copy2(definition, RES / "design" / "official" / definition.name)
+        shutil.copy2(definition, base / "design" / "official" / definition.name)
     else:
         print("   (no design/official/AULA-Neos75_via_v3.json: the keyboard page shows the key matrix instead)")
-    fake = RES / "sdk" / "tests"
+    fake = base / "sdk" / "tests"
     fake.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "sdk" / "tests" / "fake_device.py", fake / "fake_device.py")
-    shutil.copytree(ROOT / ".claude" / "skills" / "neos75-screen", RES / "skill", dirs_exist_ok=True)
-    shutil.copy2(ROOT / "sdk" / "src" / "neos75screen" / "service" / "API.md", RES / "skill" / "API.md")
+    shutil.copytree(ROOT / ".claude" / "skills" / "neos75-screen", base / "skill", dirs_exist_ok=True)
+    shutil.copy2(ROOT / "sdk" / "src" / "neos75screen" / "service" / "API.md", base / "skill" / "API.md")
 
 
-def build_info(version: str) -> None:
+def build_info(version: str, arch: str | None = None, res_dir: Path | None = None) -> None:
+    base = res_dir or RES
     pre_name = prerelease_channel_name(version)
     info = {
         "version": version,
+        "arch": normalize_arch(arch) if arch else host_arch(),
         "channel": "beta" if pre_name is not None else "stable",
         "prerelease": pre_name is not None,
         "repo": None,
         "built": dt.datetime.now().isoformat(timespec="seconds"),
     }
-    (RES / "build-info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+    (base / "build-info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def icon() -> None:
@@ -543,12 +921,125 @@ print("   ok: clean-env Step 1 offline prebuilt & blocked-network regression ver
             env=env)
 
 
-def smoke(resources: Path = RES) -> None:
-    step(f"Clean-environment smoke check ({resources})")
+def _detect_resources_arch(resources: Path) -> str:
+    bi = resources / "build-info.json"
+    if bi.is_file():
+        try:
+            data = json.loads(bi.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("arch"):
+                return normalize_arch(str(data["arch"]))
+        except (OSError, ValueError):
+            pass
+    name = resources.parent.name.lower()
+    if "arm64" in name:
+        return "arm64"
+    if not MAC and name == "win-unpacked":
+        return "x64"
+    if MAC and name == "mac":
+        return "x64"
+    return host_arch()
+
+
+def _verify_resources_arch(resources: Path, arch: str, *, mac: bool = MAC) -> None:
+    norm = normalize_arch(arch)
+    if mac:
+        expected = MACHO_ARCH[norm]
+        helper = resources / "helpers/Neos75Helper"
+        adapter = resources / "helpers/media-remote"
+        for name in ("mediaremote-adapter.pl", "MediaRemoteAdapter.framework", "MediaRemoteAdapterTestClient"):
+            if not (adapter / name).exists():
+                raise RuntimeError(f"missing optional system media asset: {adapter / name}")
+        binaries: list[Path] = [
+            helper,
+            adapter / "MediaRemoteAdapter.framework/Versions/A/MediaRemoteAdapter",
+            adapter / "MediaRemoteAdapterTestClient",
+            resources / "python/bin/python3",
+        ]
+        for sp_dir in (resources / "python").glob("lib/python*/site-packages"):
+            binaries.extend(p for p in sp_dir.rglob("*") if p.is_file() and p.suffix in (".so", ".dylib"))
+        for lib in (resources / "python/lib").glob("libpython*.dylib"):
+            if lib.is_file() and not lib.is_symlink():
+                binaries.append(lib)
+        def _check_macho(binary: Path) -> None:
+            if not binary.exists():
+                raise RuntimeError(f"missing macOS {norm} binary: {binary}")
+            archs = subprocess.check_output(["lipo", "-archs", str(binary)], text=True).split()
+            if expected not in archs:
+                raise RuntimeError(f"{binary} has Mach-O archs {archs}, expected {expected}")
+
+        with ThreadPoolExecutor(max_workers=min(_cpu_jobs(), max(1, len(binaries)))) as pool:
+            list(pool.map(_check_macho, binaries))
+        print(f"   ok: verified {len(binaries)} Mach-O binaries contain {expected}", flush=True)
+        return
+
+    expected_pe = PE_MACHINE[norm]
+    py_dir = resources / "python"
+    binaries = [py_dir / "python.exe", *py_dir.glob("python3*.dll")]
+    sp_dir = py_dir / "Lib/site-packages"
+    if sp_dir.is_dir():
+        binaries.extend(p for p in sp_dir.rglob("*") if p.is_file() and p.suffix.lower() in (".pyd", ".dll"))
+    if norm == "arm64":
+        binaries.append(resources / "flasher/libusb/libusb-1.0.dll")
+
+    def _check_pe(binary: Path) -> None:
+        if not binary.is_file():
+            raise RuntimeError(f"missing Windows {norm} binary: {binary}")
+        got = _pe_machine(binary)
+        if got != expected_pe:
+            raise RuntimeError(f"{binary} has PE machine 0x{got or 0:04X}, expected {norm} (0x{expected_pe:04X})")
+
+    with ThreadPoolExecutor(max_workers=min(_cpu_jobs(), max(1, len(binaries)))) as pool:
+        list(pool.map(_check_pe, binaries))
+    required_pkgs = ("neos75screen", "hid", "PIL", "psutil", "qmk_via_api", "usb")
+    for pkg in required_pkgs:
+        has_pkg = (sp_dir / pkg).is_dir() or any(sp_dir.glob(f"{pkg}.*"))
+        if not has_pkg:
+            raise RuntimeError(f"missing required package {pkg!r} in {sp_dir}")
+    print(f"   ok: verified {len(binaries)} PE binaries match Windows {norm} (0x{expected_pe:04X})", flush=True)
+
+
+def verify_bundle_arch(unpacked_dir: Path, arch: str) -> None:
+    """Verify the top-level Electron binary and all bundled native libraries match `arch`."""
+    norm = normalize_arch(arch)
+    mac = unpacked_dir.suffix == ".app"
+    resources = unpacked_dir / ("Contents/Resources" if mac else "resources")
+    if mac:
+        expected = MACHO_ARCH[norm]
+        app_bin = unpacked_dir / "Contents/MacOS/Neos75Screen"
+        archs = subprocess.check_output(["lipo", "-archs", str(app_bin)], text=True).split()
+        if expected not in archs:
+            raise RuntimeError(f"{app_bin} has Mach-O archs {archs}, expected {expected}")
+    else:
+        app_bin = unpacked_dir / "Neos75Screen.exe"
+        got = _pe_machine(app_bin)
+        if got != PE_MACHINE[norm]:
+            raise RuntimeError(f"{app_bin} has PE machine 0x{got or 0:04X}, expected {norm} (0x{PE_MACHINE[norm]:04X})")
+    _verify_resources_arch(resources, norm, mac=mac)
+
+
+def smoke(resources: Path = RES, arch: str | None = None, *, verify_arch: bool = True) -> None:
+    target_arch = normalize_arch(arch) if arch else _detect_resources_arch(resources)
+    step(f"Clean-environment smoke check ({resources}, {target_arch})")
     has_flasher = not MAC or (resources / "flasher/prebuilt").is_dir()
+    static_checks = [lambda: run([sys.executable, ROOT / "tools/sync_fonts.py", "--verify", resources / "design/vendor"])]
     if has_flasher:
-        load_prebuilt_bundle(resources / "flasher/prebuilt")
-    run([sys.executable, ROOT / "tools/sync_fonts.py", "--verify", resources / "design/vendor"])
+        static_checks.append(lambda: load_prebuilt_bundle(resources / "flasher/prebuilt"))
+    if verify_arch:
+        static_checks.append(lambda: _verify_resources_arch(resources, target_arch, mac=MAC))
+    with ThreadPoolExecutor(max_workers=len(static_checks)) as pool:
+        for fut in [pool.submit(fn) for fn in static_checks]:
+            fut.result()
+    if not can_execute_target_arch(target_arch):
+        if not MAC and has_flasher:
+            zadig_exe = resources / "flasher" / "tools" / ZADIG_FILENAME
+            zadig_ini = resources / "flasher" / "tools" / "zadig.ini"
+            if not zadig_ini.is_file() or _file_sha256(zadig_exe) != ZADIG_SHA256:
+                raise RuntimeError(f"bundled Zadig verification failed in {resources}")
+        pages = list((resources / "design" / "neos").glob("*.html")) + list((resources / "design" / "widgets").glob("*.html"))
+        if len(pages) < 10:
+            raise RuntimeError(f"expected >= 10 pages in {resources / 'design'}, found {len(pages)}")
+        print(f"   ok: cross-arch static smoke verified ({target_arch} on {host_arch()} host; {len(pages)} pages)", flush=True)
+        return
     if MAC:
         imports = ("neos75screen.service.server, neos75screen.live.runner, neos75screen.live._spectrum, "
                    "hid, qmk_via_api, PIL.Image, psutil, usb, libusb_package")
@@ -557,24 +1048,30 @@ def smoke(resources: Path = RES) -> None:
         imports = IMPORTS
         exe = resources / "python/python.exe"
     with tempfile.TemporaryDirectory(prefix="neos75_clean_smoke_") as tmp_dir:
-        sandbox = Path(tmp_dir)
-        env = _clean_smoke_env(resources, sandbox)
-        run([exe, *(["-I"] if MAC else []), "-B", "-c",
-             f"import math, sys, {imports}; from neos75screen.live import library; "
-             "from neos75screen.live._spectrum import SpectrumAnalyzer; "
-             "assert 'numpy' not in sys.modules and 'soundcard' not in sys.modules; "
-             "n = len(library.widgets()); assert n >= 10, n; "
-             "a = SpectrumAnalyzer(48000); "
-             "tone = [0.5 * math.sin(2.0 * math.pi * 1000.0 * i / 48000.0) for i in range(2048)]; "
-             "lvl = a.push_mono(tone); assert lvl is not None and len(lvl) == 24 and max(lvl) > 0.7, lvl; "
-             "print('   ok:', n, 'pages + pure-Python FFT spectrum')"], env=env)
-        _smoke_service_clean_env(exe, env, sandbox)
-        if MAC:
+        root_sandbox = Path(tmp_dir)
+
+        def _check_imports() -> None:
+            sb = root_sandbox / "imports"
+            env = _clean_smoke_env(resources, sb)
+            run([exe, *(["-I"] if MAC else []), "-B", "-c",
+                 f"import math, sys, {imports}; from neos75screen.live import library; "
+                 "from neos75screen.live._spectrum import SpectrumAnalyzer; "
+                 "assert 'numpy' not in sys.modules and 'soundcard' not in sys.modules; "
+                 "n = len(library.widgets()); assert n >= 10, n; "
+                 "a = SpectrumAnalyzer(48000); "
+                 "tone = [0.5 * math.sin(2.0 * math.pi * 1000.0 * i / 48000.0) for i in range(2048)]; "
+                 "lvl = a.push_mono(tone); assert lvl is not None and len(lvl) == 24 and max(lvl) > 0.7, lvl; "
+                 "print('   ok:', n, 'pages + pure-Python FFT spectrum')"], env=env)
+
+        def _check_service() -> None:
+            sb = root_sandbox / "service"
+            env = _clean_smoke_env(resources, sb)
+            _smoke_service_clean_env(exe, env, sb)
+
+        def _check_mac_helpers() -> None:
+            sb = root_sandbox / "helper"
+            env = _clean_smoke_env(resources, sb)
             helper = resources / "helpers/Neos75Helper"
-            adapter = resources / "helpers/media-remote"
-            for name in ("mediaremote-adapter.pl", "MediaRemoteAdapter.framework", "MediaRemoteAdapterTestClient"):
-                if not (adapter / name).exists():
-                    raise RuntimeError(f"missing optional system media asset: {adapter / name}")
             for command, key in (("capabilities", "permissions"), ("sensors", "thermal_state")):
                 payload = json.loads(subprocess.check_output([helper, command], env=env, timeout=10))
                 if not isinstance(payload, dict) or key not in payload:
@@ -583,8 +1080,20 @@ def smoke(resources: Path = RES) -> None:
                  "import libusb_package; from pathlib import Path; "
                  "p = Path(libusb_package.find_library('libusb-1.0')).resolve(strict=True); "
                  f"assert p.is_relative_to(Path({str(resources / 'python')!r}).resolve()), p"], env=env)
+
+        def _check_flasher() -> None:
+            sb = root_sandbox / "flasher"
+            env = _clean_smoke_env(resources, sb)
+            _smoke_flasher_clean_env(exe, resources, env, sb)
+
+        live_tasks = [_check_imports, _check_service]
+        if MAC:
+            live_tasks.append(_check_mac_helpers)
         if has_flasher:
-            _smoke_flasher_clean_env(exe, resources, env, sandbox)
+            live_tasks.append(_check_flasher)
+        with ThreadPoolExecutor(max_workers=len(live_tasks)) as pool:
+            for fut in [pool.submit(fn) for fn in live_tasks]:
+                fut.result()
 
 
 def _yaml_scalar(text: str, key: str) -> str | None:
@@ -597,7 +1106,90 @@ def _yaml_scalar(text: str, key: str) -> str | None:
     return val
 
 
-def verify_updater_artifacts(dist_dir: Path, unpacked_resources: Path, version: str) -> None:
+def _parse_manifest_files(text: str) -> list[dict[str, str | int]]:
+    entries: list[dict[str, str | int]] = []
+    in_files = False
+    cur: dict[str, str | int] | None = None
+    for raw in text.splitlines():
+        if re.match(r"^files:\s*$", raw):
+            in_files = True
+            continue
+        if in_files and raw and not raw[0].isspace():
+            in_files = False
+            cur = None
+            continue
+        if not in_files or not raw.strip():
+            continue
+        m_item = re.match(r"^\s+-\s+([A-Za-z0-9_]+):\s*(.+?)\s*$", raw)
+        if m_item:
+            cur = {}
+            entries.append(cur)
+            k, v = m_item.group(1), m_item.group(2).strip().strip("'\"")
+            cur[k] = int(v) if k == "size" and v.isdigit() else v
+            continue
+        m_field = re.match(r"^\s+([A-Za-z0-9_]+):\s*(.+?)\s*$", raw)
+        if m_field and cur is not None:
+            k, v = m_field.group(1), m_field.group(2).strip().strip("'\"")
+            cur[k] = int(v) if k == "size" and v.isdigit() else v
+    return entries
+
+
+def _file_sha512_b64(path: Path) -> str:
+    digest = hashlib.sha512()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return base64.b64encode(digest.digest()).decode("ascii")
+
+
+def write_windows_update_manifests(dist_dir: Path, version: str, arches: tuple[str, ...] | list[str]) -> Path:
+    """Emit unified multi-arch `latest.yml` (and `<pre>.yml` for prereleases) with x64 ordered first."""
+    ordered = sorted(
+        dict.fromkeys(normalize_arch(a) for a in arches),
+        key=lambda a: (0 if a == "x64" else 1, a),
+    )
+    if not ordered:
+        raise RuntimeError("no Windows architectures specified for manifest generation")
+
+    def _hash_one(arch: str) -> tuple[str, str, int]:
+        exe_name = windows_installer_name(version, arch)
+        exe = dist_dir / exe_name
+        if not exe.is_file():
+            raise RuntimeError(f"missing installer for manifest generation: {exe}")
+        return exe_name, _file_sha512_b64(exe), exe.stat().st_size
+
+    with ThreadPoolExecutor(max_workers=len(ordered)) as pool:
+        entries = list(pool.map(_hash_one, ordered))
+    release_date = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    lines = [f"version: {version}", "files:"]
+    for exe_name, sha512, size in entries:
+        lines.extend([
+            f"  - url: {exe_name}",
+            f"    sha512: {sha512}",
+            f"    size: {size}",
+        ])
+    primary_name, primary_sha512, _ = entries[0]
+    lines.extend([
+        f"path: {primary_name}",
+        f"sha512: {primary_sha512}",
+        f"releaseDate: '{release_date}'",
+        "",
+    ])
+    manifest = "\n".join(lines)
+    latest_yml = dist_dir / "latest.yml"
+    latest_yml.write_text(manifest, encoding="utf-8")
+    pre_name = prerelease_channel_name(version)
+    if pre_name is not None:
+        (dist_dir / f"{pre_name}.yml").write_text(manifest, encoding="utf-8")
+    return latest_yml
+
+
+def verify_updater_artifacts(
+    dist_dir: Path,
+    unpacked_resources: Path,
+    version: str,
+    arches: tuple[str, ...] | list[str] | None = None,
+) -> None:
     """Validate app-update.yml, latest.yml (and <channel>.yml for prereleases), and .blockmap gzip JSON."""
     pre_name = prerelease_channel_name(version)
     if pre_name is not None and pre_name not in SUPPORTED_PRERELEASE_CHANNELS:
@@ -621,10 +1213,15 @@ def verify_updater_artifacts(dist_dir: Path, unpacked_resources: Path, version: 
     if re.search(r"(?m)^channel\s*:", cfg):
         raise RuntimeError(f"{app_update_yml} must not hardcode channel (breaks runtime stable/beta channel switching)")
 
-    exe_name = f"Neos75Screen-Setup-{version}.exe"
-    exe = dist_dir / exe_name
-    if not exe.is_file():
-        raise RuntimeError(f"no installer at {exe}")
+    if arches is not None:
+        ordered_arches = sorted(
+            dict.fromkeys(normalize_arch(a) for a in arches),
+            key=lambda a: (0 if a == "x64" else 1, a),
+        )
+        exe_names = [windows_installer_name(version, a) for a in ordered_arches]
+    else:
+        found_tagged = [windows_installer_name(version, a) for a in WIN_ARCHES if (dist_dir / windows_installer_name(version, a)).is_file()]
+        exe_names = found_tagged if found_tagged else [windows_installer_name(version, None)]
 
     latest_yml = dist_dir / "latest.yml"
     if not latest_yml.is_file():
@@ -632,21 +1229,41 @@ def verify_updater_artifacts(dist_dir: Path, unpacked_resources: Path, version: 
     manifest = latest_yml.read_text(encoding="utf-8")
     if _yaml_scalar(manifest, "version") != version:
         raise RuntimeError(f"{latest_yml} version={_yaml_scalar(manifest, 'version')!r}, expected {version!r}")
-    if _yaml_scalar(manifest, "path") != exe_name:
-        raise RuntimeError(f"{latest_yml} path={_yaml_scalar(manifest, 'path')!r}, expected {exe_name!r}")
 
-    digest = hashlib.sha512()
-    with exe.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            digest.update(chunk)
-    actual_sha512 = base64.b64encode(digest.digest()).decode("ascii")
-    manifest_sha512 = _yaml_scalar(manifest, "sha512")
-    if manifest_sha512 != actual_sha512:
-        raise RuntimeError(f"{latest_yml} sha512 mismatch for {exe_name}")
-    actual_size = exe.stat().st_size
-    size_match = re.search(r"(?m)^\s+size:\s*(\d+)\s*$", manifest)
-    if not size_match or int(size_match.group(1)) != actual_size:
-        raise RuntimeError(f"{latest_yml} size mismatch for {exe_name} (actual {actual_size})")
+    parsed_files = {str(item.get("url")): item for item in _parse_manifest_files(manifest) if item.get("url")}
+    primary_exe_name = exe_names[0]
+    if _yaml_scalar(manifest, "path") != primary_exe_name:
+        raise RuntimeError(f"{latest_yml} path={_yaml_scalar(manifest, 'path')!r}, expected {primary_exe_name!r}")
+
+    def _verify_one(item: tuple[int, str]) -> None:
+        idx, exe_name = item
+        exe = dist_dir / exe_name
+        if not exe.is_file():
+            raise RuntimeError(f"no installer at {exe}")
+        actual_sha512 = _file_sha512_b64(exe)
+        actual_size = exe.stat().st_size
+        entry = parsed_files.get(exe_name)
+        if not entry:
+            raise RuntimeError(f"{latest_yml} missing files[] entry for {exe_name}")
+        if entry.get("sha512") != actual_sha512:
+            raise RuntimeError(f"{latest_yml} sha512 mismatch for {exe_name}")
+        if entry.get("size") != actual_size:
+            raise RuntimeError(f"{latest_yml} size mismatch for {exe_name} (actual {actual_size})")
+        if idx == 0 and _yaml_scalar(manifest, "sha512") != actual_sha512:
+            raise RuntimeError(f"{latest_yml} sha512 mismatch for {exe_name}")
+
+        blockmap = dist_dir / f"{exe_name}.blockmap"
+        if not blockmap.is_file():
+            raise RuntimeError(f"missing electron-updater release artifact: {blockmap}")
+        try:
+            bm_data = json.loads(gzip.decompress(blockmap.read_bytes()).decode("utf-8"))
+        except Exception as exc:
+            raise RuntimeError(f"invalid gzip/JSON blockmap {blockmap}: {exc}") from exc
+        if not isinstance(bm_data, dict) or not bm_data.get("files"):
+            raise RuntimeError(f"blockmap {blockmap} missing files table")
+
+    with ThreadPoolExecutor(max_workers=max(1, len(exe_names))) as pool:
+        list(pool.map(_verify_one, enumerate(exe_names)))
 
     if pre_name is not None:
         channel_yml = dist_dir / f"{pre_name}.yml"
@@ -654,16 +1271,6 @@ def verify_updater_artifacts(dist_dir: Path, unpacked_resources: Path, version: 
             raise RuntimeError(f"missing prerelease channel manifest: {channel_yml}")
         if channel_yml.read_text(encoding="utf-8") != manifest:
             raise RuntimeError(f"{channel_yml} differs from {latest_yml}")
-
-    blockmap = dist_dir / f"{exe_name}.blockmap"
-    if not blockmap.is_file():
-        raise RuntimeError(f"missing electron-updater release artifact: {blockmap}")
-    try:
-        bm_data = json.loads(gzip.decompress(blockmap.read_bytes()).decode("utf-8"))
-    except Exception as exc:
-        raise RuntimeError(f"invalid gzip/JSON blockmap {blockmap}: {exc}") from exc
-    if not isinstance(bm_data, dict) or not bm_data.get("files"):
-        raise RuntimeError(f"blockmap {blockmap} missing files table")
 
 
 def verify_slim_bundle(unpacked_dir: Path) -> None:
@@ -686,7 +1293,6 @@ def verify_slim_bundle(unpacked_dir: Path) -> None:
                 raise RuntimeError(f"missing required Electron locale {required} in {locales_dir}: {paks}")
     asar = resources / "app.asar"
     if asar.is_file():
-        import struct
         with asar.open("rb") as fh:
             fh.seek(12)
             header_len = struct.unpack("<I", fh.read(4))[0]
@@ -709,53 +1315,300 @@ def verify_slim_bundle(unpacked_dir: Path) -> None:
           f"MiSansVF={misans_mb:.2f} MiB, python={py_mb:.1f} MiB)", flush=True)
 
 
-def installer(version: str) -> Path:
-    step("Installer (electron-builder)")
-    npm = shutil.which("npm.cmd") or shutil.which("npm")
-    if not npm:
-        sys.exit("Node.js / npm not found")
+def _electron_builder_bin() -> Path:
+    name = "electron-builder.cmd" if sys.platform == "win32" else "electron-builder"
+    candidate = APP / "node_modules" / ".bin" / name
+    if candidate.is_file():
+        return candidate
+    found = shutil.which("electron-builder.cmd") or shutil.which("electron-builder")
+    if found:
+        return Path(found)
+    sys.exit(f"electron-builder not found at {candidate}; run `npm --prefix app install`")
+
+
+def _write_eb_config(cfg_path: Path, *, out_dir: Path, res_dir: Path | None) -> Path:
+    base_cfg = json.loads((APP / "package.json").read_text(encoding="utf-8")).get("build", {})
+    cfg = dict(base_cfg)
+    cfg["extends"] = None
+    cfg["directories"] = {
+        **dict(cfg.get("directories", {})),
+        "output": str(out_dir.resolve()),
+    }
+    if res_dir is not None:
+        cfg["extraResources"] = [{"from": str(res_dir.resolve()), "to": ".", "filter": ["**/*"]}]
+    else:
+        cfg["extraResources"] = []
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return cfg_path
+
+
+def _move_replace(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() or dst.is_symlink():
+        if dst.is_dir() and not dst.is_symlink():
+            shutil.rmtree(dst)
+        else:
+            dst.unlink()
+    shutil.move(str(src), str(dst))
+
+
+def installer(
+    version: str,
+    arch: str | None = None,
+    *,
+    res_dir: Path | None = None,
+    out_dir: Path | None = None,
+) -> Path:
+    norm = normalize_arch(arch) if arch else ("arm64" if MAC else "x64")
+    step(f"Installer (electron-builder, {norm})")
+    eb = _electron_builder_bin()
+    dist = APP / "dist"
+    dist.mkdir(parents=True, exist_ok=True)
+    staged_res = res_dir or RES
+    work_out = out_dir or (APP / f"dist-{norm}")
+    if work_out.exists():
+        shutil.rmtree(work_out)
+
     if MAC:
-        run([npm, "run", "dist:mac"], cwd=APP)
-        dist = APP / "dist"
-        name = json.loads((APP / "package.json").read_text(encoding="utf-8"))["build"]["executableName"]
-        bundle = dist / "mac-arm64" / f"{name}.app"
-        verify_slim_bundle(bundle)
-        smoke(bundle / "Contents/Resources")
-        dmg = dist / f"Neos75Screen-{version}-arm64.dmg"
-        for artifact in (dmg, dmg.with_suffix(".zip")):
-            if not artifact.is_file():
-                sys.exit(f"missing installer artifact: {artifact}")
-        return dmg
-    run([npm, "run", "dist"], cwd=APP)
-    smoke(APP / "dist/win-unpacked/resources")
-    pre_name = prerelease_channel_name(version)
-    latest_yml = APP / "dist" / "latest.yml"
-    if pre_name is not None and latest_yml.is_file():
-        # Emit <channel>.yml (e.g. beta.yml) alongside latest.yml so electron-updater hits 200 on first request.
-        shutil.copyfile(latest_yml, APP / "dist" / f"{pre_name}.yml")
+        out_dmg = APP / f"dist-{norm}-dmg"
+        out_zip = APP / f"dist-{norm}-zip"
+        for d in (out_dmg, out_zip):
+            if d.exists():
+                shutil.rmtree(d)
+        cfg_dir = _write_eb_config(CACHE / f"eb-{norm}-dir.json", out_dir=work_out, res_dir=staged_res)
+        cfg_dmg = _write_eb_config(CACHE / f"eb-{norm}-dmg.json", out_dir=out_dmg, res_dir=None)
+        cfg_zip = _write_eb_config(CACHE / f"eb-{norm}-zip.json", out_dir=out_zip, res_dir=None)
+        try:
+            run([eb, "--mac", "dir", f"--{norm}", "--publish", "never", "--config", cfg_dir], cwd=APP)
+            bundle = unpacked_dir_for(work_out, norm, mac=True)
+
+            def _pack_dmg() -> None:
+                run([eb, "--mac", "dmg", f"--{norm}", "--prepackaged", bundle, "--publish", "never", "--config", cfg_dmg], cwd=APP)
+
+            def _pack_zip() -> None:
+                run([eb, "--mac", "zip", f"--{norm}", "--prepackaged", bundle, "--publish", "never", "--config", cfg_zip], cwd=APP)
+
+            def _verify_mac() -> None:
+                verify_slim_bundle(bundle)
+                verify_bundle_arch(bundle, norm)
+                smoke(bundle / "Contents/Resources", arch=norm, verify_arch=False)
+
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                futs = [pool.submit(fn) for fn in (_pack_dmg, _pack_zip, _verify_mac)]
+                for fut in futs:
+                    fut.result()
+
+            dmg_name = f"Neos75Screen-{version}-{norm}.dmg"
+            zip_name = f"Neos75Screen-{version}-{norm}.zip"
+            dmg_src = out_dmg / dmg_name
+            zip_src = out_zip / zip_name
+            for artifact in (dmg_src, zip_src):
+                if not artifact.is_file():
+                    raise RuntimeError(f"missing installer artifact: {artifact}")
+            with _DIST_LOCK:
+                _move_replace(bundle.parent, dist / bundle.parent.name)
+                _move_replace(dmg_src, dist / dmg_name)
+                _move_replace(zip_src, dist / zip_name)
+                for extra_dir in (out_dmg, out_zip):
+                    for bm in extra_dir.glob("*.blockmap"):
+                        _move_replace(bm, dist / bm.name)
+            return dist / dmg_name
+        finally:
+            for p in (cfg_dir, cfg_dmg, cfg_zip):
+                p.unlink(missing_ok=True)
+            for d in (work_out, out_dmg, out_zip):
+                shutil.rmtree(d, ignore_errors=True)
+
+    cfg_win = _write_eb_config(CACHE / f"eb-{norm}-win.json", out_dir=work_out, res_dir=staged_res)
     try:
-        verify_updater_artifacts(APP / "dist", APP / "dist/win-unpacked/resources", version)
-        verify_slim_bundle(APP / "dist/win-unpacked")
-    except RuntimeError as exc:
-        sys.exit(str(exc))
-    verified_ymls = f"latest.yml + {pre_name}.yml" if pre_name is not None else "latest.yml"
-    print(f"   ok: app-update.yml, {verified_ymls} (SHA-512 & size) and .blockmap verified", flush=True)
-    return APP / "dist" / f"Neos75Screen-Setup-{version}.exe"
+        run([eb, "--win", "nsis", f"--{norm}", "--publish", "never", "--config", cfg_win], cwd=APP)
+        unpacked = unpacked_dir_for(work_out, norm, mac=False)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futs = [
+                pool.submit(verify_slim_bundle, unpacked),
+                pool.submit(verify_bundle_arch, unpacked, norm),
+                pool.submit(smoke, unpacked / "resources", norm, verify_arch=False),
+            ]
+            for fut in futs:
+                fut.result()
+        exe_name = windows_installer_name(version, norm)
+        exe_src = work_out / exe_name
+        bm_src = work_out / f"{exe_name}.blockmap"
+        if not exe_src.is_file():
+            raise RuntimeError(f"missing installer artifact: {exe_src}")
+        if not bm_src.is_file():
+            raise RuntimeError(f"missing installer blockmap: {bm_src}")
+        with _DIST_LOCK:
+            _move_replace(unpacked, dist / unpacked.name)
+            _move_replace(exe_src, dist / exe_name)
+            _move_replace(bm_src, dist / bm_src.name)
+        return dist / exe_name
+    finally:
+        cfg_win.unlink(missing_ok=True)
+        shutil.rmtree(work_out, ignore_errors=True)
+
+
+def _stage_arch(
+    app_version: str,
+    arch: str,
+    prebuilt: dict | None,
+    *,
+    stage_only: bool = False,
+    wheel_dir: Path | None = None,
+    res_dir: Path | None = None,
+    sdk_wheel: Path | None = None,
+    media_remote_dir: Path | None = None,
+    sync_fonts: bool = True,
+    run_icon: bool = True,
+    run_smoke: bool = True,
+) -> None:
+    target_res = res_dir or RES
+    if target_res.exists():
+        shutil.rmtree(target_res)   # fails loudly when a file in it is in use
+    target_res.mkdir(parents=True)
+    if stage_only:
+        if MAC:
+            run([sys.executable, ROOT / "tools/build_mac_helper.py", "--arch", arch, "--packaged",
+                 "--output", target_res / "helpers/Neos75Helper"])
+            run([sys.executable, ROOT / "tools/build_media_remote.py", "--output", target_res / "helpers/media-remote"])
+            mac_runtime(arch)
+        else:
+            py_ver = venv_version()
+            python_runtime(py_ver, arch)
+            site_packages(py_ver, arch, wheel_dir=wheel_dir)
+        design()
+        flasher_bundle(prebuilt, stage_only=stage_only, arch=arch)
+        build_info(app_version, arch)
+        if run_icon:
+            icon()
+        if run_smoke:
+            smoke(target_res, arch=arch)
+        return
+
+    if MAC:
+        def _stage_media_remote() -> None:
+            dst = target_res / "helpers/media-remote"
+            if media_remote_dir is not None and media_remote_dir.is_dir():
+                shutil.copytree(media_remote_dir, dst, symlinks=True)
+            else:
+                run([sys.executable, ROOT / "tools/build_media_remote.py", "--output", dst])
+
+        tasks = [
+            lambda: run([sys.executable, ROOT / "tools/build_mac_helper.py", "--arch", arch, "--packaged",
+                         "--output", target_res / "helpers/Neos75Helper"]),
+            _stage_media_remote,
+            lambda: mac_runtime(arch, res_dir=target_res, sdk_wheel=sdk_wheel),
+            lambda: design(res_dir=target_res, sync_fonts=sync_fonts),
+            lambda: flasher_bundle(prebuilt, stage_only=False, arch=arch, res_dir=target_res),
+        ]
+    else:
+        py_ver = venv_version()
+
+        def _stage_win_python() -> None:
+            python_runtime(py_ver, arch, res_dir=target_res)
+            site_packages(py_ver, arch, res_dir=target_res, wheel_dir=wheel_dir, sdk_wheel=sdk_wheel)
+
+        tasks = [
+            _stage_win_python,
+            lambda: design(res_dir=target_res, sync_fonts=sync_fonts),
+            lambda: flasher_bundle(prebuilt, stage_only=False, arch=arch, res_dir=target_res),
+        ]
+
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        for fut in [pool.submit(fn) for fn in tasks]:
+            fut.result()
+
+    build_info(app_version, arch, res_dir=target_res)
+    if run_icon:
+        icon()
+    if run_smoke:
+        smoke(target_res, arch=arch)
+    else:
+        _verify_resources_arch(target_res, arch, mac=MAC)
+
+
+def _prepare_shared_inputs(
+    arches: tuple[str, ...],
+    prebuilt: dict | None,
+    *,
+    wheel_dir: Path | None,
+) -> tuple[dict | None, Path | None, Path | None]:
+    """Build/download inputs shared across architectures once, concurrently."""
+    step(f"Preparing shared build inputs ({', '.join(arches)}, {_cpu_jobs()} CPU threads)")
+    sdk_wheel_dir = CACHE / "sdk-wheel"
+    media_remote_cache = CACHE / "media-remote"
+    prebuilt_cache = CACHE / "prebuilt-compiled"
+
+    def _prep_prebuilt() -> dict | None:
+        if prebuilt is not None:
+            return prebuilt
+        try:
+            make_patch.compiler()
+        except ValueError as exc:
+            raise RuntimeError(f"{exc}。请传入 --prebuilt-dir DIR，或安装 Arm GNU 14.3.Rel1。") from exc
+        if prebuilt_cache.exists():
+            shutil.rmtree(prebuilt_cache)
+        make_patch.build_prebuilt_bundle(prebuilt_cache)
+        return load_prebuilt_bundle(prebuilt_cache)
+
+    def _prep_media_remote() -> Path | None:
+        if not MAC:
+            return None
+        run([sys.executable, ROOT / "tools/build_media_remote.py", "--output", media_remote_cache])
+        return media_remote_cache
+
+    def _prep_win_shared() -> None:
+        with _cache_lock(ZADIG_FILENAME):
+            _download_verified(ZADIG_URL, CACHE / ZADIG_FILENAME, ZADIG_SHA256)
+        if "arm64" in arches:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f1 = pool.submit(_download_win_arm64_libusb_cache)
+                f2 = pool.submit(ensure_win_arm64_qmk_via_api_wheel, wheel_dir)
+                f1.result()
+                f2.result()
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        f_fonts = pool.submit(run, [sys.executable, ROOT / "tools/sync_fonts.py"])
+        f_icon = pool.submit(icon)
+        f_wheel = pool.submit(_build_sdk_wheel, sdk_wheel_dir)
+        f_prebuilt = pool.submit(_prep_prebuilt)
+        f_platform = pool.submit(_prep_media_remote if MAC else _prep_win_shared)
+        f_fonts.result()
+        f_icon.result()
+        sdk_wheel = f_wheel.result()
+        resolved_prebuilt = f_prebuilt.result()
+        media_dir = f_platform.result() if MAC else None
+        if not MAC:
+            f_platform.result()
+    return resolved_prebuilt, sdk_wheel, media_dir
+
+
+def _download_win_arm64_libusb_cache() -> None:
+    with _cache_lock(LIBUSB_WHEEL_NAME):
+        _download_verified(LIBUSB_WHEEL_URL, CACHE / LIBUSB_WHEEL_NAME, LIBUSB_WHEEL_SHA256)
 
 
 def main() -> None:
+    t0 = time.perf_counter()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--arch", choices=("all", "x64", "arm64"),
+                    help="target CPU architecture (default: all supported arches for full builds, host arch for --stage-only)")
     ap.add_argument("--prebuilt-dir", type=Path, metavar="DIR",
                     help="bundle validated release runtimes for every supported target without compiling")
+    ap.add_argument("--wheel-dir", type=Path, metavar="DIR",
+                    help="directory containing prebuilt cross-arch wheels (e.g. qmk_via_api-*-win_arm64.whl)")
     ap.add_argument("--stage-only", action="store_true", help="prepare app/build/resources, no installer")
     ap.add_argument("--smoke-only", nargs="?", const="", metavar="DIR",
                     help="run only the clean-environment smoke check on DIR (default: win-unpacked/resources or build/resources)")
     args = ap.parse_args()
     if sys.platform not in ("win32", "darwin"):
-        sys.exit("build the installer on Windows or Apple Silicon macOS")
+        sys.exit("build the installer on Windows or macOS")
     source = args.prebuilt_dir or os.environ.get("NEOS75_PREBUILT")
     # Snapshot validated inputs before replacing staging, including inputs from a previous stage.
     prebuilt = load_prebuilt_bundle(Path(source)) if source else None
+    wheel_dir_raw = args.wheel_dir or os.environ.get("NEOS75_WHEEL_DIR")
+    wheel_dir = Path(wheel_dir_raw).expanduser().resolve() if wheel_dir_raw else None
     if args.smoke_only is not None:
         if args.smoke_only:
             target_res = Path(args.smoke_only).expanduser().resolve()
@@ -764,7 +1617,7 @@ def main() -> None:
             target_res = unpacked if (not MAC and unpacked.is_dir()) else RES
         if not target_res.is_dir():
             sys.exit(f"resources directory not found: {target_res}")
-        smoke(target_res)
+        smoke(target_res, arch=args.arch if args.arch and args.arch != "all" else None)
         print("\nCLEAN SMOKE: PASS")
         return
     if not VENV_PY.is_file():
@@ -772,6 +1625,7 @@ def main() -> None:
     app_version = json.loads((APP / "package.json").read_text(encoding="utf-8"))["version"]
     try:
         pre_name = prerelease_channel_name(app_version)
+        arches = resolve_build_arches(args.arch, platform_name=sys.platform, stage_only=args.stage_only)
     except ValueError as exc:
         sys.exit(str(exc))
     if pre_name is not None and pre_name not in SUPPORTED_PRERELEASE_CHANNELS:
@@ -779,37 +1633,70 @@ def main() -> None:
             f"unsupported prerelease version {app_version!r}: use -beta.N (e.g. 1.8.0-beta.1) "
             "so electron-updater can smoothly upgrade from beta to stable"
         )
-    if RES.exists():
-        shutil.rmtree(RES)   # fails loudly when a file in it is in use
-    RES.mkdir(parents=True)
-    if MAC:
-        run([sys.executable, ROOT / "tools/build_mac_helper.py", "--packaged", "--output", RES / "helpers/Neos75Helper"])
-        run([sys.executable, ROOT / "tools/build_media_remote.py", "--output", RES / "helpers/media-remote"])
-        mac_runtime()
-    else:
-        python_runtime(venv_version())
-        site_packages()
-    design()
-    flasher_bundle(prebuilt, stage_only=args.stage_only)
-    build_info(app_version)
-    icon()
-    smoke()
+    if args.stage_only and len(arches) > 1:
+        sys.exit("--stage-only targets a single architecture; pass --arch x64 or --arch arm64")
+
     if args.stage_only:
-        print(f"\nstaged: {RES}")
+        arch = arches[0]
+        step(f"=== Staging target: {'macOS' if MAC else 'Windows'} {arch} (v{app_version}) ===")
+        _stage_arch(app_version, arch, prebuilt, stage_only=True, wheel_dir=wheel_dir)
+        print(f"\nstaged ({arch}): {RES}")
         return
-    out = installer(app_version)
+
+    try:
+        prebuilt, sdk_wheel, media_remote_dir = _prepare_shared_inputs(arches, prebuilt, wheel_dir=wheel_dir)
+    except RuntimeError as exc:
+        sys.exit(str(exc))
+
+    def _build_one_arch(arch: str) -> tuple[str, Path]:
+        step(f"=== Building target: {'macOS' if MAC else 'Windows'} {arch} (v{app_version}) ===")
+        arch_res = BUILD / f"resources-{arch}"
+        arch_out = APP / f"dist-{arch}"
+        try:
+            _stage_arch(
+                app_version,
+                arch,
+                prebuilt,
+                stage_only=False,
+                wheel_dir=wheel_dir,
+                res_dir=arch_res,
+                sdk_wheel=sdk_wheel,
+                media_remote_dir=media_remote_dir,
+                sync_fonts=False,
+                run_icon=False,
+                run_smoke=False,
+            )
+            return arch, installer(app_version, arch, res_dir=arch_res, out_dir=arch_out)
+        finally:
+            shutil.rmtree(arch_res, ignore_errors=True)
+
+    try:
+        with ThreadPoolExecutor(max_workers=len(arches)) as pool:
+            built_outputs = list(pool.map(_build_one_arch, arches))
+    except RuntimeError as exc:
+        sys.exit(str(exc))
+
+    elapsed = time.perf_counter() - t0
     kind_label = f"PRE-RELEASE ({pre_name})" if pre_name is not None else "STABLE RELEASE"
-    print(f"\ninstaller [{kind_label}]: {out} ({out.stat().st_size / 1e6:.0f} MB)")
     if MAC:
-        assets = [out, out.with_suffix(".zip")]
-        print(f"macOS release assets (upload both to GitHub Release v{app_version}):")
+        assets = expected_mac_release_assets(APP / "dist", app_version, arches)
+        print(f"\nmacOS installers [{kind_label}] ({', '.join(arches)}, built in {elapsed:.1f}s):")
         for asset in assets:
-            print(f"  - {asset}")
+            print(f"  - {asset} ({asset.stat().st_size / 1e6:.1f} MB)")
     else:
-        assets = expected_windows_release_assets(APP / "dist", app_version)
-        print(f"release assets for electron-updater (upload all {len(assets)} to GitHub Release v{app_version}):")
+        write_windows_update_manifests(APP / "dist", app_version, arches)
+        primary_arch = "x64" if "x64" in arches else arches[0]
+        primary_unpacked_res = unpacked_dir_for(APP / "dist", primary_arch, mac=False) / "resources"
+        try:
+            verify_updater_artifacts(APP / "dist", primary_unpacked_res, app_version, arches=arches)
+        except RuntimeError as exc:
+            sys.exit(str(exc))
+        verified_ymls = f"latest.yml + {pre_name}.yml" if pre_name is not None else "latest.yml"
+        print(f"   ok: app-update.yml, {verified_ymls} (multi-arch SHA-512 & size) and .blockmap verified", flush=True)
+        assets = expected_windows_release_assets(APP / "dist", app_version, arches)
+        print(f"\nWindows release assets [{kind_label}] ({', '.join(arches)}, built in {elapsed:.1f}s, upload all {len(assets)} to GitHub Release v{app_version}):")
         for asset in assets:
-            print(f"  - {asset}")
+            print(f"  - {asset} ({asset.stat().st_size / 1e6:.1f} MB)")
     if pre_name is not None:
         print(f"\nIMPORTANT: v{app_version} is a pre-release — ALWAYS publish with --prerelease (never as Latest):")
     print("  python tools/release.py publish            # preview & verify gh release command")

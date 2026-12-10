@@ -1714,6 +1714,10 @@ function renderUpdateState(info) {
     dl.classList.toggle("hidden", !u.downloadUrl || busy);
     rn.classList.remove("hidden");
     notes.classList.add("hidden");
+  } else if (u.assetMissingForArch) {
+    st.textContent = `远端已有 v${u.latest}，但尚未提供当前架构（${u.arch || "unknown"}）安装包${sourceSuffix}`;
+    inst.classList.add("hidden"); cancelBtn.classList.add("hidden");
+    dl.classList.add("hidden"); rn.classList.remove("hidden"); notes.classList.add("hidden");
   } else {
     st.textContent = channel === "beta"
       ? (currentIsPre ? `已是最新测试版（v${u.current}${sourceSuffix}）` : `已是最新版本（v${u.current}，测试版通道暂无更新${sourceSuffix}）`)
@@ -1787,6 +1791,7 @@ async function runUpdateCheck({ force = false, quiet = false } = {}) {
       if (info.error) toast(`检查更新失败：${info.error}`, true);
       else if (info.hasUpdate) toast(`发现${info.isPrerelease ? "测试版" : "新版本"} v${info.latest}`);
       else if (info.aheadOfStable) toast(`当前测试版 v${info.current} 高于正式版 v${info.latest}，将在更高正式版发布后更新`);
+      else if (info.assetMissingForArch) toast(`远端已有 v${info.latest}，但尚未发布当前架构（${info.arch || "unknown"}）安装包`);
       else toast(`当前已是最新版本 v${info.current}`);
     }
     return info;

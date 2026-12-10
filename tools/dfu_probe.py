@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-import libusb_package
+import dfu_ops
 import usb.backend.libusb1
 import usb.core
 import usb.util
@@ -102,7 +102,7 @@ def main():
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    be = usb.backend.libusb1.get_backend(find_library=libusb_package.find_library)
+    be = usb.backend.libusb1.get_backend(find_library=dfu_ops.find_libusb_library)
     deadline = time.time() + a.wait
     while True:
         devs = list(usb.core.find(find_all=True, idVendor=0x5542, backend=be))

@@ -360,10 +360,9 @@ def main(argv=None):
     if args.dry_run:
         return 0
     # No USB or HID module is imported before the dry-run return.
-    import libusb_package
     import usb.backend.libusb1
     import usb.core
-    backend = usb.backend.libusb1.get_backend(find_library=libusb_package.find_library)
+    backend = usb.backend.libusb1.get_backend(find_library=dfu_ops.find_libusb_library)
     require(backend is not None, 'libusb backend unavailable')
     devices = list(usb.core.find(find_all=True, idVendor=0x5542, idProduct=0x1000, backend=backend))
     require(len(devices) == 1, 'Exactly one screen must already be in DFU')

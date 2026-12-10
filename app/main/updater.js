@@ -104,6 +104,89 @@ function compareSemver(a, b) {
   return 0;
 }
 
+/** @param {unknown} raw @returns {string} */
+function normalizeArch(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "amd64" || s === "x86_64" || s === "x64") return "x64";
+  if (s === "aarch64" || s === "arm64") return "arm64";
+  if (s === "x86" || s === "ia32" || s === "win32") return "ia32";
+  return s || "x64";
+}
+
+/**
+ * Detect explicit architecture tag (`x64` / `arm64` / `ia32`) from an installer filename or URL.
+ * Returns `null` for legacy un-tagged Windows installers (`Neos75Screen-Setup-1.7.5.exe`).
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function detectInstallerArch(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const base = raw.split(/[\\/]/).pop() || raw;
+  const stem = base.replace(/(?:\.(?:exe|dmg|zip|blockmap))+$/i, "");
+  const m = stem.match(/-(x64|arm64|ia32|amd64|x86_64|aarch64)$/i);
+  return m ? normalizeArch(m[1]) : null;
+}
+
+/**
+ * Extract the SemVer version from an installer filename, stripping trailing arch suffix (`-x64` / `-arm64`).
+ * @param {unknown} fileName
+ * @returns {string | null}
+ */
+function extractVersionFromInstallerName(fileName) {
+  if (typeof fileName !== "string" || !fileName.trim()) return null;
+  const base = fileName.split(/[\\/]/).pop() || fileName;
+  const stem = base
+    .replace(/(?:\.(?:exe|dmg|zip|blockmap))+$/i, "")
+    .replace(/-(?:x64|arm64|ia32|amd64|x86_64|aarch64|universal)$/i, "");
+  const m = stem.match(/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/);
+  return m && parseSemver(m[1]) ? m[1] : null;
+}
+
+/**
+ * Select the matching release asset for the current platform and CPU architecture.
+ * - macOS: strictly matches `-${arch}.dmg` / `-${arch}.zip` (never cross-arch).
+ * - Windows x64: prefers `-x64.exe`, falls back to legacy un-tagged `.exe`.
+ * - Windows non-x64 (e.g. arm64): strictly matches `-${arch}.exe` (never falls back to x64).
+ * @param {any[]} assets
+ * @param {string} latest
+ * @param {{ mac: boolean, arch: string }} target
+ */
+function selectAssetForPlatformArch(assets, latest, { mac, arch }) {
+  const normArch = normalizeArch(arch);
+  const expectedNames = mac
+    ? [`Neos75Screen-${latest}-${normArch}.dmg`, `Neos75Screen-${latest}-${normArch}.zip`]
+    : (normArch === "x64"
+      ? [`Neos75Screen-Setup-${latest}-x64.exe`, `Neos75Screen-Setup-${latest}.exe`]
+      : [`Neos75Screen-Setup-${latest}-${normArch}.exe`]);
+  return expectedNames
+    .map(name => assets.find(a => a && a.name === name))
+    .find(Boolean) || null;
+}
+
+/**
+ * Select the matching `.exe` entry from an electron-updater manifest (`latest.yml` / `beta.yml`)
+ * for the running Windows architecture, preventing cross-arch overwrites (e.g. x64 onto arm64).
+ * @param {any[]} files
+ * @param {unknown} infoPath
+ * @param {string} arch
+ * @returns {{ url: string, size?: number } | null}
+ */
+function selectManifestExeForArch(files, infoPath, arch) {
+  const normArch = normalizeArch(arch);
+  /** @type {Array<{ url: string, size?: number }>} */
+  const candidates = (Array.isArray(files) ? files : [])
+    .filter((/** @type {any} */ f) => f && typeof f.url === "string" && f.url.toLowerCase().endsWith(".exe"));
+  if (!candidates.length && typeof infoPath === "string" && infoPath.toLowerCase().endsWith(".exe")) {
+    candidates.push({ url: infoPath });
+  }
+  const exact = candidates.find(f => detectInstallerArch(f.url) === normArch);
+  if (exact) return exact;
+  if (normArch === "x64") {
+    return candidates.find(f => detectInstallerArch(f.url) === null) || null;
+  }
+  return null;
+}
+
 /**
  * Pick the highest valid SemVer non-draft release from GitHub's /releases list.
  * @param {unknown} list
@@ -605,8 +688,8 @@ function createUpdater(deps) {
     if (!shouldClean) {
       try {
         const info = JSON.parse(fs.readFileSync(path.join(pendingDir, "update-info.json"), "utf8"));
-        const m = typeof info.fileName === "string" && info.fileName.match(/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/);
-        const cmp = m ? compareSemver(m[1], app.getVersion()) : null;
+        const pendingVer = extractVersionFromInstallerName(info.fileName);
+        const cmp = pendingVer ? compareSemver(pendingVer, app.getVersion()) : null;
         if (cmp !== null && cmp <= 0) shouldClean = true;
       } catch { /* leave untouched if unreadable */ }
     }
@@ -977,12 +1060,8 @@ function createUpdater(deps) {
     /** @type {any[]} */
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
     const rawBody = typeof rel.body === "string" ? rel.body : "";
-    const expectedNames = MAC
-      ? [`Neos75Screen-${latest}-${processObj.arch}.dmg`, `Neos75Screen-${latest}-${processObj.arch}.zip`]
-      : [`Neos75Screen-Setup-${latest}.exe`];
-    const wanted = expectedNames
-      .map(name => assets.find(a => a.name === name))
-      .find(Boolean) || null;
+    const arch = normalizeArch(processObj && processObj.arch);
+    const wanted = selectAssetForPlatformArch(assets, latest, { mac: MAC, arch });
     const releaseUrl = effectiveSource === "mirror"
       ? buildReleasePageUrl("mirror", rawTag)
       : (canonicalUrlForUpdater(rel.html_url) || buildReleasePageUrl("github", rawTag));
@@ -992,17 +1071,21 @@ function createUpdater(deps) {
         : canonicalUrlForUpdater(wanted.browser_download_url))
       : null;
     const assetSize = wanted && Number.isFinite(wanted.size) && wanted.size > 0 ? wanted.size : null;
-    const hasUpdate = cmp > 0 && !(channel === "stable" && isPrerelease);
+    const versionEligible = cmp > 0 && !(channel === "stable" && isPrerelease);
+    const assetMissingForArch = versionEligible && assets.length > 0 && !downloadUrl;
+    const hasUpdate = versionEligible && !assetMissingForArch;
     const aheadOfStable = currentIsPrerelease && channel === "stable" && !isPrerelease && cmp < 0;
     return {
       current,
       currentIsPrerelease,
+      arch,
       latest,
       channel,
       source: sourcePref,
       resolvedSource: effectiveSource,
       isPrerelease,
       aheadOfStable,
+      assetMissingForArch,
       hasUpdate,
       canAutoUpdate: false,
       autoUpdateKind: null,
@@ -1107,25 +1190,28 @@ function createUpdater(deps) {
       }
       const isPrerelease = Boolean(rel.prerelease) || isPrereleaseVersion(latest);
       const currentIsPrerelease = isPrereleaseVersion(current);
-      const hasUpdate = cmp > 0 && (checkRes.isUpdateAvailable !== false);
+      const arch = normalizeArch(processObj && processObj.arch);
       const files = Array.isArray(info.files) ? info.files : [];
-      const exeFile = files.find((/** @type {any} */ f) => f && typeof f.url === "string" && f.url.toLowerCase().endsWith(".exe")) || files[0] || null;
-      const assetName = exeFile && typeof exeFile.url === "string"
-        ? path.basename(exeFile.url)
-        : (typeof info.path === "string" ? path.basename(info.path) : (apiInfo.assetName || `Neos75Screen-Setup-${latest}.exe`));
-      const assetSize = (exeFile && Number.isFinite(exeFile.size) && exeFile.size > 0)
+      const exeFile = selectManifestExeForArch(files, info.path, arch);
+      const versionEligible = cmp > 0 && (checkRes.isUpdateAvailable !== false);
+      const assetMissingForArch = versionEligible && !exeFile;
+      const hasUpdate = versionEligible && !assetMissingForArch;
+      const assetName = exeFile ? path.basename(exeFile.url) : null;
+      const assetSize = (exeFile && typeof exeFile.size === "number" && Number.isFinite(exeFile.size) && exeFile.size > 0)
         ? exeFile.size
-        : apiInfo.assetSize;
-      const downloadUrl = buildAssetDownloadUrl(effectiveSource, rawTag, assetName);
+        : (exeFile ? apiInfo.assetSize : null);
+      const downloadUrl = assetName ? buildAssetDownloadUrl(effectiveSource, rawTag, assetName) : null;
       return {
         current,
         currentIsPrerelease,
+        arch,
         latest,
         channel,
         source: sourcePref,
         resolvedSource: effectiveSource,
         isPrerelease,
         aheadOfStable: false,
+        assetMissingForArch,
         hasUpdate,
         canAutoUpdate: hasUpdate,
         autoUpdateKind: hasUpdate ? "electron-updater" : null,
@@ -1157,26 +1243,29 @@ function createUpdater(deps) {
     if (cmp === null) throw new Error("本机或远端版本号格式无效");
     const isPrerelease = isPrereleaseVersion(latest);
     const currentIsPrerelease = isPrereleaseVersion(current);
-    const hasUpdate = cmp > 0 && (checkRes.isUpdateAvailable !== false) && !isPrerelease;
+    const arch = normalizeArch(processObj && processObj.arch);
+    const files = Array.isArray(info.files) ? info.files : [];
+    const exeFile = selectManifestExeForArch(files, info.path, arch);
+    const versionEligible = cmp > 0 && (checkRes.isUpdateAvailable !== false) && !isPrerelease;
+    const assetMissingForArch = versionEligible && !exeFile;
+    const hasUpdate = versionEligible && !assetMissingForArch;
     const aheadOfStable = currentIsPrerelease && !isPrerelease && cmp < 0;
     const rawTag = typeof info.tag === "string" && info.tag.trim() ? info.tag.trim() : `v${latest}`;
-    const files = Array.isArray(info.files) ? info.files : [];
-    const exeFile = files.find((/** @type {any} */ f) => f && typeof f.url === "string" && f.url.toLowerCase().endsWith(".exe")) || files[0] || null;
-    const assetName = exeFile && typeof exeFile.url === "string"
-      ? path.basename(exeFile.url)
-      : (typeof info.path === "string" ? path.basename(info.path) : `Neos75Screen-Setup-${latest}.exe`);
-    const assetSize = exeFile && Number.isFinite(exeFile.size) && exeFile.size > 0 ? exeFile.size : null;
+    const assetName = exeFile ? path.basename(exeFile.url) : null;
+    const assetSize = (exeFile && typeof exeFile.size === "number" && Number.isFinite(exeFile.size) && exeFile.size > 0) ? exeFile.size : null;
     const releaseUrl = buildReleasePageUrl(effectiveSource, rawTag);
-    const downloadUrl = buildAssetDownloadUrl(effectiveSource, rawTag, assetName);
+    const downloadUrl = assetName ? buildAssetDownloadUrl(effectiveSource, rawTag, assetName) : null;
     return {
       current,
       currentIsPrerelease,
+      arch,
       latest,
       channel,
       source: sourcePref,
       resolvedSource: effectiveSource,
       isPrerelease,
       aheadOfStable,
+      assetMissingForArch,
       hasUpdate,
       canAutoUpdate: hasUpdate,
       autoUpdateKind: hasUpdate ? "electron-updater" : null,
@@ -1378,7 +1467,9 @@ function createUpdater(deps) {
         ok: false,
         error: info.aheadOfStable
           ? "当前正在运行测试版，且高于正式版通道最新版本；将在更高正式版发布后自动升级，如需立即回退请点击「浏览器下载正式版」。"
-          : "当前已是最新版本。",
+          : (info.assetMissingForArch
+            ? `远端已发布 v${info.latest}，但尚未提供当前架构（${info.arch || normalizeArch(processObj && processObj.arch)}）安装包。`
+            : "当前已是最新版本。"),
       };
     }
     if (!info.canAutoUpdate || info.autoUpdateKind !== "electron-updater") {
@@ -1557,6 +1648,11 @@ module.exports = {
   resolveUpdateSource,
   normalizeMirrorHost,
   resolveMirrorHost,
+  normalizeArch,
+  detectInstallerArch,
+  extractVersionFromInstallerName,
+  selectAssetForPlatformArch,
+  selectManifestExeForArch,
   selectLatestReleaseFromList,
   resolveManifestChannelForRelease,
   isAllowedGitHubUrl,

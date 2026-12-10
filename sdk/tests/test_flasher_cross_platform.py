@@ -357,7 +357,7 @@ def test_prebuilt_cli_strict_all_targets(tmp_path, monkeypatch, fault):
             media.mkdir(parents=True)
             (media / 'mediaremote-adapter.pl').touch()
             return
-        assert cmd == [sys.executable, ROOT / 'tools/build_mac_helper.py', '--packaged', '--output', helper]
+        assert cmd == [sys.executable, ROOT / 'tools/build_mac_helper.py', '--arch', build_app.host_arch(), '--packaged', '--output', helper]
         helper.parent.mkdir(parents=True)
         helper.touch(mode=0o755)
 

@@ -1749,3 +1749,113 @@ test("Real electron-updater NsisUpdater + GenericProvider resolves beta->stable 
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test("multi-arch updater matches exact CPU architecture on Windows & macOS, preserves legacy x64 fallback, and blocks cross-arch installs", async () => {
+  const {
+    extractVersionFromInstallerName,
+    detectInstallerArch,
+    selectManifestExeForArch,
+  } = require(path.join(__dirname, "../app/main/updater"));
+
+  // Version & arch extraction from multi-arch and legacy installer names
+  assert.equal(extractVersionFromInstallerName("Neos75Screen-Setup-1.8.0-x64.exe"), "1.8.0");
+  assert.equal(extractVersionFromInstallerName("Neos75Screen-Setup-1.8.0-beta.2-arm64.exe"), "1.8.0-beta.2");
+  assert.equal(extractVersionFromInstallerName("Neos75Screen-Setup-1.7.5.exe"), "1.7.5");
+  assert.equal(detectInstallerArch("Neos75Screen-Setup-1.8.0-x64.exe"), "x64");
+  assert.equal(detectInstallerArch("Neos75Screen-Setup-1.8.0-beta.2-arm64.exe"), "arm64");
+  assert.equal(detectInstallerArch("Neos75Screen-Setup-1.7.5.exe"), null);
+
+  const multiFiles = [
+    { url: "Neos75Screen-Setup-1.8.0-x64.exe", size: 147000000 },
+    { url: "Neos75Screen-Setup-1.8.0-arm64.exe", size: 145000000 },
+  ];
+  assert.equal(selectManifestExeForArch(multiFiles, null, "x64").url, "Neos75Screen-Setup-1.8.0-x64.exe");
+  assert.equal(selectManifestExeForArch(multiFiles, null, "arm64").url, "Neos75Screen-Setup-1.8.0-arm64.exe");
+  const x64OnlyFiles = [{ url: "Neos75Screen-Setup-1.8.0-x64.exe", size: 147000000 }];
+  assert.equal(selectManifestExeForArch(x64OnlyFiles, null, "arm64"), null);
+  const legacyFiles = [{ url: "Neos75Screen-Setup-1.7.5.exe", size: 147000000 }];
+  assert.equal(selectManifestExeForArch(legacyFiles, null, "x64").url, "Neos75Screen-Setup-1.7.5.exe");
+  assert.equal(selectManifestExeForArch(legacyFiles, null, "arm64"), null);
+
+  // 1) Windows arm64 selects -arm64.exe from multi-arch manifest and refuses x64-only manifest
+  const fakeArm = createFakeAutoUpdater();
+  let manifestFiles = multiFiles;
+  fakeArm.autoUpdater._checkHandler = async () => ({
+    isUpdateAvailable: true,
+    updateInfo: {
+      version: "1.8.0",
+      tag: "v1.8.0",
+      files: manifestFiles,
+    },
+  });
+  const winArm = loadMain({
+    version: "1.7.5",
+    isPackaged: true,
+    platform: "win32",
+    arch: "arm64",
+    fakeUpdater: fakeArm,
+  });
+  try {
+    const okRes = await winArm.handlers.get("check-updates")(null, { force: true });
+    assert.equal(okRes.hasUpdate, true);
+    assert.equal(okRes.canAutoUpdate, true);
+    assert.equal(okRes.arch, "arm64");
+    assert.equal(okRes.assetName, "Neos75Screen-Setup-1.8.0-arm64.exe");
+    assert.equal(okRes.assetSize, 145000000);
+    assert.equal(okRes.downloadUrl, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-Setup-1.8.0-arm64.exe");
+
+    // When manifest only lists x64, arm64 MUST NOT install or report an installable update
+    manifestFiles = x64OnlyFiles;
+    const blockedRes = await winArm.handlers.get("check-updates")(null, { force: true });
+    assert.equal(blockedRes.hasUpdate, false);
+    assert.equal(blockedRes.canAutoUpdate, false);
+    assert.equal(blockedRes.assetMissingForArch, true);
+    assert.equal(blockedRes.downloadUrl, null);
+    assert.equal(blockedRes.assetName, null);
+  } finally {
+    fs.rmSync(winArm.tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // 2) macOS x64 matches -x64.dmg and refuses arm64-only releases cleanly
+  const macX64 = loadMain({
+    version: "1.7.5",
+    isPackaged: true,
+    platform: "darwin",
+    arch: "x64",
+  });
+  try {
+    macX64.context.__release = {
+      tag_name: "v1.8.0",
+      draft: false,
+      prerelease: false,
+      html_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.8.0",
+      assets: [
+        {
+          name: "Neos75Screen-1.8.0-arm64.dmg",
+          browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-1.8.0-arm64.dmg",
+          size: 185000000,
+        },
+      ],
+    };
+    vm.runInContext("fetchJsonHttps = async () => __release", macX64.context);
+
+    const armOnly = await macX64.handlers.get("check-updates")(null, { force: true });
+    assert.equal(armOnly.hasUpdate, false);
+    assert.equal(armOnly.assetMissingForArch, true);
+    assert.equal(armOnly.downloadUrl, null);
+
+    macX64.context.__release.assets.push({
+      name: "Neos75Screen-1.8.0-x64.dmg",
+      browser_download_url: "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-1.8.0-x64.dmg",
+      size: 192000000,
+    });
+    const withIntel = await macX64.handlers.get("check-updates")(null, { force: true });
+    assert.equal(withIntel.hasUpdate, true);
+    assert.equal(withIntel.assetMissingForArch, false);
+    assert.equal(withIntel.arch, "x64");
+    assert.equal(withIntel.assetName, "Neos75Screen-1.8.0-x64.dmg");
+    assert.equal(withIntel.downloadUrl, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-1.8.0-x64.dmg");
+  } finally {
+    fs.rmSync(macX64.tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});

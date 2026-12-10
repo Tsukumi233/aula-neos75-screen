@@ -1,7 +1,7 @@
 {
   "name": "neos75-screen-app",
   "productName": "Neos75 屏幕",
-  "version": "1.8.0-beta.2",
+  "version": "1.8.0-beta.3",
   "private": true,
   "description": "AULA Neos75 键盘屏幕实时显示与键盘配置桌面端",
   "author": "Tsukumi",
@@ -19,8 +19,10 @@
     "start": "electron .",
     "fake": "electron . --fake",
     "shots": "electron . --fake --shots=screenshots",
-    "dist": "electron-builder --win nsis --publish never",
+    "dist": "electron-builder --win nsis --x64 --publish never",
+    "dist:win:arm64": "electron-builder --win nsis --arm64 --publish never",
     "dist:mac": "electron-builder --mac --arm64 --publish never",
+    "dist:mac:x64": "electron-builder --mac --x64 --publish never",
     "typecheck": "tsc -p jsconfig.json --noEmit && tsc -p renderer/jsconfig.json --noEmit",
     "postinstall": "node node_modules/electron/install.js"
   },
@@ -114,7 +116,7 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Neos75 屏幕",
       "uninstallDisplayName": "Neos75 屏幕",
-      "artifactName": "Neos75Screen-Setup-${version}.${ext}",
+      "artifactName": "Neos75Screen-Setup-${version}-${arch}.${ext}",
       "deleteAppDataOnUninstall": false,
       "runAfterFinish": true,
       "installerLanguages": [

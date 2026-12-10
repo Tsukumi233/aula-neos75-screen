@@ -1007,10 +1007,9 @@ def verify_confirmed_dfu_device(expected):
 
 def find_dfu_device():  # noqa: ANN201
     """Return `(backend, device)` if exactly one DFU screen (5542:1000) is attached, else `(backend, None)`."""
-    import libusb_package
     import usb.backend.libusb1
     import usb.core
-    backend = usb.backend.libusb1.get_backend(find_library=libusb_package.find_library)
+    backend = usb.backend.libusb1.get_backend(find_library=dfu_ops.find_libusb_library)
     dfu_flash.require(backend is not None, 'libusb 后端不可用，请确认已安装 tools/requirements-flash.txt')
     devices = list(usb.core.find(find_all=True, idVendor=0x5542, idProduct=0x1000, backend=backend))
     if not devices:

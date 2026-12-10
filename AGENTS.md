@@ -31,8 +31,9 @@ cd app && npm start           # real device
 cd app && npm run fake        # fake screen, no keyboard
 cd app && npm run shots       # GUI screenshots into app/screenshots
 
-# Installer -> app/dist/Neos75Screen-Setup-<version>.exe (bundles Python, the SDK and the pages)
+# Installer -> app/dist/Neos75Screen-Setup-<version>-{x64,arm64}.exe + latest.yml (bundles Python, SDK and pages)
 sdk/.venv/Scripts/python tools/build_app.py
+sdk/.venv/Scripts/python tools/build_app.py --arch x64            # single arch only
 
 # Release & pre-release workflow (use -beta.N so electron-updater graduates cleanly to stable; publish previews by default)
 sdk/.venv/Scripts/python tools/release.py status
@@ -59,7 +60,7 @@ sdk/.venv/bin/python tools/release.py check --platform darwin
 ```
 
 The default `./setup.sh` includes a read-only connection check. Xcode Command Line Tools build the helper.
-Packaging uses uv and produces an arm64 DMG and ZIP. Windows uses NSIS and electron-updater.
+Packaging uses uv and produces arm64 + x64 DMG and ZIP on macOS (pass `--arch` for one arch). Windows produces x64 + arm64 NSIS installers with unified `latest.yml`/`beta.yml` for electron-updater.
 
 `firmware/make_patch.py` needs the stock-firmware backup (`NEOS75_BACKUP`, default `~/Tools/aula_neos75_backup`)
 and the Arm GCC in `firmware/toolchain/`. See `firmware/README.md`. There is no linter configured.
@@ -137,6 +138,7 @@ fakes the qmk-via-api object.
 - Prefer maintained open-source libraries over hand-rolled code: qmk-via-api, pykle-serial, websocket-client,
   `binascii.crc_hqx`. Keep our own front end and visual style.
 - Line endings follow `.gitattributes` / `.editorconfig`: LF by default across the repo, CRLF only for Windows scripts (`*.cmd`, `*.bat`, `*.ps1`, `*.nsh`).
+- **Exploit obvious parallelism and CPU cores**: When a task spans independent hosts or targets (e.g., building/testing Windows over SSH and macOS locally, or building multiple CPU architectures), launch the remote/independent jobs concurrently in the background rather than waiting serially. Keep local build, compile, verification, and CI steps multi-threaded so all available cores stay utilized.
 
 ## UI / UX Design Principles
 
