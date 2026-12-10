@@ -241,8 +241,10 @@ class Keyboard:
     """VIA client for the Neos75 keyboard on top of qmk-via-api. `api` is a `qmk_via_api.KeyboardApi` (tests pass
     a fake with the same methods); every call goes through `SafeApi`. Thread-safe."""
 
-    def __init__(self, api, definition: dict | None = None, connection: str = "unknown") -> None:  # noqa: ANN001
+    def __init__(self, api, definition: dict | None = None, connection: str = "unknown",
+                 serial: str | None = None) -> None:  # noqa: ANN001
         self.api = SafeApi(api)
+        self.serial = serial
         self.connection = connection
         self.definition = definition
         self._lock = threading.RLock()
@@ -260,7 +262,7 @@ class Keyboard:
         for attempt in range(RETRIES + 1):      # opening reads the protocol version (see SafeApi on retries)
             try:
                 api = qmk_via_api.KeyboardApi.from_device(found[0].device, TIMEOUT_MS)
-                return cls(api, definition, found[0].link)
+                return cls(api, definition, found[0].link, getattr(found[0].device, "serial_number", None) or None)
             except Exception as exc:  # noqa: BLE001
                 if type(exc).__name__ != "CommandResponseError" or attempt == RETRIES:
                     raise ViaError(f"cannot open the keyboard: {exc}") from exc

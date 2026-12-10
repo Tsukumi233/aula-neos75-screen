@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from ..live import render
 from . import API_VERSION, DEFAULT_PORT
 from .engine import Engine, dumps
 from .paths import Settings, cache_dir, discovery_file
@@ -112,6 +113,18 @@ class Service:
         e = self.engine
         if (method, path) == ("GET", "/api/status"):
             return e.status(self.port)
+        if path == "/api/media/now-playing":
+            if method == "POST":
+                return e.set_now_playing(body)
+            if method == "DELETE":
+                return e.clear_now_playing()
+        if path == "/api/render/bridge":
+            if method == "POST":
+                render.register_bridge(_field(body, "url", str), _field(body, "token", str), body.get("capabilities"))
+                return {"ok": True}
+            if method == "DELETE":
+                render.clear_bridge()
+                return {"ok": True}
         if (method, path) == ("GET", "/api/widgets"):
             return e.widgets()
         if (method, path) == ("GET", "/api/pages"):
@@ -146,6 +159,8 @@ class Service:
             if jpeg is None:
                 raise ApiError(404, "no frame yet (is the runner running?)")
             return 200, "image/jpeg", jpeg
+        if (method, path) == ("POST", "/api/system/power"):
+            return e.handle_power_event(_field(body, "event", str))
         if method == "POST" and path in ("/api/runner/start", "/api/runner/stop", "/api/runner/restart"):
             action = path.rsplit("/", 1)[1]
             getattr(e, action)()
@@ -155,7 +170,7 @@ class Service:
         if (method, path) == ("PUT", "/api/settings"):
             return e.update_settings(body if isinstance(body, dict) else {})
         if path.startswith("/api/keyboard/via"):
-            return self._keyboard(method, path[len("/api/keyboard/via"):], body)
+            return self._keyboard(method, path[len("/api/keyboard/via"):], body, query)
         if (method, path) == ("GET", "/api/knobs"):
             return e.knob_settings()
         if (method, path) == ("PUT", "/api/knobs"):
@@ -210,7 +225,7 @@ class Service:
             return {"ok": True}
         raise ApiError(404, f"no route {method} {path}")
 
-    def _keyboard(self, method: str, sub: str, body: object) -> dict:
+    def _keyboard(self, method: str, sub: str, body: object, query: dict) -> dict:
         """The keyboard itself over VIA (keymap, knobs written into the keyboard, lighting, settings)."""
         from .. import via
         kb = self.engine.kb
@@ -218,6 +233,14 @@ class Service:
         try:
             if (method, sub) == ("GET", ""):
                 return kb.state()
+            if (method, sub) == ("GET", "/knob-enhance"):
+                return kb.knob_enhance_status(live=_q(query, "live") == "1")
+            if method == "POST" and sub.startswith("/knob-enhance/") and body is not None and not isinstance(body, dict):
+                raise ApiError(400, "增强模式参数应为对象")
+            if (method, sub) == ("POST", "/knob-enhance/enable"):
+                return self.engine.enable_knob_enhance(layer=b.get("layer", 0), include_press=b.get("include_press", False))
+            if (method, sub) == ("POST", "/knob-enhance/restore"):
+                return self.engine.restore_knob_enhance(force=b.get("force", False))
             if (method, sub) == ("GET", "/catalog"):
                 return kb.catalog()
             if (method, sub) == ("GET", "/battery"):
@@ -321,7 +344,7 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def do_OPTIONS(self) -> None:  # noqa: N802 - CORS preflight (the token is the protection)
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Neos75-Token")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -331,6 +354,9 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:  # noqa: N802
             self._dispatch("POST")
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            self._dispatch("DELETE")
 
         def do_PUT(self) -> None:  # noqa: N802
             self._dispatch("PUT")
@@ -345,7 +371,9 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 if url.path == "/api/health":
                     self._json(200, {"ok": True, "api": API_VERSION, "pid": os.getpid(), "fake": service.engine.fake})
                     return
-                token = self.headers.get("X-Neos75-Token") or _q(query, "token")
+                token = self.headers.get("X-Neos75-Token", "")
+                if not token and url.path not in ("/api/system/power", "/api/media/now-playing"):
+                    token = _q(query, "token")
                 if not secrets.compare_digest(token, service.token):
                     raise ApiError(401, "missing or wrong token (see service.json)")
                 if url.path == "/api/events" and method == "GET":

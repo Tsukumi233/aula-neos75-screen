@@ -47,7 +47,7 @@ class _NvidiaGpu:
     """GPU utilisation through NVML; `read()` returns None when NVML is unavailable."""
 
     def __init__(self) -> None:
-        from ..live.providers import _NvmlGpu
+        from ..live.platform_win import _NvmlGpu
         self._nvml = _NvmlGpu()
 
     def read(self) -> float | None:

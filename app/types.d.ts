@@ -26,6 +26,19 @@ interface ActionResult {
   error?: string;
 }
 
+type PrivacyPane = "accessibility" | "input_monitoring" | "audio_capture" | "automation";
+interface PlatformCapabilities {
+  platform: string;
+  helperReady: boolean;
+  error?: string;
+  macosVersion?: string;
+  arch?: string;
+  coreAudioTapSupported?: boolean;
+  knobHelper?: boolean;
+  permissions?: Partial<Record<PrivacyPane | "post_events", boolean | "prompt_on_use">>;
+  sensors?: Record<string, number | string | null>;
+}
+
 interface UpdateInfo {
   current: string;
   currentIsPrerelease?: boolean;
@@ -164,6 +177,8 @@ interface FirmwareProbe {
   scriptFound?: boolean;
   prebuilt_ready?: boolean;
   patch_engine?: "prebuilt" | "toolchain" | string;
+  driver_mode?: "winusb" | "native";
+  zadig_needed?: boolean;
   zadig_bundled?: boolean;
   toolchain_dir?: string;
   toolchain_ready?: boolean;
@@ -219,6 +234,8 @@ interface AppInfo {
 
 interface NeosBridge {
   platform: string;
+  platformCapabilities(): Promise<PlatformCapabilities>;
+  openSystemSettings(pane: PrivacyPane): Promise<ActionResult>;
   info: () => Promise<AppInfo>;
   pickImage: () => Promise<string | null>;
   pickMedia: () => Promise<string | null>;
@@ -254,4 +271,42 @@ interface NeosBridge {
 interface Window {
   neos?: NeosBridge;
   __shots?: Record<string, any>;
+}
+
+/** Main-process connection to the private widget renderer. */
+interface RenderBridge {
+  url: string;
+  token: string;
+  capabilities: Record<string, boolean>;
+  clearPages(): void;
+  close(): void;
+}
+
+interface PlatformDeps {
+  app: Electron.App;
+  Menu: typeof Electron.Menu;
+  nativeImage: typeof Electron.nativeImage;
+  iconImage(size: number): Electron.NativeImage;
+  execPath: string;
+  appDir: string;
+  execFileSync: typeof import("child_process").execFileSync;
+  execFile: typeof import("child_process").execFile;
+  shell: Pick<Electron.Shell, "openExternal">;
+}
+
+interface PlatformAdapter {
+  platformCapabilities(paths: { repo: string, resourcesPath: string, packaged: boolean }): Promise<PlatformCapabilities>;
+  openSystemSettings(pane: unknown): Promise<ActionResult>;
+  windowChromeOptions(colors: { overlay: string, symbol: string }): Electron.BrowserWindowConstructorOptions;
+  applyTitleBarTheme(win: Electron.BrowserWindow, colors: { overlay: string, symbol: string }): void;
+  bringWindowToFront(win: Electron.BrowserWindow): void;
+  configurePaths(dataDir: string, homeOverride?: string): void;
+  onActivate(showWindow: () => void): void;
+  installApplicationMenu(): void;
+  trayIcon(): Electron.NativeImage;
+  bindTray(tray: Electron.Tray, showWindow: () => void): void;
+  adoptDevAutostart(repo?: string): void;
+  loginItemSettings(): Electron.LoginItemSettings;
+  setAutostart(enabled: boolean): void;
+  autostartSupported: boolean;
 }

@@ -7,7 +7,7 @@ const DATA = {
   year: Q.get("year") || "2026",
   next: Q.get("next") || "Design review", nextAt: Q.get("nextAt") || "11:30 · in 48 min",
   cpu: +(Q.get("cpu") || 37), gpu: +(Q.get("gpu") || 52), mem: +(Q.get("mem") || 61),
-  temp: +(Q.get("temp") || 58), disk: +(Q.get("disk") || 34), net: +(Q.get("net") || 12.4),
+  temp_source: Q.get("temp_source") || "gpu", temp: +(Q.get("temp") || 58), disk: +(Q.get("disk") || 34), net: +(Q.get("net") || 12.4),
   title: Q.get("title") || "Aerial Cartography", artist: Q.get("artist") || "Low Tide Orchestra",
   album: Q.get("album") || "Coastlines", pos: +(Q.get("pos") || 134), dur: +(Q.get("dur") || 338),
   playing: true, has_media: true,

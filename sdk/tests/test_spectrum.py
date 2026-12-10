@@ -166,7 +166,7 @@ def test_unpack_audio_frames_formats_and_channels():
     assert unpack_audio_frames(b"\x00\x01", 2, "f32") == ([], 0.0, 0.0)
 
 
-def test_spectrum_provider_end_to_end_and_device_switch(monkeypatch):
+def test_spectrum_provider_end_to_end_and_device_switch():
     """SpectrumProvider consumes packets, updates levels/peaks, recovers on device switch, and stops cleanly."""
     rate = 48000
     tone_samples = [0.5 * math.sin(2.0 * math.pi * 1000.0 * i / rate) for i in range(2048)]
@@ -202,8 +202,7 @@ def test_spectrum_provider_end_to_end_and_device_switch(monkeypatch):
         def default_device_id(self) -> str:
             return self.device_id
 
-    monkeypatch.setattr(providers, "WasapiLoopback", FakeLoopback)
-    sp = providers.SpectrumProvider()
+    sp = providers.SpectrumProvider(capture_factory=FakeLoopback)
     sp.POLL_S = 0.005
     sp.RETRY_S = 0.01
     sp.DEVICE_CHECK_S = 0.02

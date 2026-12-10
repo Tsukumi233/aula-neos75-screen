@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
+import sys
 import subprocess
 import tempfile
 
@@ -291,11 +293,20 @@ def prebuilt_dir() -> Path:
     return Path(override).expanduser().resolve() if override else (ROOT.parent / 'prebuilt')
 
 
-def compiler():
-    path = toolchain_dir() / 'bin/arm-none-eabi-gcc.exe'
-    require(path.is_file(), f'Extract official Arm GNU 14.3.Rel1 toolchain under {toolchain_dir()}')
-    for tool in ('arm-none-eabi-nm.exe', 'arm-none-eabi-objcopy.exe'):
-        require((path.parent / tool).is_file(), f'Incomplete Arm GNU toolchain: missing {tool}')
+def tool_name(tool: str) -> str:
+    return 'arm-none-eabi-' + tool + ('.exe' if sys.platform == 'win32' else '')
+
+
+def compiler() -> Path:
+    directory = toolchain_dir()
+    path = directory / 'bin' / tool_name('gcc')
+    if sys.platform != 'win32' and not os.environ.get('NEOS75_TOOLCHAIN') and not directory.exists():
+        found = shutil.which(tool_name('gcc'))
+        if found:
+            path = Path(found)
+    require(path.is_file(), f'缺少 Arm GNU 14.3.Rel1 工具链：{path}')
+    for tool in ('nm', 'objcopy'):
+        require(path.with_name(tool_name(tool)).is_file(), f'Incomplete Arm GNU toolchain: missing {tool}')
     return path
 
 
@@ -329,7 +340,7 @@ def _compile_runtime_artifacts(target: Target, variant: str, workdir: Path) -> t
     gcc = compiler()
     tmp_root = Path(os.environ['NEOS75_WORK_TMP']).expanduser().resolve() if os.environ.get('NEOS75_WORK_TMP') else (workdir / 'tmp')
     tmp_root.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, TEMP=str(tmp_root), TMP=str(tmp_root), SOURCE_DATE_EPOCH='0')
+    env = dict(os.environ, TEMP=str(tmp_root), TMP=str(tmp_root), TMPDIR=str(tmp_root), SOURCE_DATE_EPOCH='0')
     _write_target_header(target, workdir)
     # Generate trampoline symbols before linking; all code is after the suffix.
     asm = ['.syntax unified', '.thumb', '.section .text.trampolines,"ax",%progbits', '.balign 4']
@@ -351,12 +362,12 @@ def _compile_runtime_artifacts(target: Target, variant: str, workdir: Path) -> t
     if variant == 'release':
         command.insert(1, '-DRELEASE=1')
     subprocess.run(command, cwd=ROOT, env=env, check=True, capture_output=True)
-    raw_symbols = subprocess.check_output([str(gcc.parent/'arm-none-eabi-nm.exe'), '-n', str(elf)], text=True)
+    raw_symbols = subprocess.check_output([str(gcc.with_name(tool_name('nm'))), '-n', str(elf)], text=True, env=env)
     symbols = {parts[2]: int(parts[0], 16) for line in raw_symbols.splitlines()
                if len(parts := line.split()) == 3 and parts[1].upper() in ('T', 'B', 'R')}
     binary = workdir / f'rt_{variant}_code.bin'
-    subprocess.run([str(gcc.parent/'arm-none-eabi-objcopy.exe'), '-O', 'binary',
-                    '-j', '.text', str(elf), str(binary)], check=True, capture_output=True)
+    subprocess.run([str(gcc.with_name(tool_name('objcopy'))), '-O', 'binary',
+                    '-j', '.text', str(elf), str(binary)], env=env, check=True, capture_output=True)
     code = binary.read_bytes()
     require(CODE + len(code) <= 0x7f000, 'Patch exceeds app region')
     su_file = workdir / f'rt_{variant}.elf-runtime.su'
@@ -420,25 +431,32 @@ def load_prebuilt(target: Target, base_dir: Path | None = None) -> tuple[bytes, 
             f'Prebuilt approved SHA-256 mismatch for {target.name}')
     require(int(str(manifest.get('code_addr', '0')), 16) == CODE, f'Prebuilt code_addr mismatch for {target.name}')
     code = code_path.read_bytes()
-    require(len(code) == manifest.get('code_bytes') and CODE + len(code) <= 0x7f000,
+    expected_size = target.known_patch_images[0][0] - (CODE - BASE)
+    require(len(code) == manifest.get('code_bytes') == expected_size and CODE + len(code) <= 0x7f000,
             f'Prebuilt runtime size mismatch for {target.name}')
     require(digest(code) == manifest.get('code_sha256'), f'Prebuilt runtime SHA-256 mismatch for {target.name}')
     raw_patches = manifest.get('patches')
-    expected_slots = _expected_patch_slots(target)
-    require(isinstance(raw_patches, list) and len(raw_patches) == len(expected_slots),
+    symbols = manifest.get('symbols')
+    required = {'rt_init', *(h[3] for h in target.hooks), *(c[3] for c in target.calls)}
+    require(isinstance(symbols, dict) and required <= symbols.keys(), 'Missing prebuilt runtime symbols')
+    parsed = {}
+    for name in required:
+        address = int(str(symbols[name]), 16)
+        # nm emits instruction addresses, without the Thumb bit used in function pointers.
+        require(CODE <= address < CODE + len(code) and address % 2 == 0,
+                f'Invalid prebuilt Thumb symbol {name}')
+        parsed[name] = address
+    validated_patches = _compute_patch_entries(target, parsed)
+    require(isinstance(raw_patches, list) and len(raw_patches) == len(validated_patches),
             f'Prebuilt patch slot count mismatch for {target.name}')
-    validated_patches: list[dict[str, str]] = []
-    for entry, (exp_name, exp_addr, exp_orig) in zip(raw_patches, expected_slots):
-        require(isinstance(entry, dict), f'Invalid patch entry in prebuilt manifest for {target.name}')
-        require(entry.get('name') == exp_name, f'Prebuilt patch name mismatch: {entry.get("name")} != {exp_name}')
-        require(int(str(entry.get('address', '0')), 16) == exp_addr,
-                f'Prebuilt patch address mismatch for {exp_name}')
-        require(str(entry.get('original', '')).lower() == exp_orig.lower(),
-                f'Prebuilt original bytes mismatch for {exp_name}')
-        new_hex = str(entry.get('new', '')).lower()
-        new_bytes = bytes.fromhex(new_hex)
-        require(len(new_bytes) == len(bytes.fromhex(exp_orig)), f'Prebuilt patch width mismatch for {exp_name}')
-        validated_patches.append(dict(name=exp_name, address=f'0x{exp_addr:08x}', original=exp_orig, new=new_hex))
+    for entry, expected in zip(raw_patches, validated_patches):
+        name = expected['name']
+        require(isinstance(entry, dict) and entry.get('name') == name
+                and int(str(entry.get('address')), 16) == int(expected['address'], 16)
+                and str(entry.get('original')).lower() == expected['original'].lower()
+                and str(entry.get('new')).lower() == expected['new']
+                and expected['new'] != expected['original'].lower(),
+                f'Invalid prebuilt patch bytes or location for {name}')
     return code, validated_patches, manifest
 
 

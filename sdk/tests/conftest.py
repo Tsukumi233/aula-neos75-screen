@@ -54,3 +54,13 @@ def noise(size: tuple[int, int] = (320, 320), seed: int = 1) -> Image.Image:
 def detail(size: tuple[int, int] = (320, 320)) -> Image.Image:
     """Moderately compressible test image (smoothed noise)."""
     return noise((size[0] // 4, size[1] // 4)).resize(size, Image.Resampling.BICUBIC)
+
+
+@pytest.fixture(autouse=True)
+def offline_mac_widget_streams(monkeypatch):
+    from neos75screen.live import platform_mac
+
+    def offline(*args):
+        raise FileNotFoundError("native widget stream disabled in unit tests")
+
+    monkeypatch.setattr(platform_mac, "_open", offline)

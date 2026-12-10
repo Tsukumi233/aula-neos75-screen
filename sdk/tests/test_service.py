@@ -490,13 +490,13 @@ def test_media_session_closure_resets_snapshot_and_local_clock() -> None:
     from neos75screen.live.providers import MediaProvider
 
     provider = MediaProvider()
-    provider._data.update(title="Old", artist="Artist", album="LP", app="player", playing=True,
-                          has_media=True, pos=134, dur=338)
-    provider._key, provider._local_pos = ("Old", "Artist"), 134
-    asyncio.run(provider._sample(SimpleNamespace(get_current_session=lambda: None)))
+    from neos75screen.live.platform_win import WindowsMediaSource
+
+    provider._publish({"title": "Old", "pos": 134, "dur": 338, "playing": True}, "ok")
+    row = asyncio.run(WindowsMediaSource().sample(SimpleNamespace(get_current_session=lambda: None)))
+    provider._publish(row, "not_running")
     assert provider.snapshot() == {"title": "", "artist": "", "album": "", "app": "", "pos": 0, "dur": 0,
                                    "playing": False, "has_media": False}
-    assert provider._key is None and provider._local_pos == 0
 
 
 @browser

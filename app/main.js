@@ -10,18 +10,24 @@ const fs = require("fs");
 const http = require("http");
 const https = require("https");
 const { pathToFileURL } = require("url");
-const { spawn, execFileSync } = require("child_process");
+const { spawn, execFile, execFileSync } = require("child_process");
+const { startRenderBridge } = require(path.join(__dirname, "main", "render"));
 const { createFlasher } = require(path.join(__dirname, "main", "flasher"));
 const { createUpdater, isPrereleaseVersion, resolveUpdateChannel } = require(path.join(__dirname, "main", "updater"));
 const { ensurePackagedCustomDir } = require(path.join(__dirname, "main", "custom-dir"));
 
+/** @type {typeof import("./main/platform")} */
+const { createPlatformAdapter } = require(path.join(__dirname, "main", "platform"));
+const platform = createPlatformAdapter(process.platform, {
+  app, Menu, nativeImage, iconImage, appDir: __dirname, execPath: process.execPath, execFileSync, execFile, shell,
+});
 const MAC = process.platform === "darwin";
 const WINDOWS = process.platform === "win32";
 const PACKAGED = app.isPackaged;
 const ROOT = PACKAGED ? process.resourcesPath : path.resolve(__dirname, "..");
 const ARGS = process.argv.slice(1);
 const FAKE = ARGS.includes("--fake") || process.env.NEOS75_FAKE === "1";
-const HIDDEN = ARGS.includes("--hidden") || (MAC && PACKAGED && app.getLoginItemSettings().wasOpenedAtLogin);
+const HIDDEN = ARGS.includes("--hidden") || (MAC && PACKAGED && platform.loginItemSettings().wasOpenedAtLogin);
 const QUIT = ARGS.includes("--quit");      // ask the running app to quit (the installer, before replacing files)
 const UPDATED = ARGS.includes("--updated"); // launched right after an automatic NSIS upgrade
 let pendingUpdatedNotice = UPDATED;
@@ -43,6 +49,8 @@ let win = null;
 let tray = null;
 /** @type {import("child_process").ChildProcess | null} */
 let child = null;
+/** @type {RenderBridge | null} */
+let renderBridge = null;
 /** @type {ServiceInfo | null} */
 let service = null;
 /** @type {Promise<ServiceInfo> | null} */
@@ -80,8 +88,7 @@ function applyWindowTheme(pref) {
   if (!win || win.isDestroyed()) return;
   const c = resolveThemeChrome(pref);
   try { win.setBackgroundColor(c.bg); } catch { /* ignore */ }
-  if (!WINDOWS) return;
-  try { win.setTitleBarOverlay({ color: c.overlay, symbolColor: c.symbol, height: 55 }); } catch { /* ignore */ }
+  try { platform.applyTitleBarTheme(win, c); } catch { /* ignore */ }
 }
 
 // --- app settings (window/tray/theme/update behaviour; the service has its own settings.json) ---------
@@ -127,12 +134,13 @@ function writeAppSettings(s) {
  * @param {string} p
  * @param {string} [token]
  * @param {unknown} [body]
+ * @param {number} [timeoutMs]
  * @returns {Promise<any>}
  */
-function request(port, method, p, token, body) {
+function request(port, method, p, token, body, timeoutMs = 2000) {
   return new Promise((resolve, reject) => {
     const data = body ? Buffer.from(JSON.stringify(body)) : null;
-    const req = http.request({ host: "127.0.0.1", port, path: p, method, timeout: 2000,
+    const req = http.request({ host: "127.0.0.1", port, path: p, method, timeout: timeoutMs,
       headers: { ...(token ? { "X-Neos75-Token": token } : {}), ...(data ? { "Content-Type": "application/json", "Content-Length": data.length } : {}) } },
       res => { let s = ""; res.on("data", c => (s += c)); res.on("end", () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } }); });
     req.on("error", reject);
@@ -219,6 +227,10 @@ function serviceEnv() {
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, PYTHONIOENCODING: "utf-8", NEOS75_PARENT_PID: String(process.pid),
                 OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", MKL_NUM_THREADS: "1" };
+  if (renderBridge) {
+    env.NEOS75_RENDER_BRIDGE_URL = renderBridge.url;
+    env.NEOS75_RENDER_BRIDGE_TOKEN = renderBridge.token;
+  }
   if ((FAKE || SHOTS) && !env.NEOS75_HOME) env.NEOS75_HOME = dataDir();
   if (PACKAGED) {
     env.NEOS75_ROOT = ROOT;
@@ -228,19 +240,6 @@ function serviceEnv() {
     env.NEOS75_CUSTOM ||= packagedCustomDir();
   }
   return env;
-}
-
-// The development launcher (Neos75.cmd) registered autostart as Electron's default entry; the installed app
-// takes it over so the keyboard screen does not start twice at login.
-function adoptDevAutostart() {
-  const repo = buildInfo().repo;
-  if (!PACKAGED || !repo) return;
-  const key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", name = "electron.app.Electron";
-  let out;
-  try { out = execFileSync("reg", ["query", key, "/v", name], { encoding: "utf8", windowsHide: true }); } catch { return; }
-  if (!out.toLowerCase().includes(path.join(repo, "app").toLowerCase())) return;
-  try { execFileSync("reg", ["delete", key, "/v", name, "/f"], { windowsHide: true }); } catch { return; }
-  app.setLoginItemSettings({ openAtLogin: true, path: process.execPath, args: ["--hidden"] });
 }
 
 /** @param {string} file */
@@ -267,7 +266,17 @@ async function ensureService() {
     running = await findService();
     if (running) throw new Error("另一个屏幕服务仍在运行（模式不同），请先退出它");
   }
-  if (running) return { ...running, spawned: false };
+  if (running) {
+    if (renderBridge) {
+      if (service && (running.pid !== service.pid || running.token !== service.token || running.port !== service.port)) {
+        renderBridge.clearPages();
+      }
+      const { url, token, capabilities } = renderBridge;
+      const result = await request(running.port, "POST", "/api/render/bridge", running.token, { url, token, capabilities });
+      if (!result.ok) console.warn("后台服务未注册内置渲染器", result.error);
+    }
+    return { ...running, spawned: false };
+  }
   fs.mkdirSync(dataDir(), { recursive: true });
   const logPath = path.join(dataDir(), "neos75d.log");
   trimLog(logPath);
@@ -276,6 +285,7 @@ async function ensureService() {
   /** @type {import("child_process").ChildProcess} */
   let proc;
   try {
+    renderBridge?.clearPages();
     proc = spawn(pythonPath(), serviceArgs,
       { cwd: PACKAGED ? ROOT : path.join(ROOT, "sdk"), windowsHide: true, stdio: ["ignore", log, log],
         env: serviceEnv() });
@@ -288,7 +298,9 @@ async function ensureService() {
     if (child === proc) child = null;
   });
   proc.on("exit", code => {
-    if (child === proc) child = null;
+    if (child !== proc) return;
+    child = null;
+    renderBridge?.clearPages();
     if (quitting || deliberate) return;
     // died on its own (2026-11-08: a native crash): start it again, unless it keeps dying
     const now = Date.now();
@@ -355,9 +367,42 @@ async function stopService({ force = false } = {}) {
 }
 
 // --- subsystems (built-in flasher & auto-updater) --------------------------------------------------------
+/** @type {number | null} */
+let flashBlocker = null;
+
+/** @param {boolean} active */
+function setFlashPowerProtection(active) {
+  if (SHOTS) return;
+  const { powerSaveBlocker } = require("electron");
+  if (active && flashBlocker === null) {
+    flashBlocker = powerSaveBlocker.start("prevent-app-suspension");
+  } else if (!active && flashBlocker !== null) {
+    powerSaveBlocker.stop(flashBlocker);
+    flashBlocker = null;
+  }
+}
+
+function listenForPowerEvents() {
+  const { powerMonitor } = require("electron");
+  // A resume may arrive while suspend is still releasing HID in the threaded HTTP service.
+  let pending = Promise.resolve();
+  /** @param {"suspend" | "resume"} event */
+  function forward(event) {
+    const target = service;
+    if (!target || quitting || deliberate) return;
+    pending = pending.then(async () => {
+      if (service !== target || quitting || deliberate || !isPidAlive(target.pid)) return;
+      await request(target.port, "POST", "/api/system/power", target.token, { event }, 30000);
+    }).catch(error => console.warn("转发系统电源事件失败", event, error.message));
+  }
+  powerMonitor.on("suspend", () => forward("suspend"));
+  powerMonitor.on("resume", () => forward("resume"));
+}
+
 const flasher = createFlasher({
   fs, path, spawn, shell, processObj: process,
-  ROOT, PACKAGED, WINDOWS, FAKE, SHOTS, dataDir, pythonPath, getWindow: () => win,
+  ROOT, PACKAGED, WINDOWS, MAC, FAKE, SHOTS, dataDir, pythonPath, getWindow: () => win,
+  onPowerProtection: setFlashPowerProtection,
 });
 const {
   flasherState,
@@ -436,8 +481,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: SHOTS ? 1440 : 1360, height: SHOTS ? 900 : 880, minWidth: 1120, minHeight: 720,
     backgroundColor: chrome.bg, show: !HIDDEN && !SHOTS, title: FAKE ? "Neos75 屏幕（模拟设备）" : "Neos75 屏幕", icon: iconImage(256),
-    ...(MAC ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 20 } }
-            : { titleBarStyle: "hidden", titleBarOverlay: { color: chrome.overlay, symbolColor: chrome.symbol, height: 55 } }),
+    ...platform.windowChromeOptions(chrome),
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true,
                       backgroundThrottling: !SHOTS },
   });
@@ -506,14 +550,7 @@ function bringWindowToFront() {
   if (typeof win.isMinimized === "function" && win.isMinimized()) win.restore();
   win.show();
   if (typeof win.moveTop === "function") win.moveTop();
-  if (WINDOWS) {
-    if (typeof win.setAlwaysOnTop === "function") win.setAlwaysOnTop(true);
-    win.focus();
-    if (typeof win.setAlwaysOnTop === "function") win.setAlwaysOnTop(false);
-  } else {
-    if (typeof app.focus === "function") app.focus({ steal: true });
-    win.focus();
-  }
+  platform.bringWindowToFront(win);
 }
 
 function showWindow() {
@@ -569,9 +606,9 @@ function refreshTrayMenu() {
 }
 
 function createTray() {
-  tray = new Tray(iconImage(MAC ? 18 : 32));
+  tray = new Tray(platform.trayIcon());
   refreshTrayMenu();
-  if (!MAC) tray.on("click", showWindow);
+  platform.bindTray(tray, showWindow);
 }
 
 /** @param {import("electron").IpcMainInvokeEvent} e */
@@ -588,7 +625,7 @@ ipcMain.handle("info", async () => {
   return { service, fakeRequested: FAKE, root: ROOT, art: fs.existsSync(ART) ? pathToFileURL(ART).href : null,
            version: app.getVersion(), isPrerelease: isPrereleaseVersion(app.getVersion()),
            updateChannel: readAppSettings().updateChannel, dataDir: dataDir(), skillFile, apiDoc, customDir,
-           autostartSupported: !MAC || PACKAGED, shots: !!SHOTS, justUpdated, updateInfo: getUpdateCache(),
+           autostartSupported: platform.autostartSupported, shots: !!SHOTS, justUpdated, updateInfo: getUpdateCache(),
            updateProgress: snapshotUpdateJob() };
 });
 ipcMain.handle("check-updates", (_e, opts) => checkForUpdates(opts || {}));
@@ -693,7 +730,7 @@ ipcMain.handle("pick-folder", async () => {
   const r = await dialog.showOpenDialog({ properties: ["openDirectory"] });
   return r.canceled ? null : r.filePaths[0];
 });
-ipcMain.handle("app-settings", () => ({ ...readAppSettings(), autostart: app.getLoginItemSettings({ args: ["--hidden"] }).openAtLogin }));
+ipcMain.handle("app-settings", () => ({ ...readAppSettings(), autostart: platform.loginItemSettings().openAtLogin }));
 ipcMain.handle("set-app-settings", (_e, changes) => {
   const prev = readAppSettings();
   const raw = readSavedAppSettingsFile();
@@ -719,12 +756,9 @@ ipcMain.handle("set-app-settings", (_e, changes) => {
   if (typeof changes.autoCheckUpdates === "boolean") syncAutoUpdateSchedule();
   if (channelChanged) invalidateUpdateCache();
   if (typeof changes.autostart === "boolean" && !SHOTS) {
-    // starts this app hidden in the tray at login; the app starts the service
-    const exe = process.execPath, appArgs = app.isPackaged ? ["--hidden"] : [path.resolve(__dirname), "--hidden"];
-    if (MAC && PACKAGED) app.setLoginItemSettings({ openAtLogin: changes.autostart });
-    else if (!MAC) app.setLoginItemSettings({ openAtLogin: changes.autostart, path: exe, args: appArgs });
+    platform.setAutostart(changes.autostart);
   }
-  return { ...readAppSettings(), autostart: app.getLoginItemSettings({ args: app.isPackaged ? ["--hidden"] : [path.resolve(__dirname), "--hidden"] }).openAtLogin };
+  return { ...readAppSettings(), autostart: platform.loginItemSettings().openAtLogin };
 });
 ipcMain.handle("apply-theme-chrome", (_e, theme) => { applyWindowTheme(theme); });
 ipcMain.handle("show-item", (_e, p) => shell.showItemInFolder(p));
@@ -735,6 +769,12 @@ ipcMain.handle("copy-text", (e, text) => {
   clipboard.writeText(String(text || ""));
   return { ok: true };
 });
+ipcMain.handle("platform-capabilities", e => {
+  if (!isMainWindowFrame(e)) return { platform: process.platform, helperReady: false, error: "未授权的调用来源" };
+  return platform.platformCapabilities({ repo: ROOT, resourcesPath: process.resourcesPath, packaged: PACKAGED });
+});
+ipcMain.handle("open-system-settings", (e, pane) => isMainWindowFrame(e)
+  ? platform.openSystemSettings(pane) : { ok: false, error: "未授权的调用来源" });
 ipcMain.handle("restart-service", () => recoverService({ resetCrashes: true }));
 
 // --- screenshots (--shots=DIR) ---------------------------------------------------------------------------
@@ -808,12 +848,8 @@ async function takeShots() {
 // screenshots run beside an installed copy: their own profile, so the single-instance lock does not stop them
 if (SHOTS) {
   app.setPath("userData", path.join(app.getPath("temp"), "neos75-shots-profile"));
-} else if (MAC) {
-  const cache = process.env.NEOS75_HOME || path.join(app.getPath("home"), "Library", "Caches", "neos75screen");
-  for (const [name, dir] of [["userData", dataDir()], ["sessionData", path.join(cache, "electron")]]) {
-    fs.mkdirSync(dir, { recursive: true });
-    app.setPath(/** @type {"userData" | "sessionData"} */ (name), dir);
-  }
+} else {
+  platform.configurePaths(dataDir(), process.env.NEOS75_HOME);
 }
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -828,6 +864,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("second-instance", (_e, argv) => {
     if (argv.includes("--quit")) {
       quitting = true;
+      renderBridge?.close();
       stopService({ force: true }).finally(() => app.exit(0));
       return;
     }
@@ -850,7 +887,11 @@ if (!app.requestSingleInstanceLock()) {
       const pref = readAppSettings().theme;
       if (pref === "auto") applyWindowTheme("auto");
     });
-    if (WINDOWS && !SHOTS) { try { adoptDevAutostart(); } catch { /* keep the old entry */ } }
+    platform.installApplicationMenu();
+    if (!SHOTS) {
+      listenForPowerEvents();
+      try { platform.adoptDevAutostart(buildInfo().repo); } catch { /* keep the old entry */ }
+    }
     if (WINDOWS && PACKAGED && !FAKE && !SHOTS) {
       const justUpdated = UPDATED || pendingUpdatedNotice;
       setTimeout(() => { cleanupPendingUpdateCache({ justUpdated }).catch(() => {}); }, justUpdated ? 1500 : 0);
@@ -861,6 +902,12 @@ if (!app.requestSingleInstanceLock()) {
       }, 3000);
       syncAutoUpdateSchedule();
     }
+    try {
+      renderBridge = await startRenderBridge({ BrowserWindow, nativeImage });
+    } catch (error) {
+      console.warn("内置渲染器启动失败，将使用系统浏览器", error);
+    }
+    if (quitting) { renderBridge?.close(); return; }
     serviceReady = recoverService({ resetCrashes: true });
     const shouldShow = !HIDDEN || SHOTS || wantShowAfterWait;
     wantShowAfterWait = false;
@@ -888,7 +935,7 @@ if (!app.requestSingleInstanceLock()) {
         dialog.showErrorBox("Neos75 屏幕", msg);
       }
     }
-    if (MAC && !SHOTS) app.on("activate", showWindow);
+    if (!SHOTS) platform.onActivate(showWindow);
     if (!SHOTS) createTray();
     else takeShots().catch(e => { console.error(e); quitting = true; app.quit(); });
   });
@@ -915,11 +962,21 @@ if (!app.requestSingleInstanceLock()) {
       clearInterval(autoUpdateTimer);
       autoUpdateTimer = null;
     }
-    if (installingUpdate) return;   // neos75d already stopped; let Electron's quit event fire cleanly for electron-updater
-    if (!stopping && service && service.spawned && child) {  // the service we started ends with the app
+    if (stopping) { e.preventDefault(); return; }
+    const bridge = renderBridge;
+    bridge?.clearPages();
+    renderBridge = null;
+    let cleanup;
+    if (!installingUpdate && service) {
+      if (service.spawned && child) cleanup = stopService();
+      else if (bridge && !service.spawned) cleanup = request(service.port, "DELETE", "/api/render/bridge", service.token);
+    }
+    if (cleanup) {
       e.preventDefault();
       stopping = true;
-      stopService().finally(() => app.exit(0));
+      cleanup.catch(() => {}).finally(() => { bridge?.close(); app.exit(0); });
+    } else {
+      bridge?.close();
     }
   });
 }

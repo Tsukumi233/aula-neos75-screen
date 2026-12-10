@@ -1,4 +1,4 @@
-"""Live widget runner: renders HTML widgets in headless Chrome (DevTools, live/cdp.py) and pushes frames to the screen.
+"""Live widget runner: renders HTML widgets in the desktop or standalone browser (live/render.py) and pushes frames to the screen.
 
 Each widget is a 480x360 page that exposes `window.neos75Update(data)` (see design/widgets/data.js). Every
 `interval` seconds the runner feeds it fresh data (clock, system, now playing, keyboard status, its page
@@ -42,9 +42,9 @@ from PIL import Image, ImageChops
 from .. import constants as c
 from ..errors import DeviceLost, FrameRejected, Neos75Error
 from ..imaging import encode_jpeg
-from . import cdp, library, media_source
+from . import cdp, library, media_source, render
 from .regions import dirty_regions
-from .providers import MediaProvider, SpectrumProvider, SystemProvider
+from .providers import ExternalMedia, MediaProvider, SpectrumProvider, SystemProvider
 
 KEYBOARD_INTERVAL = 5.0
 CONFIG_CHECK_S = 1.0
@@ -55,6 +55,14 @@ STATS_S = 30.0             # log frame/region/byte rates this often
 IDLE_AFTER_S = 2.0         # a page unchanged this long ...
 IDLE_FPS = 4.0             # ... is rendered at most this often (measured 2026-11-10: a paused tape at 12 fps cost
                            # ~0.28 of a core in Chrome + Python for frames that were never sent)
+
+
+def _capture(page: cdp.Page | render.ElectronBridgePage) -> tuple[bytes, Image.Image | None]:
+    """Return a cache key and any decoded pixels. Identical CDP PNGs need no decoding."""
+    if hasattr(page, "screenshot_image"):
+        image = render.screenshot_image(page)
+        return image.tobytes(), image
+    return page.screenshot(), None
 
 
 class _Sender(threading.Thread):
@@ -136,9 +144,12 @@ class _Sender(threading.Thread):
 class WidgetRunner:
     def __init__(self, pages: Sequence[library.Widget | Path] = (), screen=None, out_dir: Path | None = None,  # noqa: ANN001
                  interval: float = 1.0, quality: int = 88, log=print,  # noqa: ANN001
-                 config: Path | None = None) -> None:
+                 config: Path | None = None, external_media: ExternalMedia | None = None) -> None:
         if (screen is None) == (out_dir is None):
             raise ValueError("give either a screen or an out_dir")
+        self.external_media = external_media
+        self.media: MediaProvider | None = None
+        self.spectrum: SpectrumProvider | None = None
         self.config = config
         if config is not None and not pages:
             pages = library.resolve(library.load(config))
@@ -156,7 +167,7 @@ class WidgetRunner:
         self._hidden = False                          # the screen shows a stock page, not our slot
         self._audio: set[library.Widget] = set()      # pages that read the spectrum (`<body data-audio>`)
         self._last_frame: Image.Image | None = None   # the last render of the shown page and when it changed
-        self._last_png: bytes | None = None           # raw PNG of _last_frame, to skip decode/diff when identical
+        self._last_capture: bytes | None = None        # PNG or RGB equality skips the pixel diff
         self._changed_at = 0.0
         self._step = 0                          # press mode: widgets to advance
         self._target: int | None = None         # page mode: the page the knob moved to
@@ -172,7 +183,7 @@ class WidgetRunner:
         self._sending_page: int | None = None          # the host page of the frame being sent
         self._sender: _Sender | None = None
         self._cached: dict[int, float] = {}            # page cache: page index -> upload time
-        self._cache_jpeg: dict[int, tuple[bytes, bytes]] = {}  # page index -> (raw_png, encoded_jpeg)
+        self._cache_jpeg: dict[int, tuple[bytes, bytes]] = {}  # page index -> (capture_key, encoded_jpeg)
         self._cache_at = float("-inf")
         self._warm = True                              # upload every page's picture on the next pass
         self._config_stamp = self._stamp()
@@ -277,7 +288,10 @@ class WidgetRunner:
     def run(self, seconds: float | None = None) -> None:
         # lvl_l/lvl_r come from the spectrum's loopback capture: no COM peak meter (pycaw/comtypes) polled
         # every 30 ms in the service any more
-        system, media = SystemProvider().start(), MediaProvider().start()
+        media = MediaProvider()
+        if self.external_media is not None:
+            media.external = self.external_media
+        system, self.media = SystemProvider().start(), media.start()
         spectrum: SpectrumProvider | None = None      # started only while a page that uses it is shown
         if self.screen is not None:
             self.screen.on_knob(self._on_knob)
@@ -288,16 +302,17 @@ class WidgetRunner:
         self._sender = _Sender(self)
         self._sender.start()
         stats_at, stats = time.monotonic(), (0, 0, 0)
-        browser: cdp.Browser | None = None
+        browser: render.Browser | None = None
         tabs: dict[library.Widget, object] = {}
         sources: dict[library.Widget, media_source.MediaSource] = {}
         try:
             # --process-per-site: the pages (all file://) share one renderer process. Measured with five Néos
             # pages: 1.2 GB with a renderer per tab, 0.55 GB shared; capturing the shown page stays at 17-25 ms.
-            # The browser is driven over DevTools directly (live/cdp.py), without Playwright's Node.js driver.
+            # These launch switches apply to the standalone CDP backend.
             # Native PC-RAM media pages (local GIF/WebP/APNG/images) skip Chrome entirely.
             browser_args = ["--allow-file-access-from-files", "--autoplay-policy=no-user-gesture-required",
                             "--process-per-site"]
+            generation = render.generation()
             browser = self._sync_tabs(browser, tabs, sources, browser_args)
             self._register()
             while end is None or time.monotonic() < end:
@@ -305,6 +320,14 @@ class WidgetRunner:
                 self._wake.clear()
                 if self.screen is not None and (lost := self.screen.lost) is not None:
                     raise DeviceLost(lost)   # unplugged or the keyboard reconnected: the caller opens it again
+                if (current_generation := render.generation()) != generation:
+                    generation = current_generation
+                    if browser is not None:
+                        browser.close()
+                        tabs.clear()
+                        browser = self._sync_tabs(None, tabs, sources, browser_args)
+                        self._last_capture = None
+                        self._force.set()
                 changed = self._config_changed()
                 if changed is not None:
                     current = self.pages[self.index]
@@ -316,13 +339,13 @@ class WidgetRunner:
                     self._target = None
                     self._force.set()
                 elif self._reload_edited_tabs(tabs, sources):
-                    self._last_png = None
+                    self._last_capture = None
                     self._last_frame = None
                     self._force.set()
                 index = self._next_index()
                 if index is not None:
                     self.index = index
-                    self._last_png = None
+                    self._last_capture = None
                     self._last_frame = None
                     self._force.set()
                     if (src := sources.get(self.pages[self.index])) is not None:
@@ -332,12 +355,12 @@ class WidgetRunner:
                 hidden = self._hidden and self.screen is not None
                 audio = widget in self._audio and not hidden
                 if audio and spectrum is None:
-                    spectrum = SpectrumProvider().start()
+                    self.spectrum = spectrum = SpectrumProvider().start()
                 elif not audio and spectrum is not None:
                     spectrum.stop()
-                    spectrum = None
+                    self.spectrum = spectrum = None
                 data = {"now": time.time() * 1000, **system.snapshot(), **media.snapshot(),
-                        **(spectrum.snapshot() if spectrum is not None else {}),
+                        **(spectrum.snapshot() if spectrum is not None else {"spec": [], "lvl_l": 0, "lvl_r": 0}),
                         **self._keyboard_status(), "page_label": library.page_label(self.index)}
                 if hidden:
                     # a stock page is on the screen: nothing to render; keep the page cache fresh so a knob
@@ -353,7 +376,7 @@ class WidgetRunner:
                     frame_changed = force or self._last_frame is not frame
                     if frame_changed:
                         self._changed_at = time.monotonic()
-                        self._last_png = None
+                        self._last_capture = None
                         self._last_frame = frame
                     if self._target is not None:
                         continue
@@ -369,15 +392,15 @@ class WidgetRunner:
                     self._wake.wait(max(0.0, wait_s - (time.monotonic() - started)))
                     continue
                 page = tabs[widget]
-                cdp.update_widget(page, data)
-                raw_png = page.screenshot()
+                render.update_widget(page, data)
+                capture_key, captured = _capture(page)
                 force = self._force.is_set()
                 self._force.clear()
-                if not force and raw_png == self._last_png and self._last_frame is not None:
+                if not force and capture_key == self._last_capture and self._last_frame is not None:
                     frame = self._last_frame
                     frame_changed = False
                 else:
-                    frame = Image.open(io.BytesIO(raw_png)).convert("RGB")
+                    frame = captured if captured is not None else Image.open(io.BytesIO(capture_key)).convert("RGB")
                     frame_changed = (
                         force
                         or self._last_frame is None
@@ -386,7 +409,7 @@ class WidgetRunner:
                     )
                     if frame_changed:
                         self._changed_at = time.monotonic()
-                    self._last_png = raw_png
+                    self._last_capture = capture_key
                     self._last_frame = frame
                 if self._target is not None:
                     continue   # the knob moved while this was rendered: it shows the page it left
@@ -412,6 +435,7 @@ class WidgetRunner:
                 self._sender = None
             system.stop()
             media.stop()
+            self.media = self.spectrum = None
             if spectrum is not None:
                 spectrum.stop()
             if self.paged and self.screen.lost is None:
@@ -451,23 +475,22 @@ class WidgetRunner:
             widget = self.pages[i]
             if widget in sources:
                 img, fkey = sources[widget].preview_frame(library.page_label(i))
-                raw_png = f"media:{fkey[0]}:{fkey[1]}".encode()
-            elif i == self.index and shown_live and self._last_png is not None and self._last_frame is not None:
-                raw_png, img = self._last_png, self._last_frame
+                capture_key = f"media:{fkey[0]}:{fkey[1]}".encode()
+            elif i == self.index and shown_live and self._last_capture is not None and self._last_frame is not None:
+                capture_key, img = self._last_capture, self._last_frame
             else:
                 tab = tabs[widget]
-                cdp.update_widget(tab, {**data, "page_label": library.page_label(i)})
-                raw_png = tab.screenshot()
-                img = None
+                render.update_widget(tab, {**data, "page_label": library.page_label(i)})
+                capture_key, img = _capture(tab)
             try:
                 prev = self._cache_jpeg.get(i)
-                if prev is not None and prev[0] == raw_png:
+                if prev is not None and prev[0] == capture_key:
                     jpeg = prev[1]
                 else:
                     if img is None:
-                        img = Image.open(io.BytesIO(raw_png)).convert("RGB")
+                        img = Image.open(io.BytesIO(capture_key)).convert("RGB")
                     jpeg = encode_jpeg(img, CACHE_QUALITY, optimize=True, max_bytes=screen.cache_slot_bytes)
-                    self._cache_jpeg[i] = (raw_png, jpeg)
+                    self._cache_jpeg[i] = (capture_key, jpeg)
                 self._cached[i] = now
                 upload(i, jpeg)
             except (ValueError, FrameRejected) as exc:
@@ -547,9 +570,9 @@ class WidgetRunner:
             reloaded = True
         return reloaded
 
-    def _sync_tabs(self, browser: cdp.Browser | None, tabs: dict,
+    def _sync_tabs(self, browser: render.Browser | None, tabs: dict,
                    sources: dict[library.Widget, media_source.MediaSource] | None = None,
-                   browser_args: Sequence[str] = ()) -> cdp.Browser | None:
+                   browser_args: Sequence[str] = ()) -> render.Browser | None:
         """Open native PC-RAM sources for local `neos_media` raster files, and browser tabs for the rest."""
         if sources is None:
             sources = {}
@@ -580,13 +603,17 @@ class WidgetRunner:
             if path not in tabs:
                 need_browser.append(path)
         if need_browser:
-            if browser is None:
-                browser = cdp.launch(browser_args)
-            for path in need_browser:
-                tabs[path] = browser.new_page()
-                self._open(tabs[path], path)
-                self._read_page_attrs(tabs[path], path)
-                self._file_stamps[path] = self._file_stamp(path.path)
+            # A newly launched browser only transfers to run() after all its tabs are ready.
+            with contextlib.ExitStack() as pending:
+                if browser is None:
+                    browser = render.launch(browser_args)
+                    pending.callback(browser.close)
+                for path in need_browser:
+                    tabs[path] = browser.new_page()
+                    self._open(tabs[path], path)
+                    self._read_page_attrs(tabs[path], path)
+                    self._file_stamps[path] = self._file_stamp(path.path)
+                pending.pop_all()
         elif not tabs and browser is not None:
             with contextlib.suppress(Exception):
                 browser.close()

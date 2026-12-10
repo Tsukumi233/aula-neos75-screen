@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("neos", {
   platform: process.platform,
+  platformCapabilities: () => ipcRenderer.invoke("platform-capabilities"),
+  openSystemSettings: pane => ipcRenderer.invoke("open-system-settings", pane),
   info: () => ipcRenderer.invoke("info"),
   pickImage: () => ipcRenderer.invoke("pick-image"),
   pickMedia: () => ipcRenderer.invoke("pick-media"),

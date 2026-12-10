@@ -51,10 +51,12 @@ for (const [f, label] of [[100, "100"], [300, "300"], [1000, "1k"], [3000, "3k"]
 const PLAY = '<svg width="14" height="16" viewBox="0 0 14 16"><path d="M3 1l11 7-11 7z" fill="#fff"/></svg>';
 const PAUSE = '<svg width="14" height="16" viewBox="0 0 14 16"><path d="M3 1h3v14H3zM9 1h3v14H9z" fill="#fff"/></svg>';
 window.render = () => {
-  widgetDOM.text(state, !DATA.has_media ? "Idle" : DATA.playing ? "Now Playing" : "Paused");
-  widgetDOM.text(title, DATA.has_media ? DATA.title : "Nothing playing");
-  widgetDOM.text(artist, DATA.has_media ? [DATA.artist, DATA.album].filter(Boolean).join("  ·  ") : "");
   const values = DATA.spec || [];
+  const audioLive = DATA.lvl_l > 0.01 || DATA.lvl_r > 0.01 || values.some(v => v > 0.08);
+  const mediaState = DATA.playing ? "Now Playing" : "Paused";
+  widgetDOM.text(state, DATA.has_media ? mediaState : audioLive ? "Audio Live" : "Idle");
+  widgetDOM.text(title, DATA.has_media ? DATA.title : audioLive ? "System Audio" : "Nothing playing");
+  widgetDOM.text(artist, DATA.has_media ? [DATA.artist, DATA.album].filter(Boolean).join("  ·  ") : "");
   bands.forEach(([bar, peak], b) => {
     const h = Math.round(Math.max(0, Math.min(1, values[b] || 0)) * (H - 4));
     peaks[b] = Math.max(h, peaks[b] - 1.5);             // falling peak line, 1.5 px per frame

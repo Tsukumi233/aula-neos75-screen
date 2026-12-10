@@ -18,7 +18,7 @@ import traceback
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-import enter_dfu as hid
+import dfu_ops as hid
 import libusb_package
 import usb.backend.libusb1
 import usb.core
@@ -90,32 +90,26 @@ def backups():
 
 def hid_action(enter=False):
     """Same transport and exact packets as enter_dfu.py --version / --enter."""
-    for path in hid.paths():
-        assert 'VID_5542&PID_0001' in path.upper()
-        handle = hid.k32.CreateFileW(path, hid.GENERIC_RW, hid.FILE_SHARE_RW, None,
-                                    hid.OPEN_EXISTING, hid.FILE_FLAG_OVERLAPPED, None)
-        if handle in (None, hid.INVALID):
-            continue
-        try:
-            results = {}
-            for cls, sub in ([(0x13, 2)] if enter else [(0x11, 1), (0x11, 2)]):
-                pkt = hid.build(cls, sub)
-                assert pkt in hid.ALLOWED and len(pkt) == 64
-                event('hid_attempt', category=f'HID {cls:02X} {sub:02X}', packet=pkt.hex())
-                reply = hid.send(handle, pkt, expect_reply=not enter)
-                event('hid_complete', category=f'HID {cls:02X} {sub:02X}',
-                      reply=reply.hex() if reply else None, text=hid.text(reply))
-                if not enter:
-                    assert reply and reply[:2] == pkt[:2], 'Unexpected HID reply'
-                    results[sub] = hid.text(reply)
-            if not enter:
-                assert results[2] == BUILD, 'Unexpected build: ' + repr(results)
-                STATE.setdefault('versions', []).append(dict(phase=PHASE, **{'model': results[1], 'build': results[2]}))
-                persist()
-            return
-        finally:
-            hid.k32.CloseHandle(handle)
-    raise RuntimeError('5542:0001 screen HID not found')
+    if sys.platform != 'win32':
+        raise RuntimeError('此历史恢复工具需要 Windows WinUSB。')
+    path = hid.unique_screen_path()
+    if path is None:
+        raise RuntimeError('5542:0001 screen HID not found')
+    results = {}
+    for cls, sub in ([(0x13, 2)] if enter else [(0x11, 1), (0x11, 2)]):
+        pkt = hid.build(cls, sub)
+        event('hid_attempt', category=f'HID {cls:02X} {sub:02X}', packet=pkt.hex())
+        reply = hid.send(pkt, expected_path=path)
+        text = reply[8:].partition(bytes([0]))[0].decode('latin1') if reply else None
+        event('hid_complete', category=f'HID {cls:02X} {sub:02X}',
+              reply=reply.hex() if reply else None, text=text)
+        if not enter:
+            assert reply and reply[:2] == pkt[:2], 'Unexpected HID reply'
+            results[sub] = text
+    if not enter:
+        assert results[2] == BUILD, 'Unexpected build: ' + repr(results)
+        STATE.setdefault('versions', []).append(dict(phase=PHASE, **{'model': results[1], 'build': results[2]}))
+        persist()
 
 
 def devices():

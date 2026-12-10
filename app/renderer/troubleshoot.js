@@ -138,10 +138,10 @@ function diagnoseScreenIssue(status) {
       badge: "缺少渲染浏览器",
       title: "本机未找到用于渲染屏幕页面的 Chrome / Edge",
       shortStatus: "未找到 Chrome 或 Edge 浏览器",
-      idleText: "缺少渲染浏览器 · 请安装 Edge 或 Chrome",
-      summary: `键盘屏幕连接正常${modelNote}，但实时 HTML 页面需要调用本机 Microsoft Edge 或 Google Chrome 进行离屏渲染，当前系统未检测到可用浏览器。`,
+      idleText: "渲染器不可用 · 请查看排障步骤",
+      summary: `键盘屏幕连接正常${modelNote}。服务已尝试使用系统浏览器渲染页面，未找到可用程序。`,
       steps: [
-        "安装 Microsoft Edge 或 Google Chrome（macOS 亦支持 Brave / Chromium）。",
+        "桌面版请退出并重新打开应用，以重新连接内置渲染器。独立运行后台服务时，请安装 Edge 或 Chrome（macOS 亦支持 Brave / Chromium）。",
         "安装完成后无需重装本软件，直接点击下方「重启显示」即可。",
       ],
       faqId: "browser",
@@ -164,9 +164,9 @@ function diagnoseScreenIssue(status) {
       title: "后台渲染浏览器启动或通信失败",
       shortStatus: "后台浏览器启动/渲染失败",
       idleText: "后台渲染异常 · 请查看右侧排障步骤",
-      summary: `键盘屏幕本身没有损坏${modelNote}，但后台用于渲染页面的无头 Edge / Chrome 进程意外退出或被拦截。`,
+      summary: `后台渲染页面时出错${modelNote}。请打开日志确认是页面脚本、渲染进程还是连接发生了错误。`,
       steps: [
-        "检查安全软件 / 杀毒软件是否拦截了 Edge / Chrome 的无头后台进程。",
+        "桌面版可重新打开应用以重建内置渲染器。独立使用系统浏览器时，请检查其后台进程能否启动。",
         "点击「重启显示」重试；若持续失败，可先移除最近新导入的自定义 HTML 页面测试。",
         "仍无法解决时点「复制诊断信息」，附在反馈里即可快速定位。",
       ],
@@ -299,7 +299,7 @@ const FAQ_ITEMS = [
     points: [
       "最常见原因（90%）：键盘屏幕还是原厂固件，尚未解锁 Page 7–14 实时显示。直接去左侧「屏幕固件」点击「一键刷入实时屏幕固件」即可（先退出官方 Aula Hub）。",
       "曾经刷过但又变回原厂：用官方 Aula Hub 升级/恢复过屏幕固件会覆盖掉实时补丁，在「屏幕固件」里重新刷入一次即可。",
-      "已经刷过实时固件但依然报错：通常是系统缺少 Edge / Chrome 浏览器、杀软拦截无头渲染进程，或后台还开着官方 Aula Hub 抢占了接口。打开「日志」看带 runner error 的那一行即可准确判断。",
+      "已经刷过实时固件但依然报错：请检查后台渲染器是否正常启动，以及官方 Aula Hub 是否仍在占用接口。打开「日志」看带 runner error 的那一行即可准确判断。",
     ],
     actions: [
       { label: "前往屏幕固件 →", view: "firmware" },
@@ -385,7 +385,7 @@ const FAQ_ITEMS = [
     tag: "渲染依赖",
     question: "已经刷了实时固件，为什么提示缺少浏览器或后台渲染失败？",
     keywords: ["browser", "chrome", "edge", "cdp", "devtools", "杀毒", "拦截", "预览失败", "渲染失败", "白屏"],
-    lead: "自定义 HTML 页面（时钟、系统监控、频谱、磁带等）通过系统自带的 Edge 或 Chrome 在后台无头渲染为 480×360 画面。",
+    lead: "自定义 HTML 页面（时钟、系统监控、频谱、磁带等）在桌面端通过内置 Electron 渲染为 480×360 画面。独立服务可使用系统浏览器。",
     points: [
       "Windows 10/11 默认自带 Microsoft Edge；如使用了精简版系统删除了 Edge 且未装 Chrome，安装任意一个后点击「重启显示」即可。",
       "若提示 browser exited / DevTools 超时，请检查杀毒软件、火绒或企业终端防护是否拦截了 msedge.exe / chrome.exe 的无头启动参数，将本软件加入信任区后重试。",
@@ -449,9 +449,12 @@ const FAQ_ITEMS = [
     lead: "Apple Silicon（M 系列）macOS 已支持键盘改键/宏/灯光/性能配置以及全部 480×360 实时屏幕页面与自定义 HTML。",
     points: [
       "开源安装包未使用商业苹果签名，首次拖入「应用程序」后若系统提示无法打开，在终端执行一次：xattr -cr /Applications/Neos75Screen.app 即可正常启动。",
-      "渲染实时页面需本机已安装 Chrome、Edge、Brave 或 Chromium 中的任意一个。",
-      "屏幕固件一键刷写（DFU/WinUSB）、系统音频 24 段频谱与 Windows 电脑端旋钮接管暂仅支持 Windows；你可以先在 Windows 上刷好实时固件，再插回 Mac 即可直接畅玩全部实时页面。",
+      "桌面版内置 Electron 离屏渲染器。系统监控可显示 Apple Silicon GPU 利用率和热状态；温度取决于设备公开的传感器。",
+      "「屏幕固件」使用原生免驱 USB DFU。支持的补丁可在没有本机备份时无损还原，写入前会校验原厂镜像摘要。",
+      "macOS 14.2 起可用 Core Audio Tap 显示 24 段频谱。曲目信息来自 Apple Music / Spotify，第三方播放器可通过 POST /api/media/now-playing 上报。",
+      "双旋钮默认仅在本机映射。若音量仍随自定义动作变化，可在「旋钮」启用可还原的 VIA 增强模式。到「应用设置 → macOS 系统能力与权限」查看授权和运行状态。",
     ],
+    actions: [{ label: "前往应用设置", view: "settings" }],
   },
   {
     id: "report-bug",
@@ -515,6 +518,12 @@ function buildDiagnosticReport(ctx) {
   if (diag) {
     lines.push(`自动诊断: [${diag.code}] ${diag.title}`);
   }
+  if (st.render_backend) lines.push(`渲染后端: ${st.render_backend}`);
+  const providers = st.providers;
+  if (providers?.audio) lines.push(`音频: ${providers.audio.backend || "—"} | 状态: ${providers.audio.state || "—"}`);
+  if (providers?.media) lines.push(`媒体来源: ${providers.media.source || "—"} | 状态: ${providers.media.state || "—"}`);
+  if (typeof providers?.mac_helper_ready === "boolean")
+    lines.push(`macOS Helper: ${providers.mac_helper_ready ? "已就绪" : "未就绪"}`);
   if (r.error) lines.push(`运行器错误: ${r.error}`);
   if (d.error && d.error !== r.error) lines.push(`设备错误: ${d.error}`);
   if (ctx && ctx.kbState) {

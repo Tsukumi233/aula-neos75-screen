@@ -165,16 +165,14 @@ def test_pause_service_aborts_when_live_service_is_unresponsive(tmp_path: Path, 
     discover.assert_called_once_with(timeout=20.0)
 
 
-def test_flash_lock_failure_resumes_paused_service(tmp_path, monkeypatch):
-    client = object()
-    resume = Mock()
+def test_flash_lock_failure_leaves_service_running(tmp_path, monkeypatch):
+    pause = Mock()
     monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
-    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (client, True))
-    monkeypatch.setattr(patch_screen, '_acquire_flash_lock', Mock(side_effect=PermissionError('lock denied')))
-    monkeypatch.setattr(patch_screen, 'resume_service', resume)
+    monkeypatch.setattr(patch_screen, 'pause_service', pause)
+    monkeypatch.setattr(patch_screen.dfu_ops.FlashMutex, 'acquire', Mock(side_effect=PermissionError('lock denied')))
     with pytest.raises(PermissionError, match='lock denied'):
         patch_screen.main(['--restore', '--backup', str(tmp_path)])
-    resume.assert_called_once_with(client, True)
+    pause.assert_not_called()
 
 
 def test_resolve_stock_source_strict_patch_integrity_and_bootloader_binding(tmp_path: Path):
@@ -219,7 +217,7 @@ def test_pre_erase_error_triggers_zero_rollback(tmp_path: Path, monkeypatch: pyt
     created_sessions: list[object] = []
 
     class FakeSession:
-        def __init__(self, backend, dev, plan=None):
+        def __init__(self, backend, dev, plan=None, *, require_configured=False):
             self.gate = dfu_flash.Gate(plan)
             self.closed = False
             created_sessions.append(self)
@@ -252,7 +250,7 @@ def test_post_verify_manifest_error_does_not_rollback(tmp_path: Path, monkeypatc
     created_sessions: list[object] = []
 
     class FakeSession:
-        def __init__(self, backend, dev, plan=None):
+        def __init__(self, backend, dev, plan=None, *, require_configured=False):
             self.gate = dfu_flash.Gate(plan)
             self.closed = False
             created_sessions.append(self)
@@ -287,7 +285,7 @@ def test_post_verify_idle_and_same_session_rollback_manifest_never_re_erase(tmp_
 
     # Case 1: Initial write verified=True, fails in post-verify idle() before manifest_attempted -> ZERO rollback.
     class PostVerifyIdleFailSession:
-        def __init__(self, backend, dev, plan=None):
+        def __init__(self, backend, dev, plan=None, *, require_configured=False):
             self.gate = dfu_flash.Gate(plan)
             self.closed = False
             created_sessions.append(self)
@@ -319,7 +317,7 @@ def test_post_verify_idle_and_same_session_rollback_manifest_never_re_erase(tmp_
     reopen_called = False
 
     class SameSessionRollbackVerified:
-        def __init__(self, backend, dev, plan=None):
+        def __init__(self, backend, dev, plan=None, *, require_configured=False):
             self.gate = dfu_flash.Gate(plan)
             self.writes = 0
             self.closed = False
@@ -373,11 +371,12 @@ def test_rollback_identity_and_driver_error_classification():
             {'serial': 'UB32', 'bus': 1, 'ports': None, 'address': 7},
         )
     # Tight driver open error classification: generic I/O / EIO containing 'open' must NOT trigger Zadig.
+    classify = patch_screen.dfu_ops.classify_dfu_open_error
     eio = OSError(errno.EIO, 'failed to open stream: input/output error')
-    assert patch_screen._is_driver_open_error(eio) is False
-    assert patch_screen._is_driver_open_error(OSError('generic pipe error')) is False
-    assert patch_screen._is_driver_open_error(NotImplementedError('Operation not supported')) is True
-    assert patch_screen._is_driver_open_error(OSError(errno.EACCES, 'Access denied')) is True
+    assert classify(eio, 'win32')[0] == 'other'
+    assert classify(OSError('generic pipe error'), 'win32')[0] == 'other'
+    assert classify(NotImplementedError('Operation not supported'), 'win32')[0] == 'driver_missing'
+    assert classify(OSError(errno.EACCES, 'Access denied'), 'win32')[0] == 'access'
 
 
 def test_build_publishes_su_and_works_with_relative_outdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -683,7 +682,7 @@ def run_firmware_job(tmp_path, monkeypatch):
     monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
     monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, True))
     monkeypatch.setattr(patch_screen, 'ensure_toolchain_ready', lambda: None)
-    dev = SimpleNamespace(iSerialNumber=1, serial_number='SN')
+    dev = SimpleNamespace(iSerialNumber=1, serial_number='SN', bus=0, port_numbers=(1,), address=2)
     monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, dev))
 
     def run(state='patched', *, args=('--restore',), existing=False, tamper=False, reply='confirm',
@@ -715,7 +714,7 @@ def run_firmware_job(tmp_path, monkeypatch):
             resumes.append(now)
 
         class MemorySession:
-            def __init__(self, backend, device, plan=None):
+            def __init__(self, backend, device, plan=None, *, require_configured=False):
                 assert device is dev
                 self.gate = dfu_flash.Gate(plan)
 
@@ -820,7 +819,11 @@ def test_gui_unknown_device_without_backup_stops_before_confirmation(run_firmwar
 
 
 def test_gui_archive_failure_stops_before_confirmation(run_firmware_job, monkeypatch):
+    original_replace = os.replace
+
     def fail_publish(staged, destination):
+        if not staged.is_dir():
+            return original_replace(staged, destination)
         assert (staged / 'backup_meta.json').is_file()
         raise OSError('模拟备份发布失败')
 
@@ -950,11 +953,11 @@ def test_safe_extract_zip_rejects_path_traversal(tmp_path: Path):
 def test_toolchain_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     fake_tc = tmp_path / 'custom_tc'
     (fake_tc / 'bin').mkdir(parents=True)
-    for exe in ('arm-none-eabi-gcc.exe', 'arm-none-eabi-nm.exe', 'arm-none-eabi-objcopy.exe'):
-        (fake_tc / 'bin' / exe).write_bytes(b'stub')
+    for tool in ('gcc', 'nm', 'objcopy'):
+        (fake_tc / 'bin' / patch.tool_name(tool)).write_bytes(b'stub')
     monkeypatch.setenv('NEOS75_TOOLCHAIN', str(fake_tc))
     assert patch.toolchain_dir() == fake_tc.resolve()
-    assert patch.compiler() == (fake_tc / 'bin' / 'arm-none-eabi-gcc.exe').resolve()
+    assert patch.compiler() == (fake_tc / 'bin' / patch.tool_name('gcc')).resolve()
 
 
 @pytest.fixture
@@ -1173,7 +1176,7 @@ def test_probe_json_reports_prebuilt_and_bundled_zadig(tmp_path: Path, capsys: p
     after = json.loads(capsys.readouterr().out)
     assert after['prebuilt_ready'] is True
     assert after['patch_engine'] == 'prebuilt'
-    assert after['zadig_bundled'] is True
+    assert after['zadig_bundled'] is (sys.platform == 'win32')
 
 
 def test_open_dfu_bundled_zadig_prompt_and_pnp_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -1186,8 +1189,10 @@ def test_open_dfu_bundled_zadig_prompt_and_pnp_retry(tmp_path: Path, monkeypatch
 
     attempts = 0
 
+    monkeypatch.setattr(sys, 'platform', 'win32')
+
     class TransitionSession:
-        def __init__(self, backend, device, plan=None):
+        def __init__(self, backend, device, plan=None, *, allow_config_prepare=False):
             nonlocal attempts
             attempts += 1
             # 1st attempt: driver not bound -> show bundled Zadig prompt.

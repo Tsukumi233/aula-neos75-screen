@@ -1,5 +1,4 @@
-"""Offline checks and scaffolding for custom pages (no service, no device): load a page in headless Chrome/Edge
-over DevTools (`live/cdp.py`, no Playwright required) like the runner does, feed it data, and report what would
+"""Offline checks and scaffolding for custom pages (no service, no device): load a page in the shared widget renderer, feed it data, and report what would
 go wrong on the screen. Used by `neos75ctl check`, `neos75ctl new`, and `neos75ctl custom`."""
 from __future__ import annotations
 
@@ -11,7 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..live import cdp, library
+from ..live import cdp, library, render
 from . import catalog
 
 TEMPLATE = Path(__file__).parent / "templates" / "page.html"
@@ -158,7 +157,7 @@ def _format_exception(details: dict) -> str:
 
 def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  # noqa: ANN001
           sample_overrides: dict | None = None) -> dict:
-    """Load `entry` (a widget name or .html path, with optional ?options) in headless Chrome/Edge via CDP;
+    """Load `entry` (a widget name or .html path, with optional ?options) in the shared widget renderer;
     returns a report dict: ok, problems, warnings, console, has_update, update_ms, content_size, body, meta, png."""
     widget = library.resolve([entry], dirs)[0]
     meta = catalog.describe(widget.stem, widget.path, dirs)
@@ -222,7 +221,7 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
                 failed.append(f"{req_url} ({err_text})" if err_text else req_url)
 
     sample = {"now": time.time() * 1000, "page_label": label, **SAMPLE, **(sample_overrides or {})}
-    with contextlib.closing(cdp.launch(["--allow-file-access-from-files",
+    with contextlib.closing(render.launch(["--allow-file-access-from-files",
                                         "--autoplay-policy=no-user-gesture-required"])) as browser:
         page = browser.new_page(width=480, height=360, scale=1)
         try:
@@ -242,7 +241,7 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
                 warnings.append("no window.neos75Update: the page gets no live data (include ../widgets/data.js)")
             t0 = time.monotonic()
             try:
-                cdp.update_widget(page, sample)
+                render.update_widget(page, sample)
             except Exception as exc:  # noqa: BLE001
                 problems.append(f"neos75Update threw: {exc}")
             update_ms = round((time.monotonic() - t0) * 1000, 1)
@@ -267,7 +266,7 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
                 idle = {**sample, "has_media": False, "playing": False, "title": "", "artist": "",
                         "album": "", "app": "", "pos": 0, "dur": 0}
                 try:
-                    cdp.update_widget(page, idle)
+                    render.update_widget(page, idle)
                     w, h = page.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight]")
                     if w > 480 or h > 360:
                         warnings.append(f"idle content is {w}x{h}: anything outside 480x360 is cut off")

@@ -268,6 +268,15 @@
     <!-- app settings -->
     <section class="view" data-view="settings">
       <div class="view-head"><div><h2>应用设置</h2><p class="dim">这台电脑上的本应用和屏幕服务。</p></div></div>
+      <section class="panel narrow-panel mac-panel hidden" id="s-mac-panel" aria-labelledby="s-mac-title">
+        <div class="update-head">
+          <h3 id="s-mac-title">macOS 系统能力与权限</h3>
+          <button type="button" class="pill" id="s-mac-refresh">刷新状态</button>
+        </div>
+        <p class="dim">实时屏幕、VIA 改键和原生 USB DFU 均无需系统隐私授权。下方分别显示可选功能的系统授权和运行状态。</p>
+        <div id="s-mac-perms" aria-live="polite"></div>
+        <p class="mac-tip dim">若 ad-hoc 签名版本升级后权限未刷新，请在系统设置中移除并重新添加「Neos75 屏幕」。第三方播放器可通过本机 <code>POST /api/media/now-playing</code> 上报曲目。</p>
+      </section>
       <div class="panel narrow-panel">
         <div class="setting col">
           <div><div>外观主题</div><div class="dim">按 AULA Neos75 四款实机配色提取（哈迪斯黑、塞勒涅灰、维纳斯银、雅典娜白），同时联动改键页面的键盘外观</div></div>

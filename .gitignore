@@ -11,6 +11,9 @@ firmware/.tmp/
 backups/
 hwtest/20*/
 
+# macOS widget helper executable
+native/macos/build/
+
 # Python
 __pycache__/
 *.pyc

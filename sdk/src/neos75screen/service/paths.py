@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -12,6 +13,15 @@ from ..live import library
 
 def data_dir() -> Path:
     return library.default_config().parent
+
+
+def remaining_reboot_silence(directory: Path | None = None) -> float:
+    path = (directory or data_dir()) / "reboot_silence.json"
+    try:
+        until = json.loads(path.read_text(encoding="utf-8"))["until"]
+    except FileNotFoundError:
+        return 0.0
+    return max(0.0, until - time.time())
 
 
 def pages_file() -> Path:

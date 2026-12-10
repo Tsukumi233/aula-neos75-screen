@@ -20,10 +20,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .. import knobmap
-from ..live import library
+from ..live import library, render
+from ..live.platform_mac import helper_path
+from ..live.providers import ExternalMedia
 from ..live.runner import WidgetRunner
 from . import API_VERSION, catalog
-from .paths import Settings, data_dir, pages_file
+from .paths import Settings, data_dir, pages_file, remaining_reboot_silence
 
 RETRY_S = 3.0
 APPEAR_WAIT_S = 20.0  # a re-enumerated MCU may still be in its stock boot animation
@@ -174,6 +176,8 @@ def _pid_alive(pid: int) -> bool:
 
 
 def _flash_lock_active(data_dir: Path) -> bool:
+    if remaining_reboot_silence(data_dir) > 0:
+        return True
     lock_file = data_dir / "flashing.lock"
     if not lock_file.is_file():
         return False
@@ -218,11 +222,17 @@ class Engine:
         self.log_lines: collections.deque[dict] = collections.deque(maxlen=LOG_LINES)
         self._log_stdout = log_stdout
         self._lock = threading.RLock()
+        # The runner thread never takes this lock: lifecycle callers may hold it across join().
+        self._lifecycle_lock = threading.RLock()
+        self._sleeping = False
+        self._suspended_runner = False
+        self._last_resume = float("-inf")
         self._upload_lock = threading.Lock()
         self._uploading = False
         self._want_run = False
         self._interrupt = threading.Event()   # set by stop(): ends the waits between connection attempts
         self._thread: threading.Thread | None = None
+        self.external_media = ExternalMedia()
         self._runner: ServiceRunner | None = None
         self._screen = None
         self._fake_device = None
@@ -246,12 +256,6 @@ class Engine:
         self._closed = threading.Event()
         self._ticker = threading.Thread(target=self._tick_loop, name="neos75d-tick", daemon=True)
         self._ticker.start()
-        # The knobs' own actions (knobmap): next to the selection file, independent of the runner (the volume
-        # knob and the presses work without the screen; screen-knob turns need the screen in use).
-        self.knobs_path = self.config.parent / "knobs.json"
-        self.knobs = knobmap.KnobMapper(knobmap.load(self.knobs_path), set_takeover=self._set_knob_takeover,
-                                        step_page=self._step_page, on_action=self._on_knob_action, log=self.log)
-        self.knobs.start()
         from .keyboard import KeyboardControl
         self.kb = KeyboardControl(self.config.parent, log=self.log)   # the keyboard itself (VIA), not the screen
         if self.fake:                                                 # a simulated keyboard next to the fake screen
@@ -261,6 +265,15 @@ class Engine:
             fake_via = self._fake_module.FakeVia()
             self.kb = KeyboardControl(self.config.parent / "fake-keyboard", log=self.log, simulated=True,
                                       opener=lambda: via.Keyboard(fake_via, self.kb.definition, "wired"))
+
+        # The knobs' own actions (knobmap): next to the selection file, independent of the runner (the volume
+        # knob and the presses work without the screen; screen-knob turns need the screen in use).
+        self.knobs_path = self.config.parent / "knobs.json"
+        self.knobs = knobmap.KnobMapper(knobmap.load(self.knobs_path), set_takeover=self._set_knob_takeover,
+                                        listen_keyboard=not (self.fake and sys.platform == "darwin"),
+                                        via_keys=self.kb.knob_enhance_status()["via_keys"],
+                                        step_page=self._step_page, on_action=self._on_knob_action, log=self.log)
+        self.knobs.start()
 
     # --- logging / events ----------------------------------------------------------------------------
 
@@ -322,6 +335,14 @@ class Engine:
     # --- runner lifecycle ----------------------------------------------------------------------------
 
     def start(self) -> None:
+        with self._lifecycle_lock:
+            if self._sleeping:
+                self._suspended_runner = True
+                return
+            self._start_runner()
+            self._suspended_runner = False
+
+    def _start_runner(self, *, recovering: bool = False) -> None:
         if self._uploading:
             raise RuntimeError("正在向键盘 Page 5 写入媒体，请等待完成后再启动实时显示")
         if not self.fake and _flash_lock_active(data_dir()):
@@ -332,10 +353,16 @@ class Engine:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._set_runner("starting")
-            self._thread = threading.Thread(target=self._run_loop, name="neos75d-runner", daemon=True)
+            self._thread = threading.Thread(target=self._run_loop, args=(recovering,), name="neos75d-runner",
+                                            daemon=True)
             self._thread.start()
 
     def stop(self, wait: float = 15.0) -> None:
+        with self._lifecycle_lock:
+            self._suspended_runner = False
+            self._stop_runner(wait)
+
+    def _stop_runner(self, wait: float | None) -> None:
         with self._lock:
             self._want_run = False
             self._interrupt.set()
@@ -348,8 +375,41 @@ class Engine:
         self._set_runner("stopped")
 
     def restart(self) -> None:
-        self.stop()
-        self.start()
+        with self._lifecycle_lock:
+            self.stop()
+            self.start()
+
+    def handle_power_event(self, event: str) -> dict:
+        if event not in ("suspend", "resume"):
+            raise ValueError("event must be suspend or resume")
+        with self._lifecycle_lock:
+            lock_dirs = {data_dir(), self.config.parent}
+            action = "ignored"
+            if event == "suspend":
+                if any(_flash_lock_active(directory) for directory in lock_dirs):
+                    self.log("正在刷写，忽略系统休眠通知")
+                elif not self._sleeping:
+                    self.knobs.reset_state()
+                    self._sleeping = True
+                    self._last_resume = float("-inf")  # a new sleep cycle, even after a short wake
+                    if self._want_run:
+                        self._suspended_runner = True
+                        self._stop_runner(None)  # release HID before acknowledging suspend
+                        self._mirror = None
+                        action = "stopped"
+            else:
+                self._sleeping = False
+                now = time.monotonic()
+                if now - self._last_resume >= 1.5:
+                    self._last_resume = now
+                    if any((directory / "flashing.lock").exists() or remaining_reboot_silence(directory) > 0
+                           for directory in lock_dirs):
+                        self.log("检测到 flashing.lock，跳过唤醒恢复")
+                    elif self._suspended_runner:
+                        self._start_runner(recovering=True)
+                        self._suspended_runner = False
+                        action = "started"
+            return {"ok": True, "event": event, "action": action}
 
     def close(self) -> None:
         self.stop()
@@ -400,10 +460,9 @@ class Engine:
             pass
         return info
 
-    def _run_loop(self) -> None:
+    def _run_loop(self, recovering: bool = False) -> None:
         from ..errors import DeviceLost, DeviceNotFound, StockFirmware
         from ..transport import screen_present
-        recovering = False
         waited_for_boot = False
         last_logged_error: tuple[str, str] | None = None
         while self._want_run:
@@ -447,7 +506,7 @@ class Engine:
                 pages = library.resolve(self.pages(), self.settings.dirs)
                 runner = ServiceRunner(pages, screen=screen, interval=self.settings.interval,
                                        quality=self.settings.quality, log=self.log, config=self.config,
-                                       dirs=self.settings.dirs, on_update=self._on_update)
+                                       dirs=self.settings.dirs, on_update=self._on_update, external_media=self.external_media)
                 if not self.fake and screen.capabilities.knob and not runner.paged \
                         and not self.knobs.machine.capture().screen_press:
                     try:
@@ -511,6 +570,7 @@ class Engine:
                 self._screen = None
                 self.run_started = None
                 if screen is not None:
+                    self.knobs.reset_state()
                     try:
                         screen.close()
                     except Exception as exc:  # noqa: BLE001
@@ -548,13 +608,32 @@ class Engine:
         caps = self.device_info.get("capabilities", {}) if self.device_state == "connected" else {}
         return {"config": self.knobs.config, "catalog": knobmap.catalog(),
                 "status": {**self.knobs.status(), "connected": self.device_state == "connected",
-                           "firmware_takeover": caps.get("knob_takeover")}}
+                           "via_enhanced": self.kb.knob_enhance_status(), "firmware_takeover": caps.get("knob_takeover")}}
 
     def set_knob_settings(self, config: dict) -> dict:
         saved = knobmap.save(self.knobs_path, config)
         self.knobs.configure(saved)
         self.bus.publish("knobs", {"config": saved})
         return self.knob_settings()
+
+    def enable_knob_enhance(self, *, layer: int = 0, include_press: bool = False) -> dict:
+        if not self.fake and (sys.platform != "darwin" or helper_path() is None):
+            raise ValueError("启用 VIA 增强模式需要 macOS 和可用的 Neos75Helper 监听旋钮。")
+        return self._update_knob_enhance(self.kb.enable_knob_enhance, layer=layer, include_press=include_press)
+
+    def restore_knob_enhance(self, *, force: bool = False) -> dict:
+        return self._update_knob_enhance(self.kb.restore_knob_enhance, force=force)
+
+    def _update_knob_enhance(self, change, **options) -> dict:
+        with self._lifecycle_lock:
+            previous = self.kb.knob_enhance_status()
+            try:
+                return change(**options)
+            finally:
+                state = self.kb.knob_enhance_status()
+                if state != previous:
+                    self.knobs.set_via_enhanced(state["via_keys"])
+                    self.bus.publish("knobs", {"config": self.knobs.config, "via_enhanced": state})
 
     def _set_knob_takeover(self, on: bool) -> None:
         """Mapper worker thread: switch the firmware's takeover of the screen knob's turns."""
@@ -767,12 +846,37 @@ class Engine:
             return {"kb_battery": k["battery"], "kb_charging": k["charging"], "kb_link": k["link"]}
         return {"kb_battery": None}
 
+    def set_now_playing(self, body):
+        self.external_media.push(body)
+        return {"ok": True}
+
+    def clear_now_playing(self):
+        self.external_media.update(None)
+        return {"ok": True}
+
+    def provider_status(self):
+        runner = self._runner
+        audio = runner.spectrum if runner else None
+        media = runner.media if runner else None
+        if media is None:
+            external = self.external_media.snapshot()
+            media_status = {"state": "ok" if external["has_media"] else "idle",
+                           "native_state": "idle", "source": external.get("source")}
+        else:
+            media_status = media.status
+        return {"audio": audio.status if audio else {
+                    "backend": "core_audio_tap" if sys.platform == "darwin" else "wasapi",
+                    "state": "idle", "error": None, "signal_active": False},
+                "media": media_status, "mac_helper_ready": helper_path() is not None if sys.platform == "darwin" else None}
+
     def status(self, port: int | None = None) -> dict:
         runner = self._runner
         pages = self.selection()
         index = runner.index if runner is not None else None
         return {
             "api": API_VERSION,
+            "render_backend": render.render_backend(),
+            "providers": self.provider_status(),
             "service": {"pid": os.getpid(), "port": port, "fake": self.fake,
                         "uptime": round(time.time() - self.started_at), "clients": self.bus.subscribers},
             "device": {"state": self.device_state, "error": self.device_error, "error_code": self.device_error_code,

@@ -1,6 +1,6 @@
 """Custom actions for the Neos75's two knobs: what a turn, a press, or a turn while held down does.
 
-Neither the keyboard nor Aula Hub can remap the knobs. This module does it on the PC:
+The gesture mappings run on the PC. The default keyboard bindings are:
 
     knob     turn                                        press
     screen   the screen firmware (takeover, A5 3B 07)    Calculator key, taken by a keyboard hook
@@ -17,11 +17,11 @@ How the knobs are taken:
   the knob is held. Needs firmware with `knob_takeover`, and the screen in use (the service showing pages).
   The `page_next`/`page_prev` actions step the pages from the PC (they pass the takeover).
 - The press keys and the volume keys come from the keyboard itself; a low-level keyboard hook takes them, only
-  from the Neos75 keyboard (see `knobpress`). If a press has hold gestures mapped, the press action runs on
+  from the Neos75 keyboard (Windows Raw Input or non-exclusive macOS IOHIDManager). If a press has hold gestures mapped, the press action runs on
   release, and only if the knob was not turned while held.
 
 `GestureMachine` is the pure decision logic; `KnobMapper` runs it with the hook, a worker thread and
-`InputSender` (Windows `SendInput`, programs via `os.startfile`).
+a platform sender (Windows SendInput or the macOS helper).
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import knobpress
+from . import knob_mac, knobpress
 
 KNOBS = ("screen", "volume")
 GESTURES = ("cw", "ccw", "press", "hold_cw", "hold_ccw")
@@ -89,6 +89,11 @@ def validate(raw: object) -> dict:
         if not isinstance(raw["enabled"], bool):
             raise ValueError("enabled must be true or false")
         config["enabled"] = raw["enabled"]
+    if "suppress_media" in raw:
+        if not isinstance(raw["suppress_media"], bool):
+            raise ValueError("suppress_media must be true or false")
+        if raw["suppress_media"]:
+            config["suppress_media"] = True
     for knob in KNOBS:
         gestures = raw.get(knob, {})
         if not isinstance(gestures, dict):
@@ -107,7 +112,9 @@ def validate(raw: object) -> dict:
                 keys = value.get("keys", "")
                 if not isinstance(keys, str) or not keys.strip():
                     raise ValueError(f"{knob}.{gesture}: the shortcut is empty")
-                parse_keys(keys)   # raises ValueError for an unknown key
+                tokens = parse_key_tokens(keys)
+                if sys.platform == "darwin":
+                    knob_mac.validate_keys(tokens)
                 entry["keys"] = keys.strip()
             elif needs == "target":
                 target = value.get("target", "")
@@ -136,16 +143,18 @@ def save(path: Path, config: dict) -> dict:
 
 def catalog() -> dict:
     """What the app needs to draw the settings: knobs, gestures, actions and what `default` does."""
+    labels = {"zoom_in": "放大（⌘ + =）", "zoom_out": "缩小（⌘ + -）"} if sys.platform == "darwin" else {}
     return {"knobs": [{"id": k, "label": KNOB_LABELS[k]} for k in KNOBS],
             "gestures": [{"id": g, "label": GESTURE_LABELS[g]} for g in GESTURES],
-            "actions": [{"id": a, "label": label, "group": group, "needs": needs}
+            "actions": [{"id": a, "label": labels.get(a, label), "group": group, "needs": needs}
                         for a, (label, group, needs) in ACTIONS.items()],
             "default": {f"{k}.{g}": m for (k, g), m in DEFAULT_MEANING.items()}}
 
 
 # --- keys ---------------------------------------------------------------------------------------------
 
-MODIFIERS = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "meta": 0x5B, "cmd": 0x5B}
+MODIFIERS = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "meta": 0x5B, "cmd": 0x5B,
+             "opt": 0x12, "option": 0x12, "command": 0x5B, "super": 0x5B}
 NAMED = {
     "enter": 0x0D, "return": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "space": 0x20,
     "backspace": 0x08, "delete": 0x2E, "del": 0x2E, "insert": 0x2D, "ins": 0x2D, "home": 0x24, "end": 0x23,
@@ -175,6 +184,8 @@ def parse_keys(text: str) -> tuple[int, ...]:
     for part in parts:
         if part in MODIFIERS:
             vk = MODIFIERS[part]
+        elif part == "help" and sys.platform == "darwin":
+            vk = NAMED["insert"]
         elif part in NAMED:
             vk = NAMED[part]
         elif len(part) == 1 and (part.isascii() and part.isalnum()):
@@ -187,6 +198,24 @@ def parse_keys(text: str) -> tuple[int, ...]:
     if not rest and not mods:
         raise ValueError(f"bad shortcut {text!r}")
     return tuple(dict.fromkeys(mods)) + tuple(rest)
+
+
+_VK_TOKENS = {vk: name for name, vk in reversed(NAMED.items())}
+_VK_TOKENS.update({0x11: "ctrl", 0x10: "shift", 0x12: "alt", 0x5B: "cmd"})
+
+
+def token_for_vk(vk: int) -> str:
+    if 0x41 <= vk <= 0x5A or 0x30 <= vk <= 0x39:
+        return chr(vk).lower()
+    try:
+        return _VK_TOKENS[vk]
+    except KeyError as exc:
+        raise ValueError(f"unknown virtual key {vk}") from exc
+
+
+def parse_key_tokens(text: str) -> tuple[str, ...]:
+    """Portable shortcut names in press order. Keep the user's spelling in saved settings."""
+    return tuple(token_for_vk(vk) for vk in parse_keys(text))
 
 
 # --- decisions ----------------------------------------------------------------------------------------
@@ -366,6 +395,10 @@ def perform(action: Action, sender, step_page: Callable[[int], None]) -> None:  
     kind = action.kind
     if kind in ("page_next", "page_prev"):
         step_page(1 if kind == "page_next" else -1)
+    elif kind == "calculator" and hasattr(sender, "calculator"):
+        sender.calculator()
+    elif kind in VK_ACTIONS and kind != "calculator" and hasattr(sender, "media"):
+        sender.media(kind)
     elif kind in VK_ACTIONS:
         sender.keys((VK_ACTIONS[kind],))
     elif kind in WHEEL_ACTIONS:
@@ -377,7 +410,18 @@ def perform(action: Action, sender, step_page: Callable[[int], None]) -> None:  
         sender.run(action.target)
 
 
-PC_INPUT_SUPPORTED = sys.platform == "win32"
+PC_INPUT_SUPPORTED = sys.platform in ("win32", "darwin")
+
+
+def platform_capabilities(via_enhanced: dict | None = None) -> dict:
+    windows = sys.platform == "win32"
+    enhanced = via_enhanced or {}
+    caps = dict.fromkeys(("screen_press", "volume_turns", "volume_press", "suppress_media", "post_shortcut"), windows)
+    caps.update(platform=sys.platform, screen_turn=sys.platform in ("win32", "darwin"),
+                helper_ready=windows, via_enhanced=bool(enhanced.get("active", enhanced)))
+    if sys.platform == "darwin":
+        caps.update(knob_mac.mac_knob_capabilities())
+    return caps
 
 
 class KnobMapper:
@@ -389,8 +433,15 @@ class KnobMapper:
 
     def __init__(self, config: dict | None = None, *, set_takeover: Callable[[bool], None] | None = None,
                  step_page: Callable[[int], None] | None = None, on_action: Callable[[dict], None] | None = None,
-                 log: Callable[[str], None] | None = None, sender=None, hook_factory=None) -> None:  # noqa: ANN001
+                 log: Callable[[str], None] | None = None, sender=None, hook_factory=None,
+                 via_keys: dict[str, str] | None = None, suppress_media: bool = False,
+                 listen_keyboard: bool = True) -> None:  # noqa: ANN001
         self._config = validate(config or default_config())
+        if suppress_media:
+            self._config["suppress_media"] = True
+        self._mac = sys.platform == "darwin"
+        self._via_keys = dict(via_keys or {})
+        self._listen_keyboard = listen_keyboard
         self.machine = GestureMachine(copy.deepcopy(self._config))
         self._set_takeover = set_takeover or (lambda on: None)
         self._step_page = step_page or (lambda direction: None)
@@ -398,15 +449,16 @@ class KnobMapper:
         self._log = log or (lambda message: None)
         self.pc_input = PC_INPUT_SUPPORTED or (sender is not None and hook_factory is not None)
         self._sender = sender
-        self._hook_factory = hook_factory if hook_factory is not None else knobpress.KnobInputHook
+        self._hook_factory = hook_factory or knobpress.platform_hook_factory()
         self._hook = None
-        self._hook_capture: Capture | None = None
+        self._hook_options = None
+        self._generation = 0
+        self.hook_error_code: str | None = None
         self.hook_error: str | None = None
         self._queue: queue.Queue = queue.Queue()
         self._thread: threading.Thread | None = None
         self._takeover: bool | None = None
         self._takeover_error = ""
-        self._lock = threading.Lock()
 
     # --- lifecycle ---
 
@@ -419,9 +471,11 @@ class KnobMapper:
     def stop(self) -> None:
         if self._thread is not None:
             self._queue.put(("stop", None))
-            self._thread.join(3)
+            self._thread.join()
             self._thread = None
         self._stop_hook()
+        if hasattr(self._sender, "close"):
+            self._sender.close()
 
     def configure(self, config: dict, wait: float = 1.0) -> None:
         """Apply `config`; waits up to `wait` seconds for the worker (hook and takeover switched)."""
@@ -431,6 +485,28 @@ class KnobMapper:
         if self._thread is not None and wait:
             done.wait(wait)
 
+    def set_via_enhanced(self, via_keys: dict[str, str] | None) -> None:
+        keys = dict(via_keys or {})
+        if self._thread is None:
+            self._via_keys = keys
+            return
+        done = threading.Event()
+        self._queue.put(("via", (keys, done)))
+        done.wait(3)
+
+    def reset_state(self) -> None:
+        if self._thread is None or self._thread is threading.current_thread():
+            self._clear_held()
+            self._sync_takeover()
+        else:
+            done = threading.Event()
+            self._queue.put(("reset", done))
+            done.wait(1)
+
+    def _clear_held(self) -> None:
+        for knob in KNOBS:
+            self.machine.held[knob] = self.machine.turned_while_held[knob] = False
+
     @property
     def config(self) -> dict:
         """The configuration asked for last (the worker applies it a moment later)."""
@@ -439,6 +515,8 @@ class KnobMapper:
     def status(self) -> dict:
         capture = self.machine.capture()
         return {"pc_input": self.pc_input, "hook": self._hook is not None, "hook_error": self.hook_error,
+                "capabilities": platform_capabilities(self._via_keys), "hook_error_code": self.hook_error_code,
+                "via_enhanced_keys": dict(self._via_keys), "suppress_media": self._config.get("suppress_media", False),
                 "takeover": bool(self._takeover), "screen_turns": capture.screen_turns,
                 "screen_hold": capture.screen_hold, "held": dict(self.machine.held)}
 
@@ -452,9 +530,6 @@ class KnobMapper:
         """The screen (re)connected: takeover has to be sent again."""
         self._queue.put(("resync", None))
 
-    def _hook_event(self, knob: str, value: int) -> None:   # hook thread: only queue
-        self._queue.put(("hook", (knob, value)))
-
     # --- worker ---
 
     def _work(self) -> None:
@@ -463,9 +538,13 @@ class KnobMapper:
             try:
                 if kind == "stop":
                     return
-                if kind == "config":
-                    self.machine.config, done = arg
-                    self.machine.held = {k: False for k in KNOBS}
+                if kind in ("config", "via"):
+                    value, done = arg
+                    if kind == "config":
+                        self.machine.config = value
+                    else:
+                        self._via_keys = value
+                    self._clear_held()
                     try:
                         self._apply()
                     finally:
@@ -476,8 +555,21 @@ class KnobMapper:
                     self._apply()
                 elif kind == "screen_turn":
                     self._do(self.machine.turn("screen", arg))
+                elif kind == "reset":
+                    try:
+                        self._clear_held()
+                        self._sync_takeover()
+                    finally:
+                        arg.set()
+                elif kind == "error":
+                    generation, code, message = arg
+                    if generation == self._generation:
+                        self._stop_hook()
+                        self._hook_failed(code, message)
                 elif kind == "hook":
-                    knob, value = arg
+                    generation, knob, value = arg
+                    if generation != self._generation:
+                        continue
                     if value == knobpress.PRESS:
                         actions = self.machine.press(knob)
                     elif value == knobpress.RELEASE:
@@ -485,6 +577,9 @@ class KnobMapper:
                     else:
                         actions = self.machine.turn(knob, value)
                     self._sync_takeover()
+                    if self._mac and self._stock_passes(knob, value):
+                        stock = STOCK[knob, 0 if value == knobpress.RELEASE else value]
+                        actions = [action for action in actions if action.kind != stock]
                     self._do(actions)
             except Exception as exc:  # noqa: BLE001 - one bad action must not end the worker
                 self._log(f"knob action failed: {exc!r}")
@@ -493,28 +588,52 @@ class KnobMapper:
         if not self.pc_input:
             self.machine.config["enabled"] = False  # retain saved mappings for use on Windows
         capture = self.machine.capture()
-        if capture.hook:
-            if self._hook is None or self._hook_capture != capture:
+        options = dict(screen_press=capture.screen_press, block_screen_press=True, volume_turns=capture.volume_turns,
+                       volume_press=capture.volume_press, releases=True)
+        if self._mac:
+            options.update(via_keys=self._via_keys, suppress_media=self.machine.config.get("suppress_media", False))
+        if self._listen_keyboard and self.pc_input and (capture.hook or self._mac and self._via_keys):
+            if self._hook is None or self._hook_options != options:
                 self._stop_hook()
-                self._start_hook(capture)
+                self._start_hook(options)
         else:
             self._stop_hook()
+            self.hook_error = self.hook_error_code = None
         self._sync_takeover()
 
-    def _start_hook(self, capture: Capture) -> None:
+    def _stock_passes(self, knob: str, value: int) -> bool:
+        # Non-exclusive HID already let the stock action reach macOS.
+        slot = TURNS.get(value, "press")
+        return knob == "screen" or (slot not in self._via_keys and not self.machine.config.get("suppress_media"))
+
+    def _hook_failed(self, code: str, message: str) -> None:
+        self.hook_error_code, self.hook_error = code, message
+        self._log(f"knob hook not installed: {message}")
+        self.reset_state()
+
+    def _start_hook(self, options: dict) -> None:
+        generation = self._generation
+
+        def event(knob, value):
+            self._queue.put(("hook", (generation, knob, value)))
+
+        callbacks = {}
+        if self._mac:
+            callbacks["on_error"] = lambda code, message: self._queue.put(("error", (generation, code, message)))
         try:
-            hook = self._hook_factory(self._hook_event, screen_press=capture.screen_press, block_screen_press=True,
-                                      volume_turns=capture.volume_turns, volume_press=capture.volume_press,
-                                      releases=True)
+            hook = self._hook_factory(event, **options, **callbacks)
             hook.start()
-        except Exception as exc:  # noqa: BLE001 - reported in status, the rest keeps working
-            self.hook_error = str(exc)
-            self._log(f"knob hook not installed: {exc}")
+        except Exception as exc:  # noqa: BLE001 - firmware turns still work without the keyboard hook
+            self._generation += 1
+            code = "permission_denied" if isinstance(exc, PermissionError) else "hid_error"
+            self._hook_failed(getattr(exc, "code", code), str(exc))
             return
-        self._hook, self._hook_capture, self.hook_error = hook, capture, None
+        self._hook, self._hook_options = hook, options
+        self.hook_error = self.hook_error_code = None
 
     def _stop_hook(self) -> None:
-        hook, self._hook, self._hook_capture = self._hook, None, None
+        self._generation += 1
+        hook, self._hook, self._hook_options = self._hook, None, None
         if hook is not None:
             hook.stop()
 
@@ -538,6 +657,6 @@ class KnobMapper:
                 perform(action, None, self._step_page)
             else:
                 if self._sender is None:
-                    self._sender = InputSender()
+                    self._sender = knob_mac.MacInputSender() if self._mac else InputSender()
                 perform(action, self._sender, self._step_page)
             self._on_action({"knob": action.knob, "gesture": action.gesture, "action": action.kind})

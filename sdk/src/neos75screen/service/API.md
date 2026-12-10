@@ -8,16 +8,24 @@
 ```
 
 Every call except `GET /api/health` needs the token: header `X-Neos75-Token: <token>` or `?token=<token>`
-(for `<img>` and `EventSource`). Requests with a `Host` other than `127.0.0.1`/`localhost` are refused.
+(for `<img>` and `EventSource`). The power and now-playing endpoints require the header. Requests with a `Host` other than `127.0.0.1`/`localhost` are refused.
 JSON in and out (UTF-8). Errors: `{"error": "...", "status": 400}` with that HTTP status (400 bad input,
 401 token, 404 unknown route/widget/no frame, 409 needs the fake device or a running runner, 500).
+
+桌面版使用 Electron 内置离屏渲染器（`render_backend: "electron"`）。独立服务可以通过
+`NEOS75_RENDER_BRIDGE_URL` 和 `NEOS75_RENDER_BRIDGE_TOKEN` 指定回环地址及凭据。未注册或启动渲染时健康检查失败，
+服务使用系统 Chromium（`render_backend: "cdp"`）。渲染凭据与服务 API 凭据独立。
 
 The screen is opened only while the runner runs; `stop` releases it for other tools.
 
 | method & path | body | returns |
 |---|---|---|
 | `GET /api/health` | | `{ok, api, pid, fake}` (no token) |
-| `GET /api/status` | | `{api, service, device, keyboard, runner, pages, settings, paths}` (below) |
+| `GET /api/status` | | `{api, render_backend, service, device, keyboard, runner, providers, pages, settings, paths}` (below) |
+| `POST /api/media/now-playing` | `{title, artist, album, playing, pos, dur, app, source}` | 上报当前曲目，返回 `{ok}` |
+| `DELETE /api/media/now-playing` | | 清除外部曲目，立即恢复原生媒体源，返回 `{ok}` |
+| `POST /api/render/bridge` | `{url, token, capabilities?}` | 注册桌面离屏渲染器，返回 `{ok}` |
+| `DELETE /api/render/bridge` | | 注销离屏渲染器，切回 CDP，返回 `{ok}` |
 | `GET /api/widgets` | | library: `[{name, title, description, group, options, fps, status_bar, path, mtime}]` |
 | `GET /api/pages` | | selection: `[{entry, name, options, label, position, title, known}]` |
 | `PUT /api/pages` | `{pages: [entry, ...]}` | new selection (1..8 entries, validated, saved atomically) |
@@ -28,6 +36,7 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `GET /api/preview?entry=&label=&width=&fresh=1` | | PNG of the entry with sample data (cached on disk) |
 | `GET /api/screen.jpg` | | the frame the screen shows now (as rendered) |
 | `POST /api/screen/page5` (alias `/api/screen/gif`) | `{path, fit?, quality?, max_frames?, speed?, max_fps?, start_s?, max_duration_s?}` | persistently save an image, animated image (GIF/WebP/APNG/TIFF), SVG or short video (MP4/WebM/MOV/...) onto stock Page 5 in external flash (`B0` static or `FC` 2–256 frame `UB` animation). Stops and resumes the live runner automatically; returns `{ok, mode, kind, frames, width, height, duration_ms, quality, bytes, space, clipped, extractor}` |
+| `POST /api/system/power` | `{"event":"suspend"}` 或 `{"event":"resume"}`，使用 `X-Neos75-Token` | `{ok, event, action}`，action 为 `stopped`、`started` 或 `ignored` |
 | `POST /api/runner/start` · `/stop` · `/restart` | | `{ok, runner}` |
 | `GET /api/settings` · `PUT /api/settings` | changes | `{run_on_start, interval, quality, extra_dirs}` |
 | `GET /api/log` | | `[{time, message}]` (last 300) |
@@ -35,6 +44,9 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `GET /api/keyboard/via` | | the keyboard itself over VIA (not the screen): `connection` (wired / 2.4g), `protocol`, `layers`, `rows`, `cols`, `keymap[layer][row][col]`, `encoders[layer][encoder]` = `{cw, ccw, press}` (encoder 0 volume knob, 1 screen knob), `lighting`, `system` (item → value), `battery` `{percent, charging}`, `names` (code → label/name), `layout` (key rectangles with matrix positions, from the official definition; null without it), `macros` (16 action lists, see PUT below), `macro_space` `{count, size, used}`, `tap_dances` (`[{index, tap, hold, double_tap, tap_hold, term}]`), `labels` `{macros, tap_dances}` (index → name), `backup`, `backup_time`, `simulated` (the `--fake` keyboard). `macros`/`tap_dances` are null when the keyboard does not answer them. 409 when no keyboard is connected. The first read saves `keyboard_backup.json` |
 | `GET /api/keyboard/via/catalog` | | keycode groups for a picker, lighting effects, system items and options, knobs |
 | `PUT /api/keyboard/via/key` | `{layer, row, col, keycode}` | write a key into the keyboard (reboot/erase keycodes are refused, 400) |
+| `GET /api/keyboard/via/knob-enhance` | 可选 `?live=1` | 默认仅读取本地事务。返回 `active`、`status`（inactive / pending / active / conflict）、`layer`、`include_press`、`created_at`、`via_keys`、`simulated` 和 `slots`。每项含 `slot`、`label`、`original`、`sentinel` 及其 `_desc`。实时查询另外返回 `current`、`current_desc`、`matches_sentinel`、`conflict` |
+| `POST /api/keyboard/via/knob-enhance/enable` | `{"layer":0,"include_press":false}`（均可省略） | 真机启用需要 macOS 和 Neos75Helper。先备份并检查所有层的矩阵和编码器，从 F13 至 F20 依次选择未被其他位置占用的键码，分配给指定层的音量旋钮顺、逆时针及可选按压。可用键不足时返回占用位置。逐槽回读，失败即尝试回滚。重复启用会核对现值，同层切换按压选项只改按压槽。换层前需还原 |
+| `POST /api/keyboard/via/knob-enhance/restore` | `{"force":false}`（默认） | 核对设备序列号，缺少序列号时参考其余键位指纹及增强槽位现值。设备不匹配时保留事务。恢复保存的原值，返回状态及 `conflicts` 槽名列表。保留手动修改和对应事务记录，`force:true` 才覆盖冲突。全部还原后清除事务。断电或回读失败留下的 pending 事务可重试还原 |
 | `PUT /api/keyboard/via/knob` | `{layer, encoder, gesture: cw/ccw/press, keycode}` | write a knob turn or press into the keyboard |
 | `PUT /api/keyboard/via/lighting` | `{brightness?, effect?, speed?, hue?, saturation?}` | lighting, saved in the keyboard |
 | `PUT /api/keyboard/via/system` | `{item, value}` | a system setting (see catalog) |
@@ -43,16 +55,42 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `PUT /api/keyboard/via/label` | `{kind: macros/tap_dances, index, name}` | our own name for a macro or advanced key (kept on this PC, `keyboard_names.json`); empty name removes it |
 | `POST /api/keyboard/via/restore` | | write the backup back (keys, knobs, lighting, settings, macros, advanced keys) |
 | `GET /api/keyboard/via/battery` | | `{battery: {percent, charging} \| null}` from the keyboard |
-| `GET /api/knobs` | | what the two knobs do: `config` (`enabled`, `screen`/`volume` → gesture → `{action, keys?, target?}`), `catalog` (knobs, gestures, actions, what `default` does), `status` (`hook`, `hook_error`, `takeover`, `firmware_takeover`, `connected`, `held`) |
+| `GET /api/knobs` | | what the two knobs do: `config` (`enabled`, optional `suppress_media`, `screen`/`volume` → gesture → `{action, keys?, target?}`), `catalog` (knobs, gestures, actions, what `default` does), `status` (`hook`, `hook_error`, `hook_error_code`, `capabilities`, `via_enhanced`, `via_enhanced_keys`, `suppress_media`, `takeover`, `firmware_takeover`, `connected`, `held`) |
 | `PUT /api/knobs` | `{config}` | change it (validated, 400 for an unknown action or key; saved in `knobs.json`; applies at once) |
 | `POST /api/knob` | `{direction: -1/0/1}` | turn the screen knob one step, as a person would (the keyboard needs `device.capabilities.test_knob`); press (0) only on the fake device |
 | `POST /api/fake/keyboard` | `{battery, charging, link}` | fake device only |
 | `POST /api/shutdown` | | stops the runner (releases the device) and the service |
 
+`GET /api/knobs` 的 `status.capabilities` 返回平台标识 `platform` 和布尔值。
+`screen_turn` 表示可使用固件接管，当前设备是否支持见 `firmware_takeover`。
+`screen_press`、`volume_turns`、`volume_press` 表示有对应的输入后端，`post_shortcut` 表示有快捷键发送后端。
+`helper_ready` 表示 macOS helper 已安装或 Windows 内置后端可用。
+`suppress_media` 表示支持媒体拦截，`via_enhanced` 表示已启用 VIA 增强。
+能力查询不触发权限提示。运行时错误见 `hook_error_code` 和 `hook_error`，固件上报的屏幕旋钮转动可独立工作。
+
+macOS 默认以非独占方式读取设备，原厂按键仍会到达系统。
+VIA 增强模式在所选层改用专用 F 键，监听需要输入监控，拦截和快捷键发送还需要辅助功能。
+可在旋钮配置中显式设置 `suppress_media: true` 开启实验性媒体键拦截。
+`status.via_enhanced` 提供离线事务详情，`via_enhanced_keys` 列出当前专用键。
+
+休眠会停止显示并等待屏幕句柄释放。唤醒会为休眠前启用的显示创建新会话，从全帧开始。
+手动停止会取消待恢复的显示。重复电源通知幂等。刷写期间忽略休眠，存在 `flashing.lock` 时唤醒跳过启动；
+锁移除且 1.5 秒去重窗口结束后，新唤醒通知可以重试。真机恢复复用设备重连流程，等待约 20 秒的开机静默期后重新握手。
+
 Entries: a widget name plus options as a query string, `neos_photo?src=D:/a.jpg&full=1` (spaces as `%20`).
 Labels: index 0 is "Page 7" (the stock pages are 1-6).
 
+外部播放器或浏览器扩展应在切歌、暂停、拖动进度时上报，并在活跃期间至少每 15 秒内刷新一次。
+`title`、`artist` 至少提供一个，其余字段可省略。`pos` 和 `dur` 为非负秒数，时长未知时使用 0。
+`playing` 为布尔值，默认暂停。播放时服务按单调时钟推进进度。上报仅保存在内存里，
+15 秒到期或主动删除后，小组件恢复显示 Windows SMTC 或 macOS Apple Music / Spotify 的最新状态。
+macOS 服务凭据位于 `~/Library/Application Support/neos75screen/service.json`。
+
 ## Status
+
+`providers.audio` 包含 `backend`、`state`、`error`、`signal_active`。频谱页面可见时启动采集。
+`providers.media` 包含当前 `source`、`state` 及独立的 `native_state`（如 `not_running` 或 `permission_denied`）。
+`providers.mac_helper_ready` 表示能找到可执行 helper，其他平台为 null。读取状态仅使用缓存和文件检查。
 
 ```json
 {
@@ -81,7 +119,7 @@ knob is on a stock page (nothing is sent then).
 | `visibility` | `visible`, `reason`: our slot shown / the knob left for a stock page |
 | `knob` | `direction` (1, -1, 0 = press), `knob`, `taken` (the firmware took the turn over: no page moved) |
 | `knob_action` | `knob`, `gesture` (cw, ccw, press, hold_cw, hold_ccw), `action`: a mapped knob action ran |
-| `knobs` | `config`: the knob actions changed |
+| `knobs` | `config`: the knob actions changed; VIA enable/restore also includes `via_enhanced` |
 | `keyboard` | as `status.keyboard` |
 | `tick` | `fps`, `frames`, `page_index`, `visible`, `frame_version` (sent when one changes, ≤ 1/s) |
 | `selection` | `pages` (also when the selection file was edited by someone else) |

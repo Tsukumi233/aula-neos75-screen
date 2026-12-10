@@ -8,13 +8,18 @@ factory Fn+PrtSc screen reset): restoring them is allowed because they are the k
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import threading
 import time
 from pathlib import Path
 
 from .. import keycodes, via
 from ..live import library
+
+SENTINELS = range(0x68, 0x70)  # F13..F20 in preference order
+KNOB_LABELS = {"cw": "音量旋钮顺时针", "ccw": "音量旋钮逆时针", "press": "音量旋钮按下"}
 
 DEFINITION = "AULA-Neos75_via_v3.json"
 
@@ -28,12 +33,13 @@ class KeyboardControl:
 
     def __init__(self, data_dir: Path, opener=None, log=None, simulated: bool = False) -> None:  # noqa: ANN001
         self.backup_path = data_dir / "keyboard_backup.json"
+        self.knob_enhance_path = data_dir / "knob_via_tx.json"
         self.names_path = data_dir / "keyboard_names.json"     # our own labels for macros and advanced keys
         self.definition = via.load_definition(*definition_paths())
         self._layout_cache: list[dict] | None | bool = False
         self._opener = opener or (lambda: via.Keyboard.open(self.definition))
         self._log = log or (lambda message: None)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.last_error: str | None = None
         self.simulated = simulated          # --fake: a simulated keyboard, never the user's
 
@@ -155,6 +161,235 @@ class KeyboardControl:
             raise ValueError("gesture is cw, ccw or press")
         self._log(f"keyboard: layer {layer} knob {encoder} {gesture} = {keycodes.describe(value)['label']}")
         return keycodes.describe(value)
+
+    # --- reversible volume-knob bindings ---
+
+    def _knob_tx(self) -> dict | None:
+        try:
+            return json.loads(self.knob_enhance_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+
+    def _save_knob_tx(self, tx: dict) -> None:
+        if not tx["slots"]:
+            self.knob_enhance_path.unlink(missing_ok=True)
+            return
+        tmp = self.knob_enhance_path.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8") as f:
+            json.dump(tx, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(self.knob_enhance_path)
+
+    @staticmethod
+    def _knob_read(kb, layer: int, slot: str) -> int:
+        if slot == "press":
+            return kb.keycode(layer, *via.KNOB_PRESS[0])
+        return kb.encoder(layer, 0, slot == "cw")
+
+    @staticmethod
+    def _knob_write(kb, layer: int, slot: str, code: int) -> None:
+        # Both VIA setters read the same slot back through SafeApi.
+        if slot == "press":
+            actual = kb.set_keycode(layer, *via.KNOB_PRESS[0], code)
+        elif slot in ("cw", "ccw"):
+            actual = kb.set_encoder(layer, 0, slot == "cw", code)
+        else:
+            raise ValueError(f"未知旋钮位置 {slot}")
+        if actual != code:
+            raise via.ViaError(f"{KNOB_LABELS[slot]} 校验失败，期望 {code:#06x}，读到 {actual:#06x}")
+
+    def _knob_status(self, tx: dict | None, kb=None) -> dict:
+        tx = tx or {}
+        active = tx.get("status") == "active"
+        slots = []
+        for row in tx.get("slots", []):
+            slot, original, sentinel = row["slot"], row["original"], row["sentinel"]
+            item = dict(row, label=KNOB_LABELS[slot], original_desc=keycodes.describe(original),
+                        sentinel_desc=keycodes.describe(sentinel))
+            if kb is not None:
+                current = self._knob_read(kb, tx["layer"], slot)
+                item.update(current=current, current_desc=keycodes.describe(current),
+                            matches_sentinel=current == sentinel, conflict=current not in (original, sentinel, row.get("previous_sentinel")))
+            slots.append(item)
+        return {"active": active, "status": tx.get("status", "inactive"), "layer": tx.get("layer"),
+                "include_press": tx.get("include_press", False), "slots": slots, "created_at": tx.get("created_at"),
+                "via_keys": {s["slot"]: s["sentinel_desc"]["label"].lower() for s in slots} if active else {},
+                "simulated": self.simulated}
+
+    def knob_enhance_status(self, live: bool = False) -> dict:
+        with self._lock:
+            tx = self._knob_tx()
+            if live and tx:
+                return self._with(lambda kb: self._knob_status(tx, kb))
+            return self._knob_status(tx)
+
+    @staticmethod
+    def _knob_layout(kb, layer):
+        layers = kb.layer_count()
+        if type(layer) is not int or not 0 <= layer < layers:
+            raise ValueError("键盘层号超出范围")
+        km = kb.keymap(layers)
+        encoders = kb.encoders(layers, keymap=km)
+        press_row, press_col = via.KNOB_PRESS[0]
+        knob = encoders[layer][0].copy()
+        occupied = {}
+        fingerprint_codes = []
+        for index, matrix in enumerate(km):
+            for r, row in enumerate(matrix):
+                for c, code in enumerate(row):
+                    if (index, r, c) == (layer, press_row, press_col):
+                        continue
+                    fingerprint_codes.append(code)
+                    if code in SENTINELS:
+                        occupied[code] = f"层 {index} 按键 ({r}, {c})"
+            for encoder, slots in enumerate(encoders[index]):
+                if (index, encoder) == (layer, 0):
+                    continue
+                for direction in ("cw", "ccw"):
+                    code = slots[direction]
+                    fingerprint_codes.append(code)
+                    if code in SENTINELS:
+                        occupied[code] = f"层 {index} 旋钮 {encoder} {direction}"
+        fingerprint = hashlib.sha256(json.dumps(fingerprint_codes).encode("ascii")).hexdigest()
+        return {"connection": kb.connection, "serial": kb.serial, "fingerprint": fingerprint}, knob, occupied
+
+    @staticmethod
+    def _check_knob_device(tx, live, knob):
+        saved = tx.get("device")
+        if not saved:  # Journals created before device identities used per-slot comparisons.
+            return
+        if saved.get("serial") and live["serial"]:
+            mismatch = saved["serial"] != live["serial"]
+        else:
+            mismatch = (saved["fingerprint"] != live["fingerprint"]
+                        and not all(knob[r["slot"]] in (r["sentinel"], r.get("previous_sentinel"))
+                                    for r in tx["slots"]))
+        if mismatch:
+            raise ValueError("当前键盘与旋钮事务记录的设备不匹配，请连接原键盘。")
+
+    def enable_knob_enhance(self, *, layer: int = 0, include_press: bool = False) -> dict:
+        def enable(kb):
+            if type(include_press) is not bool:
+                raise ValueError("include_press 应为布尔值")
+            previous = self._knob_tx()
+            if previous and (previous["status"] != "active" or previous["layer"] != layer):
+                raise ValueError("已有旋钮增强事务，请先还原")
+            rows = {row["slot"]: row for row in previous["slots"]} if previous else {}
+            device, knob, occupied = self._knob_layout(kb, layer)
+            if previous:
+                self._check_knob_device(previous, device, knob)
+            if not include_press:
+                press = rows["press"]["original"] if "press" in rows else knob["press"]
+                if press in SENTINELS:
+                    occupied[press] = KNOB_LABELS["press"]
+            wanted_slots = ("cw", "ccw", "press") if include_press else ("cw", "ccw")
+            assigned = {slot: rows[slot]["sentinel"] for slot in wanted_slots
+                        if slot in rows and rows[slot]["sentinel"] not in occupied}
+            missing = [slot for slot in wanted_slots if slot not in assigned]
+            free = [code for code in SENTINELS if code not in occupied and code not in assigned.values()]
+            if len(free) < len(missing):
+                conflicts = "，".join(f"F{k - 0x68 + 13}（{v}）" for k, v in sorted(occupied.items()))
+                raise ValueError(f"可用增强功能键不足，已占用：{conflicts}")
+            assigned.update(zip(missing, free))
+            selected, changes = [], []
+            for slot in KNOB_LABELS:
+                wanted = slot != "press" or include_press
+                if not wanted and slot not in rows:
+                    continue
+                current = knob[slot]
+                if slot not in rows:
+                    if keycodes.forbidden(current):
+                        raise ValueError(f"{KNOB_LABELS[slot]} 包含受保护键码 {current:#06x}")
+                    rows[slot] = {"slot": slot, "original": current, "sentinel": assigned[slot]}
+                elif current != rows[slot]["sentinel"] and (wanted or current != rows[slot]["original"]):
+                    raise ValueError(f"{KNOB_LABELS[slot]} 已被修改，请先还原")
+                if wanted:
+                    active = dict(rows[slot], sentinel=assigned[slot])
+                    if active["sentinel"] != rows[slot]["sentinel"]:
+                        # Either mapping may be live after an interrupted reassignment.
+                        rows[slot] = dict(active, previous_sentinel=rows[slot]["sentinel"])
+                    selected.append(active)
+                target = assigned[slot] if wanted else rows[slot]["original"]
+                if current != target:
+                    changes.append((slot, current, target))
+
+            if previous and previous["include_press"] == include_press and not changes:
+                return self._knob_status(previous)
+            created = previous["created_at"] if previous else time.strftime("%Y-%m-%d %H:%M:%S")
+            tx = {"layer": layer, "include_press": include_press, "created_at": created,
+                  "device": (previous or {}).get("device", device), "status": "pending", "slots": list(rows.values())}
+            self._save_knob_tx(tx)  # include the press until its restoration has been verified
+            attempted = []
+            try:
+                for slot, current, target in changes:
+                    attempted.append((slot, current, target))
+                    self._knob_write(kb, layer, slot, target)
+                tx.update(status="active", slots=selected)
+                self._save_knob_tx(tx)
+            except Exception:
+                # Include the failed write: it may have reached EEPROM before the read-back failed.
+                unresolved = set()
+                for slot, current, target in reversed(attempted):
+                    try:
+                        if self._restore_slot(kb, layer, slot, current, target):
+                            continue
+                    except Exception:
+                        pass  # keep the original in the journal for a subsequent restore
+                    unresolved.add(slot)
+                if unresolved:
+                    unresolved.update(row["slot"] for row in (previous or {}).get("slots", []))
+                    self._save_knob_tx(dict(tx, status="pending", slots=[rows[s] for s in rows if s in unresolved]))
+                else:
+                    self._save_knob_tx(previous or {"slots": []})
+                raise
+            return self._knob_status(tx)
+
+        with self._lock:
+            self._backup_first()
+            return self._with(enable)
+
+    def _restore_slot(self, kb, layer: int, slot: str, original: int, sentinel: int,
+                      force: bool = False, previous_sentinel: int | None = None) -> bool:
+        current = self._knob_read(kb, layer, slot)
+        if current == original:
+            return True
+        if current not in (sentinel, previous_sentinel) and not force:
+            return False
+        self._knob_write(kb, layer, slot, original)
+        return True
+
+    def _restore_knob_slots(self, kb, tx: dict, force: bool) -> dict:
+        if not force and tx.get("device"):
+            device, knob, _ = self._knob_layout(kb, tx["layer"])
+            self._check_knob_device(tx, device, knob)
+        tx["status"] = "pending"
+        self._save_knob_tx(tx)
+        remaining, conflicts, errors = [], [], []
+        layer = tx["layer"]
+        for row in tx["slots"]:
+            slot, original = row["slot"], row["original"]
+            try:
+                if self._restore_slot(kb, layer, slot, original, row["sentinel"], force, row.get("previous_sentinel")):
+                    continue
+                conflicts.append(slot)
+            except Exception as exc:  # continue restoring independent slots; retain unknown outcomes for a retry
+                errors.append(f"{slot}: {exc}")
+            remaining.append(row)
+        tx.update(slots=remaining, status="pending" if errors else "conflict")
+        self._save_knob_tx(tx)
+        if errors:
+            raise via.ViaError("还原未完成：" + "，".join(errors))
+        return {**self._knob_status(tx if remaining else None), "conflicts": conflicts}
+
+    def restore_knob_enhance(self, *, force: bool = False) -> dict:
+        if type(force) is not bool:
+            raise ValueError("force 应为布尔值")
+        with self._lock:
+            tx = self._knob_tx()
+            if not tx:
+                return {**self._knob_status(None), "conflicts": []}
+            return self._with(lambda kb: self._restore_knob_slots(kb, tx, force))
 
     def set_lighting(self, changes: dict) -> dict:
         allowed = {k: changes[k] for k in ("brightness", "effect", "speed", "hue", "saturation") if k in changes}

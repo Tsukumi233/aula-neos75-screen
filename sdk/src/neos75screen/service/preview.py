@@ -1,4 +1,4 @@
-"""Page previews: render a selection entry (`neos_photo?src=...`) to a 480x360 PNG in headless Chrome.
+"""Page previews: render a selection entry (`neos_photo?src=...`) to a 480x360 PNG in the shared widget renderer.
 
 Pages show their built-in sample values (design/widgets/data.js) with the current time and the page label
 they would get in the knob cycle. Renders are cached on disk by entry, label, data and the modification time
@@ -6,7 +6,7 @@ of the page and the shared files it uses. A cached render is always served at on
 `REFRESH_S` (the clock on it is stale) is rendered again in the background for the next request
 (stale-while-revalidate: the cache used to expire every minute, so every app start re-rendered every
 thumbnail at 1.3-2.2 s each, one after another). `warm()` renders what the app will ask for ahead of time.
-One worker thread owns the browser (live/cdp.py) and
+One worker thread owns the browser (live/render.py) and
 serves a priority queue (requests waited on first, then background refreshes, then warm-up).
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ from urllib.parse import parse_qsl
 
 from PIL import Image
 
-from ..live import cdp, library, media_source
+from ..live import library, media_source, render
 
 SHARED = [library.ROOT / "design" / "widgets" / "data.js", library.ROOT / "design" / "neos" / "status.js",
           library.ROOT / "design" / "neos" / "neos.css"]
@@ -171,9 +171,10 @@ class Previewer:
 
     def _work(self) -> None:
         try:
-            with contextlib.closing(cdp.launch(["--allow-file-access-from-files",
-                                                "--autoplay-policy=no-user-gesture-required",
-                                                "--process-per-site"])) as browser:
+            args = ["--allow-file-access-from-files", "--autoplay-policy=no-user-gesture-required", "--process-per-site"]
+            with contextlib.ExitStack() as stack:
+                generation = render.generation()
+                browser = stack.enter_context(contextlib.closing(render.launch(args)))
                 while True:
                     try:
                         entry = self._queue.get(timeout=IDLE_S)
@@ -190,6 +191,10 @@ class Previewer:
                     if future.set_running_or_notify_cancel():
                         for attempt in (1, 2):    # a page that times out once usually loads the second time
                             try:
+                                if (current_generation := render.generation()) != generation:
+                                    stack.close()
+                                    browser = stack.enter_context(contextlib.closing(render.launch(args)))
+                                    generation = current_generation
                                 future.set_result(self._shot(browser, widget, label, data))
                                 break
                             except Exception as exc:  # noqa: BLE001 - reported to the caller
@@ -210,7 +215,7 @@ class Previewer:
                 item[3].set_exception(exc)
 
     @staticmethod
-    def _shot(browser: cdp.Browser, widget: library.Widget, label: str | None, data: dict | None) -> bytes:
+    def _shot(browser: render.Browser, widget: library.Widget, label: str | None, data: dict | None) -> bytes:
         page = browser.new_page()
         try:
             webamp = widget.stem == "hifi_player"
@@ -218,7 +223,7 @@ class Previewer:
             update = {"now": time.time() * 1000, **(data or {})}
             if label:
                 update["page_label"] = label
-            cdp.update_widget(page, update)
+            render.update_widget(page, update)
             with contextlib.suppress(Exception):
                 page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
             time.sleep(SETTLE_S.get(widget.stem, 0.12))

@@ -50,6 +50,11 @@ for extra in (REPO / 'firmware', REPO / 'tools', REPO / 'sdk' / 'src'):
     if str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
 
+import dfu_ops
+from dfu_ops import (acquire_win_mutex as _acquire_win_mutex, aula_hub_running as _aula_hub_running,
+                     check_dfu_identity as _check_dfu_identity, dfu_identity as _dfu_identity,
+                     release_win_mutex as _release_win_mutex)
+from enter_dfu import enter_dfu_via_hid, unique_screen_path
 import flash as dfu_flash  # noqa: E402
 import make_patch  # noqa: E402
 
@@ -190,7 +195,7 @@ class GuiBridge:
             'mode': mode,
             'summary': summary,
             'backup_dir': str(backup_dir) if backup_dir else None,
-            'info': info or {},
+            'info': {k: v for k, v in (info or {}).items() if k != 'path'},
         })
 
     def error(self, message: str, backup_dir: Path | None = None) -> None:
@@ -223,13 +228,13 @@ def _emit_progress(phase: str, percent: float, detail: str = '') -> None:
 
 
 def _toolchain_ready(tc_dir: Path) -> bool:
-    return all((tc_dir / 'bin' / tool).is_file() for tool in (
-        'arm-none-eabi-gcc.exe', 'arm-none-eabi-nm.exe', 'arm-none-eabi-objcopy.exe'
-    ))
+    return all((tc_dir / 'bin' / make_patch.tool_name(tool)).is_file() for tool in ('gcc', 'nm', 'objcopy'))
 
 
 def bundled_zadig_path() -> Path | None:
     """Return the bundled offline Zadig executable path when present, else None."""
+    if sys.platform != 'win32':
+        return None
     override = os.environ.get('NEOS75_ZADIG')
     if override:
         p = Path(override).expanduser().resolve()
@@ -238,65 +243,9 @@ def bundled_zadig_path() -> Path | None:
     return candidate if candidate.is_file() else None
 
 
-def _acquire_win_mutex(name: str, timeout_ms: int = 15 * 60 * 1000):  # noqa: ANN202
-    if sys.platform != 'win32':
-        return None
-    import ctypes
-    k32 = ctypes.windll.kernel32
-    handle = k32.CreateMutexW(None, False, name)
-    if not handle:
-        return None
-    res = k32.WaitForSingleObject(handle, timeout_ms)
-    if res not in (0, 0x80):  # WAIT_OBJECT_0 or WAIT_ABANDONED
-        k32.CloseHandle(handle)
-        raise RuntimeError('等待另一个编译工具链初始化任务超时，请稍后重试。')
-    return handle
-
-
-def _release_win_mutex(handle) -> None:  # noqa: ANN001
-    if handle is None or sys.platform != 'win32':
-        return
-    import ctypes
-    k32 = ctypes.windll.kernel32
-    try:
-        k32.ReleaseMutex(handle)
-    finally:
-        k32.CloseHandle(handle)
-
-
 def _check_cancelled() -> None:
     if _GUI is not None:
         _GUI.check_cancelled()
-
-
-def _flash_lock_path() -> Path | None:
-    try:
-        from neos75screen.service.paths import data_dir
-        return data_dir() / 'flashing.lock'
-    except Exception:  # noqa: BLE001
-        appdata = os.environ.get('NEOS75_HOME') or (
-            str(Path(os.environ['APPDATA']) / 'neos75screen') if os.environ.get('APPDATA') else None
-        )
-        return Path(appdata) / 'flashing.lock' if appdata else None
-
-
-def _acquire_flash_lock() -> Path | None:
-    p = _flash_lock_path()
-    if p is None:
-        return None
-    p.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({'pid': os.getpid(), 'started_at': datetime.now().astimezone().isoformat(timespec='seconds')})
-    p.write_text(payload, encoding='utf-8')
-    return p
-
-
-def _release_flash_lock(p: Path | None) -> None:
-    if p is None:
-        return
-    try:
-        p.unlink(missing_ok=True)
-    except OSError:
-        pass
 
 
 def _identify_device_app_target(device_app: bytes) -> make_patch.Target | None:
@@ -409,7 +358,7 @@ def ensure_toolchain_ready() -> Path:
     if _toolchain_ready(tc_dir):
         return make_patch.compiler()
     if sys.platform != 'win32':
-        raise RuntimeError('自动下载官方 Arm GNU 工具链目前仅支持 Windows。')
+        return make_patch.compiler()
 
     mutex = _acquire_win_mutex('Local\\Neos75PatchSetupLock')
     try:
@@ -531,21 +480,28 @@ def run_probe_json(backup_dir: Path) -> int:
     zadig_path = bundled_zadig_path()
     dfu_present = False
     dfu_error = None
-    if sys.platform == 'win32':
+    if sys.platform in ('win32', 'darwin'):
         try:
             _, dev = find_dfu_device()
             dfu_present = dev is not None
         except Exception as exc:  # noqa: BLE001
             dfu_error = str(exc)
+    try:
+        make_patch.compiler()
+        compiler_ready = True
+    except ValueError:
+        compiler_ready = False
     payload = {
         'platform': sys.platform,
-        'supported': sys.platform == 'win32',
+        'supported': sys.platform in ('win32', 'darwin'),
+        'driver_mode': 'winusb' if sys.platform == 'win32' else 'native',
+        'zadig_needed': sys.platform == 'win32',
         'supports_backup_free_restore': True,
         'prebuilt_ready': prebuilt_ready,
         'patch_engine': 'prebuilt' if prebuilt_ready else 'toolchain',
         'zadig_bundled': zadig_path is not None,
         'toolchain_dir': str(tc_dir),
-        'toolchain_ready': _toolchain_ready(tc_dir),
+        'toolchain_ready': compiler_ready,
         'default_backup_dir': str(backup_dir),
         'backups': discover_backups(backup_dir),
         'dfu_present': dfu_present,
@@ -952,27 +908,6 @@ def dump_flash_regions(session: dfu_flash.Session, out_dir: Path) -> tuple[bytes
     return bootloader, app, config
 
 
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    if sys.platform == 'win32':
-        import ctypes
-        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
-        if not h:
-            return False
-        try:
-            code = ctypes.c_ulong(0)
-            ok = ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
-            return bool(ok and code.value == 259)  # STILL_ACTIVE
-        finally:
-            ctypes.windll.kernel32.CloseHandle(h)
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
-
-
 def pause_service() -> tuple[object | None, bool]:
     """If `neos75d` is running with an active runner, stop it and CONFIRM the screen device is released."""
     try:
@@ -991,7 +926,7 @@ def pause_service() -> tuple[object | None, bool]:
                 pid = int(info.get('pid') or 0)
             except Exception:  # noqa: BLE001
                 pid = 0
-            if pid and _pid_alive(pid):
+            if pid and dfu_ops.pid_alive(pid):
                 raise RuntimeError(
                     f'检测到本地屏幕服务 neos75d（PID {pid}）仍在运行，但健康检查超时或无响应：{exc}\n'
                     '为避免双进程争抢屏幕 USB 设备，已安全中止。请先完全退出 Neos75 屏幕桌面软件后重试。'
@@ -1028,17 +963,6 @@ def resume_service(client: object | None, was_running: bool) -> None:
         print(f'  提示：请手动在 Neos75 屏幕桌面端点击「开始显示」（{exc}）。', flush=True)
 
 
-def _aula_hub_running() -> bool:
-    if sys.platform != 'win32':
-        return False
-    try:
-        out = subprocess.check_output(['tasklist', '/NH', '/FO', 'CSV'],
-                                      text=True, errors='ignore', stderr=subprocess.DEVNULL)
-        return any(line.lower().startswith('"aula hub.exe"') for line in out.splitlines())
-    except OSError:
-        return False
-
-
 def ensure_aula_hub_closed() -> None:
     while _aula_hub_running():
         if _GUI is not None:
@@ -1057,117 +981,28 @@ def ensure_aula_hub_closed() -> None:
             raise RuntimeError('用户取消（Aula Hub 仍在运行）')
 
 
-def _find_unique_screen_hid_path() -> str | None:
-    """Return the unique Windows FF60:61 screen HID path, or None if not attached."""
-    if sys.platform != 'win32':
-        return None
-    import enter_dfu
-    matches = enter_dfu.screen_paths()
-    if not matches:
-        return None
-    instances = {'#'.join(p.upper().split('#')[:3]) for p in matches}
-    if len(instances) > 1 or len(matches) > 1:
-        raise RuntimeError(f'检测到 {len(matches)} 个屏幕 HID（FF60:61）接口，请只连接一把 Neos75 键盘。')
-    return matches[0]
-
-
 def probe_hid_screen() -> dict | None:
-    """Query screen version and realtime HELLO over the unique verified FF60:61 HID interface.
-
-    Returns None only if no HID screen device is present; raises on read/timeout errors so callers
-    never confuse a transient timeout with stock firmware.
-    """
-    from neos75screen.errors import DeviceNotFound
-    from neos75screen.screen import Screen
-
-    hid_path: str | None = None
-    if sys.platform == 'win32':
-        hid_path = _find_unique_screen_hid_path()
-        if hid_path is None:
-            return None
-        from neos75screen._win32 import WindowsTransport
-        transport = WindowsTransport(hid_path)
-        screen = Screen(transport)
-        try:
-            ver = screen.version()
-            hello = screen.hello()
-            return {
-                'path': hid_path,
-                'model': ver.model,
-                'build': ver.build,
-                'realtime': bool(hello.realtime),
-                'flags': int(hello.flags),
-                'proto_version': int(hello.proto_version),
-                'patch_version': int(hello.patch_version),
-            }
-        finally:
-            screen.close()
-    try:
-        with Screen.open() as screen:
-            ver = screen.version()
-            hello = screen.hello()
-            return {
-                'path': None,
-                'model': ver.model,
-                'build': ver.build,
-                'realtime': bool(hello.realtime),
-                'flags': int(hello.flags),
-                'proto_version': int(hello.proto_version),
-                'patch_version': int(hello.patch_version),
-            }
-    except DeviceNotFound:
+    from neos75screen import Screen, open_transport
+    path = unique_screen_path()
+    if path is None:
         return None
+    with Screen(open_transport(path)) as screen:
+        ver = screen.version()
+        hello = screen.hello()
+        return dict(path=path, model=ver.model, build=ver.build, realtime=bool(hello.realtime),
+                    flags=int(hello.flags), proto_version=int(hello.proto_version),
+                    patch_version=int(hello.patch_version))
 
 
-def enter_dfu_via_hid(expected_path: str | None = None) -> None:
-    """Send the single allow-listed `13 02` packet to the exact verified FF60:61 screen HID interface."""
-    if sys.platform != 'win32':
-        raise RuntimeError('当前仅支持在 Windows 上自动发送 HID 进入 DFU 指令；请先让屏幕进入 DFU 后重跑本脚本。')
-    import enter_dfu
-    current = _find_unique_screen_hid_path()
-    if current is None:
-        raise RuntimeError('未找到可打开的屏幕 HID 设备（5542:0001 / FF60:61），无法切换 DFU。请确认键盘已通过 USB 有线连接电脑。')
-    if expected_path is not None and current.upper() != expected_path.upper():
-        raise RuntimeError('探测与进入 DFU 之间屏幕 HID 设备路径发生变化，已安全中止。')
-    h = enter_dfu.k32.CreateFileW(current, enter_dfu.GENERIC_RW, enter_dfu.FILE_SHARE_RW, None,
-                                  enter_dfu.OPEN_EXISTING, enter_dfu.FILE_FLAG_OVERLAPPED, None)
-    if h in (None, enter_dfu.INVALID):
-        raise RuntimeError(f'无法打开已校验的屏幕 HID 接口（5542:0001 / FF60:61）：{current}')
-    try:
-        enter_dfu.send(h, enter_dfu.build(0x13, 0x02), expect_reply=False)
-    finally:
-        enter_dfu.k32.CloseHandle(h)
-
-
-def _dfu_identity(dev) -> dict[str, object]:  # noqa: ANN001
-    """Capture physical USB identity for a DFU device (serial number and bus/port topology)."""
-    serial = None
-    try:
-        if getattr(dev, 'iSerialNumber', 0):
-            serial = getattr(dev, 'serial_number', None)
-    except Exception:  # noqa: BLE001
-        serial = None
-    ports = getattr(dev, 'port_numbers', None)
-    return {
-        'serial': str(serial) if serial else None,
-        'bus': getattr(dev, 'bus', None),
-        'ports': tuple(ports) if ports else None,
-        'address': getattr(dev, 'address', None),
-    }
-
-
-def _check_dfu_identity(expected: dict[str, object], actual: dict[str, object]) -> None:
-    """Verify reopened DFU device matches physical USB topology AND serial (bootloader reports a generic
-    shared serial like 'UB32', so serial alone NEVER identifies a unit; physical bus+ports are required)."""
-    if expected.get('serial') and actual.get('serial') != expected.get('serial'):
-        raise RuntimeError(f'DFU 设备序列号不匹配（原 {expected["serial"]}，现 {actual.get("serial")}），已拒绝自动回滚。')
-    if expected.get('bus') is None or not expected.get('ports'):
-        raise RuntimeError('无法获取 DFU 设备的物理 USB 端口链（bus + port_numbers），已停止自动回滚以防止误刷其他设备。')
-    if actual.get('bus') != expected.get('bus') or actual.get('ports') != expected.get('ports'):
-        raise RuntimeError(
-            f'DFU 设备物理端口位置已变化（原 bus={expected["bus"]} ports={expected["ports"]}，'
-            f'现 bus={actual.get("bus")} ports={actual.get("ports")}），已拒绝自动回滚。'
-        )
+def verify_confirmed_dfu_device(expected):
+    """Re-enumerate before erase. The writer keeps the original device reference from backup."""
+    _, dev = find_dfu_device()
+    if dev is None:
+        raise RuntimeError('确认后 DFU 设备已断开，已停止写入。')
+    actual = _dfu_identity(dev)
+    _check_dfu_identity(expected, actual)
+    if expected['address'] is not None and actual['address'] != expected['address']:
+        raise RuntimeError('确认期间 DFU 设备重新枚举，USB 地址已变化。请重新运行刷写流程。')
 
 
 def find_dfu_device():  # noqa: ANN201
@@ -1184,31 +1019,15 @@ def find_dfu_device():  # noqa: ANN201
     return backend, devices[0]
 
 
-def _is_driver_open_error(exc: Exception) -> bool:
-    """Return True only when a USB open failure indicates a missing/unbound WinUSB driver."""
-    if isinstance(exc, NotImplementedError):
-        return True
-    err_no = getattr(exc, 'errno', None)
-    if err_no in (errno.EBUSY, errno.ENODEV, errno.ETIMEDOUT, errno.EIO):
-        return False
-    if err_no in (getattr(errno, 'ENOTSUP', -1), errno.EACCES, errno.ENOENT):
-        return True
-    msg = str(exc).lower()
-    if any(k in msg for k in ('resource busy', 'no such device', 'timed out', 'timeout', 'disconnected', 'input/output')):
-        return False
-    return any(k in msg for k in ('not supported', 'unimplemented', 'winusb', 'entity not found', 'access denied'))
-
-
 def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
     """Wait for DFU device (5542:1000) and open a validated read-only `flash.Session`.
 
     Only missing-driver errors trigger the Zadig WinUSB prompt; busy/disconnected/descriptor errors
     abort immediately and always close the claimed session handle cleanly.
     """
-    import usb.core
     post_zadig_retries = 0
+    deadline = time.monotonic() + wait_s
     while True:
-        deadline = time.monotonic() + wait_s
         backend, dev = None, None
         while time.monotonic() < deadline:
             _check_cancelled()
@@ -1219,13 +1038,14 @@ def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
         if dev is None:
             raise RuntimeError('未检测到 DFU 模式下的屏幕（VID 5542 / PID 1000）。请确认键盘通过有线 USB 直连电脑。')
         try:
-            session = dfu_flash.Session(backend, dev, plan=None)
-        except (usb.core.USBError, NotImplementedError, OSError) as exc:
-            if not _is_driver_open_error(exc):
-                raise RuntimeError(
-                    f'DFU 设备存在但无法打开（设备正忙或已断开，非驱动问题）：{exc}\n'
-                    '请确认 Aula Hub 与其他刷机工具已完全关闭，或重新插拔键盘 USB 线后重试。'
-                ) from exc
+            session = dfu_flash.Session(backend, dev, allow_config_prepare=sys.platform == 'darwin')
+        except (NotImplementedError, OSError) as exc:
+            kind, hint = dfu_ops.classify_dfu_open_error(exc, sys.platform)
+            if kind == 'disconnected' and time.monotonic() < deadline:
+                time.sleep(0.4)
+                continue
+            if kind != 'driver_missing':
+                raise RuntimeError(f'{hint}（{exc}）') from exc
             if post_zadig_retries > 0:
                 post_zadig_retries -= 1
                 time.sleep(0.8)
@@ -1269,6 +1089,7 @@ def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
                 if action != 'continue':
                     raise RuntimeError('用户取消（未绑定 WinUSB 驱动）') from exc
                 post_zadig_retries = 3
+                deadline = time.monotonic() + wait_s
                 continue
             print(f'\n  检测到 DFU 设备，但暂时无法打开 USB 接口（通常是首次刷机未绑定 WinUSB 驱动）：{exc}', flush=True)
             print('  请按以下步骤一次性安装 WinUSB 驱动（不影响键盘正常打字，屏幕退出 DFU 后会自动恢复 HID）：', flush=True)
@@ -1285,6 +1106,7 @@ def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
             if ans == 'q':
                 raise RuntimeError('用户取消（未绑定 WinUSB 驱动）') from exc
             post_zadig_retries = 3
+            deadline = time.monotonic() + wait_s
             continue
         try:
             session.validate()
@@ -1298,6 +1120,12 @@ def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
             raise
 
 
+def _write_session(backend, dev, plan):
+    if sys.platform == 'darwin':
+        return dfu_flash.Session(backend, dev, plan, require_configured=True)
+    return dfu_flash.Session(backend, dev, plan)
+
+
 def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
                               ref_bootloader: bytes, backup_dir: Path) -> FlashOutcome:  # noqa: ANN001
     """Flash `image` using `flash.Session`; auto-restore `stock_backup` ONLY if an erase was actually
@@ -1308,7 +1136,7 @@ def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
     """
     dev_ident = _dfu_identity(dev)
     plan = dfu_flash.Plan(image)
-    session = dfu_flash.Session(backend, dev, plan=plan)
+    session = _write_session(backend, dev, plan)
     outcome = FlashOutcome()
     session_closed = False
     def _on_flash_progress(stage: str, idx: int, total: int, addr: int | None) -> None:
@@ -1402,7 +1230,7 @@ def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
                     if d2 is None:
                         raise RuntimeError('未检测到 DFU 设备')
                     _check_dfu_identity(dev_ident, _dfu_identity(d2))
-                    rs = dfu_flash.Session(b2, d2, plan=restore_plan)
+                    rs = _write_session(b2, d2, restore_plan)
                     try:
                         rs.validate()
                         rs.idle()
@@ -1428,7 +1256,7 @@ def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
                         f'  自动恢复已安全停止：{rec_exc}\n'
                         f'  您的原厂备份完整保存在：{backup_dir}\n'
                         f'  请保持键盘连接并手动执行：\n'
-                        f'    powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1 --restore --backup "{backup_dir}"',
+                        f'    {dfu_ops.restore_command(backup_dir)}',
                         flush=True,
                     )
 
@@ -1482,13 +1310,13 @@ def wait_and_verify_boot(silence_deadline: float, expect_realtime: bool, backup_
         detail = f'（最后错误：{last_err}）' if last_err else ''
         raise RuntimeError(
             f'重启后未检测到屏幕 HID（5542:0001）{detail}。请检查 USB 连接；'
-            f'若异常可运行 `tools/patch_screen.ps1 --restore --backup "{backup_dir}"` 恢复原厂。'
+            f'若异常可运行 `{dfu_ops.restore_command(backup_dir)}` 恢复原厂。'
         )
     if expect_realtime:
         if not info['realtime'] or info['flags'] != LATEST_FLAGS:
             raise RuntimeError(
                 f'重启后实时协议验收未通过：{info}。\n'
-                f'如果屏幕处于异常状态，请运行 `powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1 --restore --backup "{backup_dir}"` 恢复原厂。'
+                f'如果屏幕处于异常状态，请运行 `{dfu_ops.restore_command(backup_dir)}` 恢复原厂。'
             )
     else:
         if info['realtime']:
@@ -1629,11 +1457,14 @@ def main(argv: list[str] | None = None) -> int:
 
         ensure_aula_hub_closed()
         _check_cancelled()
-        flash_lock = None
+        flash_lock = dfu_ops.FlashMutex().acquire()
         reboot_silence_until = 0.0
-        svc_client, svc_was_running = pause_service()
+        svc_client, svc_was_running = None, False
         try:
-            flash_lock = _acquire_flash_lock()
+            svc_client, svc_was_running = pause_service()
+            remaining = dfu_ops.remaining_reboot_silence()
+            if remaining:
+                wait_for_reboot_silence(time.monotonic() + remaining)
             _check_cancelled()
             step(2, total_steps, '探测键盘屏幕状态（HID / DFU）')
             _, dfu_dev = find_dfu_device()
@@ -1660,11 +1491,12 @@ def main(argv: list[str] | None = None) -> int:
 
             step(3, total_steps, 'DFU 连接与全量只读备份')
             backend, dev, ro_session = open_dfu_with_driver_help()
-            dev_serial = _dfu_identity(dev).get('serial')
             run_ts = datetime.now().strftime('%Y%m%d_%H%M%S')
             # Keep transient per-run snapshots outside `args.backup` so fresh permanent backups publish via one atomic dir rename.
             run_dir = args.backup.parent / f'{args.backup.name}_runs' / run_ts
             try:
+                dev_identity = _dfu_identity(dev)
+                dev_serial = dev_identity['serial']
                 bootloader, device_app, config = dump_flash_regions(ro_session, run_dir / 'pre')
             finally:
                 ro_session.close()
@@ -1719,6 +1551,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 image = _build_restore_image(stock_app, device_app, target)
                 try:
+                    verify_confirmed_dfu_device(dev_identity)
                     outcome = write_image_with_recovery(backend, dev, image, image, ref_boot, active_backup_dir)
                     if outcome.reboot_triggered:
                         reboot_silence_until = max(reboot_silence_until, time.monotonic() + BOOT_WAIT_S)
@@ -1810,6 +1643,7 @@ def main(argv: list[str] | None = None) -> int:
 
             step(5, total_steps, '安全擦写 App 区并全量回读校验')
             try:
+                verify_confirmed_dfu_device(dev_identity)
                 outcome = write_image_with_recovery(backend, dev, image, verified_stock_app, ref_boot, active_backup_dir)
                 if outcome.reboot_triggered:
                     reboot_silence_until = max(reboot_silence_until, time.monotonic() + BOOT_WAIT_S)
@@ -1837,7 +1671,7 @@ def main(argv: list[str] | None = None) -> int:
                 except KeyboardInterrupt:
                     print('  已中断静默等待，跳过自动恢复 neos75d（请等待满 20 秒后再操作屏幕）。', flush=True)
                     svc_was_running = False
-            _release_flash_lock(flash_lock)
+            flash_lock.release()
             resume_service(svc_client, svc_was_running)
     except CancelledByUser as exc:
         if _GUI is not None:

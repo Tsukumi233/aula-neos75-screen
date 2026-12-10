@@ -14,6 +14,11 @@ from pathlib import Path
 import struct
 import time
 
+if __package__:
+    from . import dfu_ops
+else:
+    import dfu_ops
+
 BASE, LIMIT, SECTOR = 0x8000, 0x7F000, 0x1000
 # The stock-firmware backup of this keyboard: the folder in NEOS75_BACKUP, else ~/Tools/aula_neos75_backup.
 BACKUP = Path(os.environ.get('NEOS75_BACKUP') or Path.home() / 'Tools' / 'aula_neos75_backup') / 'app_8000_7F000.bin'
@@ -74,7 +79,7 @@ def verify_bootloader_compatible(device_boot: bytes, ref_boot: bytes) -> None:
 
 class Gate:
     """Validate every explicit USB transfer before the backend is called."""
-    def __init__(self, plan=None):
+    def __init__(self, plan=None, *, allow_config_prepare=False):
         self.plan = plan
         self.address = None
         self.upload_next = None
@@ -84,6 +89,14 @@ class Gate:
         self.write_address = None
         self.erase_attempted = False
         self.manifest_attempted = False
+        self.initializing = allow_config_prepare
+        self.config_prepared = False
+
+    def prepare_configuration(self, current):
+        """Consume the single authorization before SET_CONFIGURATION can reach the backend."""
+        require(self.initializing and self.descriptors_ok and current == 0 and not self.config_prepared,
+                'SET_CONFIGURATION denied')
+        self.config_prepared = True
 
     def authorize(self, incoming, request, value, payload, descriptor=False):
         require(type(value) is int and 0 <= value <= 65535, 'Invalid wValue')
@@ -91,6 +104,10 @@ class Gate:
             require(incoming and request == 6 and value >> 8 in (1, 2, 3)
                     and type(payload) is int and 0 < payload <= 4096, 'Descriptor denied')
             return 0x80, 0x409 if value >> 8 == 3 else 0
+        if incoming and request == 8:
+            require(value == 0 and type(payload) is int and payload == 1, 'GET_CONFIGURATION denied')
+            return 0x80, 0
+        self.initializing = False
         if incoming:
             require(request in (2, 3, 5) and type(payload) is int, 'IN request denied')
             if request == 2:
@@ -149,15 +166,40 @@ class Gate:
 
 
 class Session:
-    def __init__(self, backend, device, plan=None):
+    def __init__(self, backend, device, plan=None, *, allow_config_prepare: bool = False,
+                 require_configured: bool = False):
         require((device.idVendor, device.idProduct) == (0x5542, 0x1000), 'Wrong DFU device')
-        self.backend, self.device, self.gate = backend, device, Gate(plan)
+        self.backend, self.device, self.gate = backend, device, Gate(plan, allow_config_prepare=allow_config_prepare)
         self.handle = backend.open_device(device._ctx.dev)
         try:
+            if require_configured:
+                require(self.configuration() == 1, 'DFU configuration changed after backup')
+            elif allow_config_prepare:
+                current = self.configuration()
+                if current == 0:
+                    self.validate()
+                    self.gate.prepare_configuration(self.configuration())
+                    backend.set_configuration(self.handle, 1)
+                    require(self.configuration() == 1, 'SET_CONFIGURATION readback mismatch')
+            self.gate.initializing = False
             backend.claim_interface(self.handle, 0)
         except BaseException:
             backend.close_device(self.handle)
             raise
+
+    def configuration(self):
+        # Query the device itself. Some backends also expose a cached configuration.
+        current = self.ctrl(True, 8, 0, 1)[0]
+        require(current in (0, 1), f'Unexpected USB configuration {current}')
+        getter = getattr(self.backend, 'get_configuration', None)
+        if getter is not None:
+            try:
+                cached = getter(self.handle)
+            except NotImplementedError:
+                pass
+            else:
+                require(cached == current, 'Conflicting USB configuration evidence')
+        return current
 
     def ctrl(self, incoming, request, value, payload, descriptor=False):
         require((self.device.idVendor, self.device.idProduct) == (0x5542, 0x1000), 'Wrong DFU device')
@@ -168,6 +210,7 @@ class Session:
             if len(payload) == 5 and payload[0] == 0x41:
                 self.gate.erase_attempted = True
             elif not payload:
+                dfu_ops.record_reboot_silence(20)
                 self.gate.manifest_attempted = True
         count = self.backend.ctrl_transfer(self.handle, request_type, request, value, index, buf, 5000)
         require(count == len(buf), 'Short USB transfer; remain in DFU')
@@ -179,7 +222,11 @@ class Session:
         head = self.ctrl(True, 6, kind << 8 | index, head_len, True)
         size = struct.unpack_from('<H', head, 2)[0] if kind == 2 else head[0]
         require(head_len <= size <= 4096, 'Descriptor size mismatch')
-        return head if size == head_len else self.ctrl(True, 6, kind << 8 | index, size, True)
+        if size == head_len:
+            return head
+        raw = self.ctrl(True, 6, kind << 8 | index, size, True)
+        require(raw.startswith(head), 'Conflicting USB descriptor evidence')
+        return raw
 
     def string(self, index):
         require(index > 0, 'Missing string descriptor')
@@ -189,11 +236,11 @@ class Session:
 
     def validate(self):
         raw = self.descriptor(1)
-        require(raw[1] == 1 and struct.unpack_from('<HH', raw, 8) == (0x5542, 0x1000)
+        require(raw[:2] == bytes([18, 1]) and struct.unpack_from('<HH', raw, 8) == (0x5542, 0x1000)
                 and raw[17] == 1, 'Device descriptor mismatch')
         require(self.string(raw[15]) == 'UBEST DFU Screen Firmware Update', 'Wrong DFU product')
         config = self.descriptor(2)
-        require(config[1] == 2 and config[4] == 1, 'Configuration mismatch')
+        require(config[:2] == bytes([9, 2]) and config[4:6] == bytes([1, 1]), 'Configuration mismatch')
         pos, alts, funcs = 0, [], []
         while pos < len(config):
             require(pos + 2 <= len(config), 'Truncated descriptor')

@@ -437,11 +437,27 @@ async function writeKey(t, code) {
 }
 
 // --- knobs: one place for both knobs, written into the keyboard or handled by the PC ------------------------
-function knobNotes() {
+function knobCapabilities(status) {
+  if (status.capabilities) return status.capabilities;
+  const supported = !!status.pc_input;
+  return { platform: window.neos?.platform, screen_turn: supported, screen_press: supported,
+    volume_turns: supported, volume_press: supported, post_shortcut: supported, suppress_media: false };
+}
+
+function supportsGesture(caps, knob, gesture) {
+  const press = knob === "screen" ? caps.screen_press : caps.volume_press;
+  const turns = knob === "screen" ? caps.screen_turn : caps.volume_turns;
+  if (gesture === "press") return press;
+  return turns && (!gesture.startsWith("hold_") || press);
+}
+
+function knobNotes(caps) {
   const { config, status } = KB.knobs;
   const notes = [];
   const custom = (k, gs) => gs.some(g => config[k][g].action !== "default");
-  if (!status.pc_input) return [["warn", "电脑端旋钮动作仅支持 Windows。当前可将转动和按下动作直接写进键盘。"]];
+  if (caps.platform === "darwin" && status.hook_error) {
+    notes.push(["warn", `旋钮监听未启动（${status.hook_error}）。屏幕旋钮仍可通过固件上报转动。`]);
+  }
   if (!config.enabled) return notes;
   if (custom("screen", ["cw", "ccw", "hold_cw", "hold_ccw"])) {
     if (status.firmware_takeover === false)
@@ -451,8 +467,106 @@ function knobNotes() {
   }
   if (custom("screen", ["cw", "ccw"]))
     notes.push(["", "屏幕旋钮转动交给电脑端后，屏幕不再随它翻页；想翻页可把某个动作设成“屏幕下一页/上一页”。"]);
-  if (status.hook_error) notes.push(["warn", `电脑端接管没有启动：${status.hook_error}`]);
+  if (caps.platform === "darwin") {
+    if (Object.values(config.volume).some(entry => entry.action !== "default") &&
+        !status.via_enhanced?.active && !config.suppress_media && !status.suppress_media)
+      notes.push(["", "macOS 默认非独占监听音量旋钮，自定义动作会与系统音量同时生效。可在下方启用 VIA 增强模式。"]);
+  } else if (status.hook_error) notes.push(["warn", `电脑端接管没有启动：${status.hook_error}`]);
   return notes;
+}
+
+const VIA_SLOT_NAMES = { cw: "顺时针", ccw: "逆时针", press: "按下" };
+
+async function changeViaMode(action, body) {
+  if (KB.busy) return;
+  KB.busy = true;
+  renderKb();
+  try {
+    const result = await api("POST", `/api/keyboard/via/knob-enhance/${action}`, body);
+    KB.knobs.status.via_enhanced = result;
+    if (result.conflicts?.length)
+      toast(`已保留手动修改的槽位：${result.conflicts.map(slot => VIA_SLOT_NAMES[slot]).join("、")}`, true);
+    else toast(action === "enable" ? "已启用 VIA 增强模式" : "已还原原键码");
+  } catch (e) { toast(errMessage(e), true); }
+  finally {
+    // A partial write may leave a pending journal even when the request failed.
+    await Promise.all([loadKnobs(), loadKeyboard(true)]);
+    KB.busy = false;
+    renderKb();
+  }
+}
+
+function viaEnhanceCard(caps) {
+  const { config, status } = KB.knobs;
+  const tx = status.via_enhanced;
+  const recorded = tx?.active || ["pending", "conflict"].includes(tx?.status);
+  const layer = recorded ? tx.layer : KB.layer;
+  const layerName = `${LAYER_NAMES[layer] || "键盘层"}（${layer}）`;
+  const card = el("section", "panel knob-enhance");
+  card.append(el("h3", null, "VIA 增强旋钮模式"),
+    el("p", "dim", "仅本机映射（零改写键盘，默认）。VIA 增强模式将音量旋钮转动写为F13 至 F20 中空闲的功能键，可一键还原。"));
+  const options = el("div", "knob-options");
+  const include = el("input");
+  include.type = "checkbox";
+  include.checked = !!tx?.include_press;
+  include.disabled = recorded || !tx;
+  const label = el("label");
+  label.append(include, "同时为音量旋钮按下分配功能键");
+  options.append(label);
+  if (recorded) {
+    const slots = tx.slots || [];
+    const state = tx.active ? "已启用" : tx.status === "conflict" ? "有手动修改" : "等待还原";
+    card.append(el("strong", null, `${layerName} · ${state}`));
+    const diff = el("ul", "knob-diff");
+    for (const slot of slots) {
+      const item = el("li");
+      item.append(el("span", null, slot.label || VIA_SLOT_NAMES[slot.slot]),
+        el("span", null, `${slot.original_desc?.label || nameOf(slot.original)} → ${slot.sentinel_desc?.label || nameOf(slot.sentinel)}`));
+      diff.append(item);
+    }
+    card.append(diff);
+    const restore = el("button", "pill primary", "一键安全还原");
+    restore.disabled = KB.busy;
+    restore.onclick = () => changeViaMode("restore", {});
+    options.append(restore);
+    if (tx.status === "conflict") {
+      const names = slots.map(slot => slot.label || VIA_SLOT_NAMES[slot.slot]).join("、");
+      card.append(el("p", "note warn", `已保留手动修改的槽位：${names}。强制恢复会覆盖这些位置的当前键码。`));
+      const force = el("button", "pill", "强制恢复原值");
+      force.disabled = KB.busy;
+      force.onclick = () => {
+        if (confirm(`将 ${layerName} 的${names}覆盖为上方记录的原键码？`)) return changeViaMode("restore", { force: true });
+      };
+      options.append(force);
+    }
+  } else {
+    const enable = el("button", "pill primary", `启用 VIA 增强模式（当前层：${layerName}）`);
+    const missingHelper = caps.platform === "darwin" && !caps.helper_ready;
+    enable.disabled = KB.busy || !tx || missingHelper;
+    if (missingHelper) card.append(el("p", "dim", "启用需要 Neos75Helper，请先安装或构建 macOS 助手。"));
+    if (!tx) card.append(el("p", "dim", "请更新本地服务以启用增强模式。"));
+    enable.onclick = () => {
+      const press = include.checked;
+      const slots = [`为音量旋钮顺时针、逆时针${press ? "及按下" : ""}分配 F13 至 F20 中空闲的功能键。`];
+      if (confirm([`写入${layerName}？`, ...slots, "其余按键、层和灯光保持原值。",
+        "专用键会随键盘带到其他电脑。本机保存原键码，可在这里一键还原。"].join("\n")))
+        return changeViaMode("enable", { layer, include_press: press });
+    };
+    options.append(enable);
+  }
+  card.append(options);
+  if (caps.platform === "darwin") {
+    const advanced = el("details", "knob-advanced");
+    const toggle = el("input"); toggle.type = "checkbox"; toggle.checked = !!config.suppress_media;
+    toggle.disabled = !caps.suppress_media && !toggle.checked;
+    toggle.onchange = () => saveKnobConfig(c => { c.suppress_media = toggle.checked; });
+    const control = el("label");
+    control.append(toggle, "拦截系统媒体键");
+    advanced.append(el("summary", null, "高级选项：实验性系统媒体键拦截"), control,
+      el("p", "dim", "需要辅助功能授权，仅在本机拦截媒体键，不改写键盘映射。"));
+    card.append(advanced);
+  }
+  return card;
 }
 
 function pcActionLabel(entry) {
@@ -466,23 +580,31 @@ function pcActionLabel(entry) {
 function renderKnobs() {
   if (!KB.knobs) return el("div", "note warn", "没有读到电脑端旋钮设置（屏幕服务）");
   const { config, catalog, status } = KB.knobs;
+  const caps = knobCapabilities(status);
+  const pcInput = caps.screen_turn || caps.screen_press || caps.volume_turns || caps.volume_press;
   const s = KB.state;
   const parts = [];
 
   const master = el("div", "panel knob-master");
   const text = el("div");
   text.append(el("div", null, "电脑端动作"),
-              el("div", "dim", "开启后，下面标着“电脑端”的动作由本应用执行，代替键盘里的设置；关闭则旋钮完全按键盘里的设置工作。"));
+              el("div", "dim", "开启后，标着“电脑端”的动作由本应用执行。关闭后使用键盘当前层的设置。"));
   const sw = el("label", "switch");
-  const input = el("input"); input.type = "checkbox"; input.disabled = !status.pc_input; input.checked = status.pc_input && config.enabled;
+  const input = el("input"); input.type = "checkbox"; input.disabled = !pcInput; input.checked = pcInput && config.enabled;
+  input.setAttribute("aria-label", "电脑端动作");
   input.onchange = () => saveKnobConfig(c => { c.enabled = input.checked; });
   sw.append(input, el("i"));
   master.append(text, sw);
   parts.push(master);
-  const notes = knobNotes();
+  const notes = knobNotes(caps);
   if (notes.length) {
     const box = el("div", "knob-notes");
     box.append(...notes.map(([cls, t]) => el("div", `note ${cls}`, t)));
+    if (caps.platform === "darwin" && status.hook_error) {
+      const actions = el("div", "mac-states");
+      actions.append(privacyButton("input_monitoring", "输入监控设置"), privacyButton("accessibility", "辅助功能设置"));
+      box.append(actions);
+    }
     parts.push(box);
   }
 
@@ -493,12 +615,13 @@ function renderKnobs() {
     card.append(el("h4", null, knob.label));
     for (const g of catalog.gestures) {
       const pc = config[knob.id][g.id];
-      const pcOn = status.pc_input && config.enabled && pc.action !== "default";
+      const supported = supportsGesture(caps, knob.id, g.id);
+      const pcOn = supported && config.enabled && pc.action !== "default";
       const inKb = ["cw", "ccw", "press"].includes(g.id);
       const code = inKb ? s.encoders[KB.layer][enc][g.id] : null;
       const sel = KB.target && KB.target.kind === "knob" && KB.target.knob === knob.id && KB.target.gesture === g.id;
       const row = el("button", `gesture-row${sel ? " sel" : ""}`);
-      row.disabled = !status.pc_input && !inKb;
+      row.disabled = !supported && !inKb;
       row.dataset.gesture = `${knob.id}.${g.id}`;
       let value, badge;
       if (pcOn) { value = pcActionLabel(pc); badge = ["pc", "电脑端"]; }
@@ -516,6 +639,8 @@ function renderKnobs() {
   parts.push(cards);
   if (KB.target && KB.target.kind === "knob") parts.push(knobEditor());
   else parts.push(el("div", "dim kb-hint", "点一个动作来修改。“键盘”里的设置按层保存（上面切换层）；“按住转动”只能由电脑端处理。"));
+  if (caps.platform === "darwin" || status.via_enhanced?.active || ["conflict", "pending"].includes(status.via_enhanced?.status))
+    parts.push(viaEnhanceCard(caps));
   return parts;
 }
 
@@ -524,13 +649,15 @@ function knobEditor() {
   const knob = catalog.knobs.find(k => k.id === t.knob), gesture = catalog.gestures.find(g => g.id === t.gesture);
   const enc = KNOB_ENCODER[t.knob];
   const inKb = ["cw", "ccw", "press"].includes(t.gesture);
+  const caps = knobCapabilities(KB.knobs.status);
+  const supported = supportsGesture(caps, t.knob, t.gesture);
   const box = el("div", "knob-editor");
   const head = el("div", "kb-picker-head");
   head.append(el("span", "kb-picker-title", `${knob.label} · ${gesture.label}`));
   const seg = el("div", "seg");
   for (const [id, label] of [["kb", "写进键盘"], ["pc", "电脑端动作"]]) {
     const b = el("button", `pill${t.tab === id ? " active" : ""}`, label);
-    b.disabled = id === "kb" ? !inKb : !KB.knobs.status.pc_input;
+    b.disabled = id === "kb" ? !inKb : !supported;
     b.title = id === "kb" && !inKb ? "按住转动只能由电脑端处理" : "";
     b.onclick = () => { t.tab = id; renderKb(); };
     seg.append(b);
@@ -541,7 +668,7 @@ function knobEditor() {
   box.append(head);
 
   if (t.tab === "kb") {
-    const pcOn = KB.knobs.status.pc_input && config.enabled && config[t.knob][t.gesture].action !== "default";
+    const pcOn = supported && config.enabled && config[t.knob][t.gesture].action !== "default";
     if (pcOn) box.append(el("div", "note warn", "这个动作现在由电脑端处理；选一个键写进键盘后，电脑端的设置会清除。"));
     box.append(keyPicker({
       title: `写进键盘（${LAYER_NAMES[KB.layer]}）`, current: KB.state.encoders[KB.layer][enc][t.gesture],
@@ -566,6 +693,7 @@ function knobEditor() {
     for (const a of g.items) {
       const o = el("option", null, a.id === "default" ? (inKb ? "不用电脑端（按键盘里的设置）" : `不设置（${stock}）`) : a.label);
       o.value = a.id;
+      o.disabled = a.id === "keys" && !caps.post_shortcut;
       og.append(o);
     }
     select.append(og);
@@ -585,7 +713,7 @@ function knobEditor() {
       input.onblur = () => input.classList.remove("recording");
       input.onkeydown = e => {
         e.preventDefault(); e.stopPropagation();
-        if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey) { input.blur(); return; }
+        if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) { input.blur(); return; }
         const keys = shortcutFrom(e);
         if (!keys) return;
         input.value = keys;
@@ -594,7 +722,8 @@ function knobEditor() {
       };
       arg.append(input);
     } else {
-      input.placeholder = "程序、文件或网址，例如 https://… 或 C:/…/app.exe";
+      input.placeholder = caps.platform === "darwin" ? "程序、文件或网址，例如 /Applications/Safari.app"
+        : "程序、文件或网址，例如 https://… 或 C:/…/app.exe";
       input.value = entry.action === "run" ? entry.target || "" : "";
       input.onchange = () => input.value.trim() && saveKnobEntry(t, { action: "run", target: input.value.trim() });
       const pick = el("button", "pill", "选择…");

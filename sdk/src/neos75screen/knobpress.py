@@ -56,6 +56,14 @@ _KEYDOWN = (0x0100, 0x0104)
 _KEYUP = (0x0101, 0x0105)
 
 
+def platform_hook_factory():
+    """Select the service's input backend without loading macOS frameworks on Windows."""
+    if sys.platform == "darwin":
+        from .knob_mac import MacKnobInputHook
+        return MacKnobInputHook
+    return KnobInputHook
+
+
 def device_matches(name: str, devices: Iterable[tuple[int, int]]) -> bool:
     """True if a Raw Input device path names one of the (vid, pid) pairs."""
     m = _VID_PID_RE.search(name)

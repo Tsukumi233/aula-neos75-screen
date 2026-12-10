@@ -1,4 +1,4 @@
-// Built-in screen firmware flasher & offline Zadig controller (Windows).
+// Built-in screen firmware flasher & offline Zadig controller (Windows/macOS).
 // Extracted from app/main.js with dependency injection so both Electron and unit-test harnesses can drive it cleanly.
 "use strict";
 
@@ -13,15 +13,19 @@ const ZADIG_URL = "https://zadig.akeo.ie/";
  * @param {Pick<NodeJS.Process, "env" | "platform" | "kill">} deps.processObj
  * @param {string} deps.ROOT
  * @param {boolean} deps.PACKAGED
+ * @param {boolean} deps.MAC
  * @param {boolean} deps.WINDOWS
  * @param {boolean} deps.FAKE
  * @param {string | null} deps.SHOTS
  * @param {() => string} deps.dataDir
  * @param {() => string} deps.pythonPath
+ * @param {(active: boolean) => void} deps.onPowerProtection
  * @param {() => import("electron").BrowserWindow | null} deps.getWindow
  */
 function createFlasher(deps) {
-  const { fs, path, spawn, shell, processObj, ROOT, PACKAGED, WINDOWS, FAKE, SHOTS, dataDir, pythonPath, getWindow } = deps;
+  const { fs, path, spawn, shell, processObj, ROOT, PACKAGED, WINDOWS, MAC, FAKE, SHOTS, dataDir, pythonPath, getWindow } = deps;
+
+  const SUPPORTED_OS = WINDOWS || MAC;
 
   /** @type {import("child_process").ChildProcess | null} */
   let flasherProc = null;
@@ -46,10 +50,10 @@ function createFlasher(deps) {
     const script = PACKAGED
       ? path.join(ROOT, "flasher", "tools", "patch_screen.py")
       : path.join(ROOT, "tools", "patch_screen.py");
-    const fwVenvPy = path.join(ROOT, "firmware", ".venv", "Scripts", "python.exe");
-    const py = PACKAGED ? pythonPath() : (WINDOWS && fs.existsSync(fwVenvPy) ? fwVenvPy : pythonPath());
+    const fwVenvPy = path.join(ROOT, "firmware", ".venv", WINDOWS ? "Scripts" : "bin", WINDOWS ? "python.exe" : "python");
+    const py = PACKAGED ? pythonPath() : (fs.existsSync(fwVenvPy) ? fwVenvPy : pythonPath());
     const repoTc = path.join(ROOT, "firmware", "toolchain");
-    const toolchain = !PACKAGED && fs.existsSync(path.join(repoTc, "bin", "arm-none-eabi-gcc.exe"))
+    const toolchain = !PACKAGED && fs.existsSync(path.join(repoTc, "bin", WINDOWS ? "arm-none-eabi-gcc.exe" : "arm-none-eabi-gcc"))
       ? repoTc
       : path.join(dataDir(), "toolchain");
     const prebuilt = PACKAGED
@@ -69,10 +73,11 @@ function createFlasher(deps) {
       ...processObj.env,
       PYTHONIOENCODING: "utf-8",
       PYTHONUTF8: "1",
-      NEOS75_TOOLCHAIN: paths.toolchain,
+      NEOS75_HOME: dataDir(),
+      ...(WINDOWS || fs.existsSync(paths.toolchain) ? { NEOS75_TOOLCHAIN: paths.toolchain } : {}),
       NEOS75_WORK_TMP: paths.workTmp,
       ...(fs.existsSync(paths.prebuilt) ? { NEOS75_PREBUILT: paths.prebuilt } : {}),
-      ...(fs.existsSync(paths.zadig) ? { NEOS75_ZADIG: paths.zadig } : {}),
+      ...(WINDOWS && fs.existsSync(paths.zadig) ? { NEOS75_ZADIG: paths.zadig } : {}),
       ...(PACKAGED ? { NEOS75_ROOT: ROOT } : {}),
     };
   }
@@ -95,6 +100,7 @@ function createFlasher(deps) {
       flasherState.prompt = null;
       flasherState.writing = false;
       flasherState.lastResult = evt;
+      deps.onPowerProtection(false);
     }
     const win = getWindow();
     if (win && !win.isDestroyed()) win.webContents.send("firmware-event", evt);
@@ -107,6 +113,12 @@ function createFlasher(deps) {
 
   function isFirmwareLockActive() {
     if (flasherProc || flasherState.active || flasherState.writing) return true;
+    const silence = path.join(dataDir(), "reboot_silence.json");
+    try {
+      if (Number(JSON.parse(fs.readFileSync(silence, "utf8")).until) * 1000 > Date.now()) return true;
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") return true;
+    }
     const lockPath = path.join(dataDir(), "flashing.lock");
     if (!fs.existsSync(lockPath)) return false;
     try {
@@ -124,15 +136,18 @@ function createFlasher(deps) {
   /** @returns {Promise<FirmwareProbe>} */
   function probeFirmwareStatus() {
     const paths = resolveFlasherPaths();
+    /** @returns {FirmwareProbe} */
     const makeBase = () => ({
-      supported: WINDOWS && fs.existsSync(paths.script),
-      supports_backup_free_restore: WINDOWS && fs.existsSync(paths.script),
+      supported: SUPPORTED_OS && fs.existsSync(paths.script),
+      supports_backup_free_restore: SUPPORTED_OS && fs.existsSync(paths.script),
+      driver_mode: WINDOWS ? "winusb" : "native",
+      zadig_needed: WINDOWS,
       fake: FAKE,
       platform: processObj.platform,
       scriptFound: fs.existsSync(paths.script),
       state: snapshotFlasherState(),
     });
-    if (!WINDOWS || !fs.existsSync(paths.script) || SHOTS) {
+    if (!SUPPORTED_OS || !fs.existsSync(paths.script) || SHOTS || FAKE) {
       return Promise.resolve({
         ...makeBase(),
         prebuilt_ready: false,
@@ -185,7 +200,7 @@ function createFlasher(deps) {
    * @returns {ActionResult}
    */
   function startFirmwareJob(opts) {
-    if (!WINDOWS) return { ok: false, error: "当前仅支持在 Windows 上刷写屏幕固件（刷完后可直接插回 macOS 使用全部实时页面）。" };
+    if (!SUPPORTED_OS) return { ok: false, error: "刷写屏幕固件需要 Windows 或 macOS。" };
     if (FAKE) return { ok: false, error: "模拟设备模式下不执行真机刷写。" };
     if (flasherProc) return { ok: false, error: "已有刷写任务正在进行中。" };
     const mode = opts && opts.mode === "restore" ? "restore" : opts && opts.mode === "patch" ? "patch" : null;
@@ -228,13 +243,21 @@ function createFlasher(deps) {
       logs: [],
       lastResult: null,
     });
-    pushFlasherEvent({ type: "started", mode, total: flasherState.total });
-
-    const proc = spawn(paths.py, cliArgs, {
-      windowsHide: true,
-      env: flasherEnv(paths),
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    let proc;
+    try {
+      deps.onPowerProtection(true);
+      pushFlasherEvent({ type: "started", mode, total: flasherState.total });
+      proc = spawn(paths.py, cliArgs, {
+        windowsHide: true,
+        env: flasherEnv(paths),
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (error) {
+      flasherState.active = false;
+      const message = error instanceof Error ? error.message : String(error);
+      pushFlasherEvent({ type: "error", message });
+      return { ok: false, error: message };
+    }
     flasherProc = proc;
     let stdoutBuf = "";
     let stderrBuf = "";
@@ -346,7 +369,8 @@ function createFlasher(deps) {
   /** @returns {Promise<OpenZadigResult>} */
   function openZadigTool() {
     const paths = resolveFlasherPaths();
-    if (!WINDOWS || !fs.existsSync(paths.zadig)) {
+    if (!WINDOWS) return Promise.resolve({ ok: false, error: "当前平台使用原生 USB 驱动。" });
+    if (!fs.existsSync(paths.zadig)) {
       return Promise.resolve(shell.openExternal(ZADIG_URL)).then(() => ({ ok: true, bundled: false }));
     }
     if (zadigProc) {

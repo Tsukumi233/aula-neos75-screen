@@ -41,6 +41,9 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "firmware"))
+import make_patch
+
 APP = ROOT / "app"
 BUILD = APP / "build"
 RES = BUILD / "resources"
@@ -64,6 +67,7 @@ FLASHER_FILES = (
     ("firmware/make_patch.py", "flasher/firmware/make_patch.py"),
     ("firmware/runtime.c", "flasher/firmware/runtime.c"),
     ("firmware/runtime.ld", "flasher/firmware/runtime.ld"),
+    ("tools/dfu_ops.py", "flasher/tools/dfu_ops.py"),
     ("tools/flash.py", "flasher/tools/flash.py"),
     ("tools/enter_dfu.py", "flasher/tools/enter_dfu.py"),
     ("tools/patch_screen.py", "flasher/tools/patch_screen.py"),
@@ -180,7 +184,7 @@ def mac_runtime() -> None:
                                         "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True).strip()
     if not Path(packages).is_relative_to(target):
         sys.exit(f"standalone interpreter resolved site-packages outside its bundle: {packages}")
-    run([uv, "pip", "install", "--python", python, "--target", packages, f"{ROOT / 'sdk'}[widgets]"])
+    run([uv, "pip", "install", "--python", python, "--target", packages, f"{ROOT / 'sdk'}[widgets]", *FLASHER_PACKAGES])
     # Console scripts contain build-time shebangs. The app and CLI use python3 -m.
     shutil.rmtree(Path(packages) / "bin", ignore_errors=True)
     _prune_site_packages(Path(packages))
@@ -255,10 +259,19 @@ def _download_verified(url: str, dest: Path, expected_sha256: str) -> None:
         raise
 
 
-def flasher_bundle() -> None:
-    if MAC:
-        return
-    step("Built-in screen firmware flasher (prebuilt patches + offline Zadig)")
+def load_prebuilt_bundle(directory: Path) -> dict:
+    bundle = {}
+    for target in make_patch.TARGETS:
+        loaded = make_patch.load_prebuilt(target, directory)
+        if loaded is None:
+            raise ValueError(f"预编译补丁缺少 {target.name}/manifest.json：{directory}")
+        code, _, manifest = loaded
+        bundle[target.name] = (code, manifest)
+    return bundle
+
+
+def flasher_bundle(prebuilt=None, *, stage_only=False) -> None:
+    step("Built-in screen firmware flasher")
     for rel_src, rel_dst in FLASHER_FILES:
         src = ROOT / rel_src
         if not src.is_file():
@@ -267,18 +280,25 @@ def flasher_bundle() -> None:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
 
-    tc_override = os.environ.get("NEOS75_TOOLCHAIN")
-    tc_dir = Path(tc_override).expanduser().resolve() if tc_override else (ROOT / "firmware" / "toolchain")
-    if not (tc_dir / "bin" / "arm-none-eabi-gcc.exe").is_file():
-        sys.exit(
-            f"Arm GNU toolchain not found under {tc_dir}: required at build time to compile the "
-            "pure open-source prebuilt runtime patches (set NEOS75_TOOLCHAIN or install into firmware/toolchain)."
-        )
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
-    env["NEOS75_TOOLCHAIN"] = str(tc_dir)
-    prebuilt_out = RES / "flasher" / "prebuilt"
-    run([RES / "python" / "python.exe", "-B", RES / "flasher" / "firmware" / "make_patch.py",
-         "--build-prebuilt", prebuilt_out], env=env)
+    dest = RES / "flasher" / "prebuilt"
+    if prebuilt is not None:
+        for name, (code, manifest) in prebuilt.items():
+            directory = dest / name
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "rt_release_code.bin").write_bytes(code)
+            (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    else:
+        try:
+            make_patch.compiler()
+        except ValueError as exc:
+            hint = f"{exc}。请传入 --prebuilt-dir DIR，或安装 Arm GNU 14.3.Rel1。"
+            if MAC and stage_only:
+                step(f"开发暂存跳过预编译补丁。{hint}")
+                return
+            sys.exit(hint)
+        make_patch.build_prebuilt_bundle(dest)
+    if MAC:
+        return
 
     zadig_cache = CACHE / ZADIG_FILENAME
     _download_verified(ZADIG_URL, zadig_cache, ZADIG_SHA256)
@@ -357,6 +377,7 @@ def _clean_smoke_env(resources: Path, sandbox: Path) -> dict[str, str]:
     backup = sandbox / "backup"
     for d in (home, appdata, local_appdata, backup):
         d.mkdir(parents=True, exist_ok=True)
+    env["HOME"] = env["USERPROFILE"] = str(home)
     env["NEOS75_ROOT"] = str(resources)
     env["NEOS75_HOME"] = str(home)
     env["NEOS75_BACKUP"] = str(backup)
@@ -424,27 +445,32 @@ def _smoke_service_clean_env(exe: Path, env: dict[str, str], sandbox: Path) -> N
 
 def _smoke_flasher_clean_env(exe: Path, resources: Path, env: dict[str, str], sandbox: Path) -> None:
     """Verify packaged flasher in a clean, offline environment (no toolchain, no backup, blocked network, zero USB)."""
-    probe = resources / "flasher" / "tools" / "patch_screen.py"
-    out = subprocess.check_output([str(exe), "-B", str(probe), "--probe-json"], env=env, text=True)
+    # Exercise the packaged probe with only enumeration stubbed out.
+    tools_dir = resources / "flasher" / "tools"
+    probe_code = (f"import sys; sys.path.insert(0, {str(tools_dir)!r}); import patch_screen; "
+                  "patch_screen.find_dfu_device = lambda: (None, None); "
+                  "raise SystemExit(patch_screen.main(['--probe-json']))")
+    out = subprocess.check_output([str(exe), "-B", "-c", probe_code], env=env, text=True)
     info = json.loads(out.strip())
     assert info.get("supported") is True, f"flasher unsupported in bundle: {info}"
     assert info.get("supports_backup_free_restore") is True, info
     assert info.get("prebuilt_ready") is True, f"prebuilt patches not ready in bundle: {info}"
     assert info.get("patch_engine") == "prebuilt", f"unexpected patch engine: {info}"
     assert info.get("toolchain_ready") is False, f"clean env unexpectedly saw toolchain: {info}"
-    assert info.get("zadig_bundled") is True, f"bundled Zadig missing in bundle: {info}"
+    assert info.get("zadig_bundled") is (not MAC), f"bundled Zadig missing in bundle: {info}"
     assert info.get("backups") == [], f"clean env unexpectedly saw backups: {info}"
 
-    zadig_exe = resources / "flasher" / "tools" / ZADIG_FILENAME
-    zadig_ini = resources / "flasher" / "tools" / "zadig.ini"
-    assert zadig_ini.is_file(), f"missing {zadig_ini}"
-    assert _file_sha256(zadig_exe) == ZADIG_SHA256, f"Zadig SHA-256 mismatch at {zadig_exe}"
-    cfg = configparser.ConfigParser()
-    cfg.read(zadig_ini, encoding="utf-8")
-    assert cfg.getboolean("general", "exit_on_success") is True
-    assert cfg.getboolean("device", "list_all") is True
-    assert cfg.getint("driver", "default_driver") == 0
-    print("   ok: clean-env probe, prebuilt manifest & offline Zadig 2.9 verified", flush=True)
+    if not MAC:
+        zadig_exe = resources / "flasher" / "tools" / ZADIG_FILENAME
+        zadig_ini = resources / "flasher" / "tools" / "zadig.ini"
+        assert zadig_ini.is_file(), f"missing {zadig_ini}"
+        assert _file_sha256(zadig_exe) == ZADIG_SHA256, f"Zadig SHA-256 mismatch at {zadig_exe}"
+        cfg = configparser.ConfigParser()
+        cfg.read(zadig_ini, encoding="utf-8")
+        assert cfg.getboolean("general", "exit_on_success") is True
+        assert cfg.getboolean("device", "list_all") is True
+        assert cfg.getint("driver", "default_driver") == 0
+        print("   ok: clean-env probe, prebuilt manifest & offline Zadig 2.9 verified", flush=True)
 
     # Run real Step 1 in clean offline env (USB/HID stubbed so attached hardware is NEVER touched).
     clean_step1_code = r"""
@@ -481,6 +507,9 @@ home = Path(os.environ["NEOS75_HOME"])
 assert not (home / "flashing.lock").exists(), "flashing.lock leaked after exit"
 assert not (Path(os.environ["NEOS75_TOOLCHAIN"]).parent / ".toolchain_tmp").exists(), "unexpected toolchain download dir"
 
+if sys.platform != "win32":
+    raise SystemExit(0)
+
 # B) Fallback download-failure regression check (empty prebuilt + blocked proxy): never mask error with WinError 32.
 empty_pre = home / "empty_prebuilt"
 empty_pre.mkdir(parents=True, exist_ok=True)
@@ -516,10 +545,13 @@ print("   ok: clean-env Step 1 offline prebuilt & blocked-network regression ver
 
 def smoke(resources: Path = RES) -> None:
     step(f"Clean-environment smoke check ({resources})")
+    has_flasher = not MAC or (resources / "flasher/prebuilt").is_dir()
+    if has_flasher:
+        load_prebuilt_bundle(resources / "flasher/prebuilt")
     run([sys.executable, ROOT / "tools/sync_fonts.py", "--verify", resources / "design/vendor"])
     if MAC:
         imports = ("neos75screen.service.server, neos75screen.live.runner, neos75screen.live._spectrum, "
-                   "hid, qmk_via_api, PIL.Image, psutil")
+                   "hid, qmk_via_api, PIL.Image, psutil, usb, libusb_package")
         exe = resources / "python/bin/python3"
     else:
         imports = IMPORTS
@@ -537,7 +569,17 @@ def smoke(resources: Path = RES) -> None:
              "lvl = a.push_mono(tone); assert lvl is not None and len(lvl) == 24 and max(lvl) > 0.7, lvl; "
              "print('   ok:', n, 'pages + pure-Python FFT spectrum')"], env=env)
         _smoke_service_clean_env(exe, env, sandbox)
-        if not MAC:
+        if MAC:
+            helper = resources / "helpers/Neos75Helper"
+            for command, key in (("capabilities", "permissions"), ("sensors", "thermal_state")):
+                payload = json.loads(subprocess.check_output([helper, command], env=env, timeout=10))
+                if not isinstance(payload, dict) or key not in payload:
+                    raise RuntimeError(f"invalid helper {command} response: {payload!r}")
+            run([exe, "-I", "-B", "-c",
+                 "import libusb_package; from pathlib import Path; "
+                 "p = Path(libusb_package.find_library('libusb-1.0')).resolve(strict=True); "
+                 f"assert p.is_relative_to(Path({str(resources / 'python')!r}).resolve()), p"], env=env)
+        if has_flasher:
             _smoke_flasher_clean_env(exe, resources, env, sandbox)
 
 
@@ -622,6 +664,14 @@ def verify_updater_artifacts(dist_dir: Path, unpacked_resources: Path, version: 
 
 def verify_slim_bundle(unpacked_dir: Path) -> None:
     """Ensure size-optimization invariants hold in the packaged output (locales, MiSansVF, no heavy deps)."""
+    mac = unpacked_dir.suffix == ".app"
+    resources = unpacked_dir / ("Contents/Resources" if mac else "resources")
+    if mac:
+        helper = resources / "helpers/Neos75Helper"
+        if not helper.is_file() or not os.access(helper, os.X_OK):
+            raise RuntimeError(f"missing executable: {helper}")
+        if not (APP / "mac-entitlements.plist").is_file():
+            raise RuntimeError("missing app/mac-entitlements.plist")
     locales_dir = unpacked_dir / "locales"
     if locales_dir.is_dir():
         paks = sorted(p.name for p in locales_dir.glob("*.pak"))
@@ -630,7 +680,7 @@ def verify_slim_bundle(unpacked_dir: Path) -> None:
         for required in ("zh-CN.pak", "en-US.pak"):
             if required not in paks:
                 raise RuntimeError(f"missing required Electron locale {required} in {locales_dir}: {paks}")
-    asar = unpacked_dir / "resources" / "app.asar"
+    asar = resources / "app.asar"
     if asar.is_file():
         import struct
         with asar.open("rb") as fh:
@@ -639,17 +689,18 @@ def verify_slim_bundle(unpacked_dir: Path) -> None:
             header = fh.read(header_len).decode("utf-8", errors="ignore")
         if '"misans"' in header:
             raise RuntimeError(f"duplicate node_modules/misans leaked into {asar}")
-    misans_dir = unpacked_dir / "resources" / "design" / "vendor" / "misans"
+    misans_dir = resources / "design" / "vendor" / "misans"
     misans_mb = sum(f.stat().st_size for f in misans_dir.rglob("*") if f.is_file()) / 1024 / 1024
     if misans_mb > 6.0:
         raise RuntimeError(f"expected single MiSansVF (~4.5 MiB), got {misans_mb:.2f} MiB in {misans_dir}")
-    sp_dir = unpacked_dir / "resources" / "python" / "Lib" / "site-packages"
-    if sp_dir.is_dir():
+    python = resources / "python"
+    sp_dirs = python.glob("lib/python*/site-packages") if mac else [python / "Lib/site-packages"]
+    for sp_dir in sp_dirs:
         forbidden = ("numpy", "numpy.libs", "soundcard", "cffi", "pycparser", "pycaw", "comtypes", "keystone")
         leaked = [name for name in forbidden if (sp_dir / name).exists()]
         if leaked:
             raise RuntimeError(f"heavy/removed packages leaked into {sp_dir}: {leaked}")
-    py_mb = sum(f.stat().st_size for f in (unpacked_dir / "resources" / "python").rglob("*") if f.is_file()) / 1024 / 1024
+    py_mb = sum(f.stat().st_size for f in python.rglob("*") if f.is_file()) / 1024 / 1024
     print(f"   ok: slim bundle verified (locales={paks if locales_dir.is_dir() else 'mac'}, "
           f"MiSansVF={misans_mb:.2f} MiB, python={py_mb:.1f} MiB)", flush=True)
 
@@ -663,7 +714,9 @@ def installer(version: str) -> Path:
         run([npm, "run", "dist:mac"], cwd=APP)
         dist = APP / "dist"
         name = json.loads((APP / "package.json").read_text(encoding="utf-8"))["build"]["executableName"]
-        smoke(dist / "mac-arm64" / f"{name}.app" / "Contents/Resources")
+        bundle = dist / "mac-arm64" / f"{name}.app"
+        verify_slim_bundle(bundle)
+        smoke(bundle / "Contents/Resources")
         dmg = dist / f"Neos75Screen-{version}-arm64.dmg"
         for artifact in (dmg, dmg.with_suffix(".zip")):
             if not artifact.is_file():
@@ -688,12 +741,17 @@ def installer(version: str) -> Path:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--prebuilt-dir", type=Path, metavar="DIR",
+                    help="bundle validated release runtimes for every supported target without compiling")
     ap.add_argument("--stage-only", action="store_true", help="prepare app/build/resources, no installer")
     ap.add_argument("--smoke-only", nargs="?", const="", metavar="DIR",
                     help="run only the clean-environment smoke check on DIR (default: win-unpacked/resources or build/resources)")
     args = ap.parse_args()
     if sys.platform not in ("win32", "darwin"):
         sys.exit("build the installer on Windows or Apple Silicon macOS")
+    source = args.prebuilt_dir or os.environ.get("NEOS75_PREBUILT")
+    # Snapshot validated inputs before replacing staging, including inputs from a previous stage.
+    prebuilt = load_prebuilt_bundle(Path(source)) if source else None
     if args.smoke_only is not None:
         if args.smoke_only:
             target_res = Path(args.smoke_only).expanduser().resolve()
@@ -721,12 +779,13 @@ def main() -> None:
         shutil.rmtree(RES)   # fails loudly when a file in it is in use
     RES.mkdir(parents=True)
     if MAC:
+        run([sys.executable, ROOT / "tools/build_mac_helper.py", "--output", RES / "helpers/Neos75Helper"])
         mac_runtime()
     else:
         python_runtime(venv_version())
         site_packages()
     design()
-    flasher_bundle()
+    flasher_bundle(prebuilt, stage_only=args.stage_only)
     build_info(app_version)
     icon()
     smoke()

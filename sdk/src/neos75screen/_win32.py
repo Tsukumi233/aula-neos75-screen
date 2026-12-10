@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as w
+import os
 import winreg
 from collections.abc import Iterator
 
 from . import constants as c
 from .errors import DeviceNotFound
-from .transport import ReaderThread, Transport
+from .transport import ReaderThread, ScreenInterface, Transport, _select_screen
 
 _GENERIC_RW = 0x80000000 | 0x40000000
 _FILE_SHARE_RW = 0x00000003
@@ -116,6 +117,11 @@ def _start_io(ok: int) -> None:
         raise ctypes.WinError(error)
 
 
+def enumerate_screens() -> list[ScreenInterface]:
+    return [ScreenInterface(path, None, c.USAGE_PAGE, c.USAGE, None)
+            for path in _interface_paths() if _usage(path) == (c.USAGE_PAGE, c.USAGE)]
+
+
 class WindowsTransport(Transport):
     def __init__(self, path: str) -> None:
         super().__init__()
@@ -127,16 +133,12 @@ class WindowsTransport(Transport):
         self._read_event = _k32.CreateEventW(None, True, False, None)
         self._write_event = _k32.CreateEventW(None, True, False, None)
         self._read_buf = ctypes.create_string_buffer(_REPORT_LEN)
-        self._closed = False
-        self._reader = ReaderThread(self._read_raw, self._deliver)
+        self._reader = ReaderThread(self._read_raw, self._deliver, self._wake_readers)
         self._reader.start()
 
     @staticmethod
     def find_path() -> str:
-        for path in _interface_paths():
-            if _usage(path) == (c.USAGE_PAGE, c.USAGE):
-                return path
-        raise DeviceNotFound("no AULA Neos75 screen interface found")
+        return os.fsdecode(_select_screen(enumerate_screens()).path)
 
     def _read_raw(self, timeout_ms: int) -> bytes | None:
         ov = _Overlapped(hEvent=self._read_event)
@@ -153,9 +155,6 @@ class WindowsTransport(Transport):
         if _finish_io(self._handle, ov, _WRITE_TIMEOUT_MS) != _REPORT_LEN:
             raise OSError("HID write failed")
 
-    def close(self) -> None:
-        if not self._closed:
-            self._closed = True
-            self._reader.stop()
-            for handle in (self._read_event, self._write_event, self._handle):
-                _k32.CloseHandle(handle)
+    def _close_device(self) -> None:
+        for handle in (self._read_event, self._write_event, self._handle):
+            _k32.CloseHandle(handle)

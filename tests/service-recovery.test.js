@@ -3,121 +3,12 @@
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
-const os = require("node:os");
+const { loadMain } = require("./main-harness");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
 const ROOT = path.resolve(__dirname, "..");
-
-function loadMain({
-  argv = [],
-  env = {},
-  spawnFn = null,
-  isPackaged = false,
-  version = "1.7.4",
-  singleInstance = false,
-  beforeRun = null,
-} = {}) {
-  const appDir = path.join(ROOT, "app");
-  const handlers = new Map();
-  const appEvents = new Map();
-  const exits = [];
-  const winActions = [];
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "neos75-svc-test-"));
-  const appDataDir = path.join(tempRoot, "roaming");
-  const tempDir = path.join(tempRoot, "temp");
-  fs.mkdirSync(appDataDir, { recursive: true });
-  fs.mkdirSync(tempDir, { recursive: true });
-
-  const sentEvents = [];
-  const mainFrame = { id: 1 };
-  let minimized = false;
-  const fakeWin = {
-    isDestroyed: () => false,
-    isMinimized: () => minimized,
-    setMinimized: v => { minimized = v; },
-    restore: () => { minimized = false; winActions.push("restore"); },
-    show: () => { winActions.push("show"); },
-    moveTop: () => { winActions.push("moveTop"); },
-    setAlwaysOnTop: flag => { winActions.push(`alwaysOnTop:${flag}`); },
-    focus: () => { winActions.push("focus"); },
-    loadFile: () => {},
-    on: () => {},
-    once: () => {},
-    webContents: {
-      mainFrame,
-      send: (ch, payload) => sentEvents.push({ ch, payload }),
-    },
-  };
-
-  let resolveReady;
-  const readyPromise = new Promise(r => { resolveReady = r; });
-
-  const electron = {
-    app: {
-      isPackaged,
-      getVersion: () => version,
-      getPath: kind => (kind === "temp" ? tempDir : appDataDir),
-      setPath() {},
-      getLoginItemSettings: () => ({ wasOpenedAtLogin: false, openAtLogin: false }),
-      setLoginItemSettings() {},
-      requestSingleInstanceLock: () => singleInstance,
-      on: (ev, fn) => appEvents.set(ev, fn),
-      whenReady: () => readyPromise,
-      quit: () => exits.push("quit"),
-      exit: code => exits.push(code),
-    },
-    BrowserWindow: class {
-      constructor() {
-        winActions.push("createWindow");
-        return fakeWin;
-      }
-    },
-    Menu: { buildFromTemplate: items => items },
-    Tray: class { setToolTip() {} setContextMenu() {} on() {} },
-    ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
-    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showErrorBox() {}, showMessageBox() {} },
-    nativeImage: { createFromPath: () => ({ isEmpty: () => true, resize: () => ({}) }) },
-    nativeTheme: { shouldUseDarkColors: true, on() {} },
-    shell: { showItemInFolder() {}, openPath: async () => "", openExternal: async () => true },
-    clipboard: { writeText() {} },
-    net: null,
-  };
-
-  if (beforeRun) beforeRun({ appDataDir, tempDir, tempRoot });
-
-  const cpMod = spawnFn ? { ...require("node:child_process"), spawn: spawnFn } : require("node:child_process");
-  const cleanEnv = { APPDATA: appDataDir, LOCALAPPDATA: path.join(tempRoot, "local"), ...env };
-  const context = vm.createContext({
-    __dirname: appDir,
-    __filename: path.join(appDir, "main.js"),
-    URL,
-    Buffer,
-    console,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    process: {
-      platform: "win32",
-      arch: "x64",
-      pid: process.pid,
-      resourcesPath: path.join(tempRoot, "resources"),
-      execPath: path.join(tempRoot, "Neos75Screen.exe"),
-      argv: ["electron", ".", ...argv],
-      env: cleanEnv,
-      kill: process.kill.bind(process),
-    },
-    require: name => {
-      if (name === "electron") return electron;
-      if (name === "child_process") return cpMod;
-      return require(name);
-    },
-  });
-  vm.runInContext(fs.readFileSync(path.join(appDir, "main.js"), "utf8"), context, { filename: path.join(appDir, "main.js") });
-  return { context, handlers, appEvents, exits, winActions, resolveReady, tempRoot, appDataDir, tempDir, fakeWin, sentEvents };
-}
 
 test("--shots and --fake isolate dataDir and NEOS75_HOME from the real app", () => {
   const real = loadMain();
@@ -141,11 +32,12 @@ test("--shots and --fake isolate dataDir and NEOS75_HOME from the real app", () 
 
 test("--fake refuses to shut down a real service and spawns with --port 0 when isolated", async () => {
   const spawned = [];
+  let clears = 0;
   const { context, tempRoot } = loadMain({
     argv: ["--fake"],
     spawnFn: (exe, args, opts) => {
-      spawned.push({ exe, args, opts });
       const proc = new EventEmitter();
+      spawned.push({ exe, args, opts, proc });
       proc.pid = 42424;
       proc.kill = () => {};
       setTimeout(() => {
@@ -166,11 +58,16 @@ test("--fake refuses to shut down a real service and spawns with --port 0 when i
     assert.equal(shutdownSent, false, "--fake must never shut down a real keyboard service");
 
     // When no service is running in the isolated dir, --fake spawns with --port 0
-    vm.runInContext("__runningInfo = null;", context);
+    context.__bridge = { clearPages() { clears++; } };
+    vm.runInContext("__runningInfo = null; renderBridge = __bridge;", context);
     const info = await vm.runInContext("ensureService()", context);
     assert.equal(info.port, 51234);
     assert.equal(info.spawned, true);
     assert.equal(spawned.length, 1);
+    assert.equal(clears, 1);
+    vm.runInContext("crashes.push(...Array(6).fill(Date.now()));", context);
+    spawned[0].proc.emit("exit", 1);
+    assert.equal(clears, 2);
     assert.ok(spawned[0].args.includes("--fake"));
     const portIdx = spawned[0].args.indexOf("--port");
     assert.ok(portIdx >= 0 && spawned[0].args[portIdx + 1] === "0", "fake/shots service must use --port 0");
@@ -473,4 +370,35 @@ test("renderTitleStatus does not flash 键盘未连接 before status arrives or 
   sandbox.renderTitleStatus();
   assert.equal(rendered.length, 1);
   assert.equal(rendered[0].text, "键盘未连接");
+});
+
+test("desktop passes private bridge credentials to a child and deregisters from a reused service on quit", async () => {
+  const app = loadMain({ singleInstance: true });
+  const requests = [];
+  let closed = 0;
+  try {
+    Object.assign(app.context, {
+      __bridge: { url: "http://127.0.0.1:4321", token: "render-only", capabilities: { bgra: true }, clearPages() {}, close() { closed++; } },
+      __service: { pid: 1234, port: 47575, token: "service-only", fake: false },
+      __request: async (...args) => { requests.push(args); return { ok: true }; },
+    });
+    vm.runInContext("renderBridge = __bridge; findService = async () => __service; request = __request;", app.context);
+    const env = vm.runInContext("serviceEnv()", app.context);
+    assert.equal(env.NEOS75_RENDER_BRIDGE_URL, app.context.__bridge.url);
+    assert.equal(env.NEOS75_RENDER_BRIDGE_TOKEN, "render-only");
+    await vm.runInContext("ensureService().then(info => { service = info; })", app.context);
+    const [port, method, route, token, body] = requests[0];
+    assert.deepEqual([port, method, route, token], [47575, "POST", "/api/render/bridge", "service-only"]);
+    assert.equal(body.token, "render-only");
+    assert.ok(body.capabilities.bgra);
+    app.appEvents.get("window-all-closed")();
+    assert.equal(closed, 0);
+    app.appEvents.get("before-quit")({ preventDefault() {} });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, 1);
+    assert.deepEqual(requests[1], [47575, "DELETE", "/api/render/bridge", "service-only"]);
+    assert.deepEqual(app.exits, [0]);
+  } finally {
+    fs.rmSync(app.tempRoot, { recursive: true, force: true });
+  }
 });

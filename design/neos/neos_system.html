@@ -17,16 +17,17 @@
 <div class="row" style="top:86px"><span class="lbl">CPU</span><span class="v big" id="cpu"></span><div class="track"><i id="cpub"></i><b id="cpud"></b></div></div>
 <div class="row" style="top:142px"><span class="lbl">GPU</span><span class="v big" id="gpu"></span><div class="track"><i id="gpub"></i><b id="gpud"></b></div></div>
 <div class="row" style="top:198px"><span class="lbl">Memory</span><span class="v big" id="mem"></span><div class="track"><i id="memb"></i><b id="memd"></b></div></div>
-<div class="foot"><div><span>GPU temp</span><b id="tmp" style="font-weight:300"></b></div><div><span>Disk</span><b id="dsk" style="font-weight:300"></b></div><div><span>Download</span><b id="net" style="font-weight:300"></b></div></div>
+<div class="foot"><div><span id="tempLabel">GPU temp</span><b id="tmp" style="font-weight:300"></b></div><div><span>Disk</span><b id="dsk" style="font-weight:300"></b></div><div><span>Download</span><b id="net" style="font-weight:300"></b></div></div>
 <script src="../widgets/data.js"></script>
 <script>
 window.render = () => {
   for (const k of ["cpu", "gpu", "mem"]) {
     const v = Math.max(0, Math.min(100, DATA[k]));
-    widgetDOM.markup(document.getElementById(k), `${v}<small>%</small>`);
+    widgetDOM.markup(document.getElementById(k), DATA[k] == null ? "—" : `${v}<small>%</small>`);
     widgetDOM.style(document.getElementById(k + "b"), "width", v + "%");
     widgetDOM.style(document.getElementById(k + "d"), "left", v + "%");
   }
+  widgetDOM.text(tempLabel, DATA.temp_source === "soc" ? "SoC temp" : "GPU temp");
   widgetDOM.text(tmp, DATA.temp == null ? "—" : `${DATA.temp} °C`);
   widgetDOM.text(dsk, `${DATA.disk} %`);
   widgetDOM.text(net, `${DATA.net} MB/s`);

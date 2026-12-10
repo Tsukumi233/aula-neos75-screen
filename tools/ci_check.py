@@ -115,7 +115,7 @@ def check_syntax(files: list[str]) -> list[str]:
             "app/renderer/troubleshoot.js",
             "app/renderer/keyboard.js",
             "app/renderer/theme-init.js",
-            *(p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "app" / "main").glob("*.js"))),
+            *(p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "app" / "main").rglob("*.js"))),
         ]
         for rel in js_files:
             full = ROOT / rel

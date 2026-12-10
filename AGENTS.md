@@ -45,6 +45,22 @@ sdk/.venv/Scripts/python tools/release.py publish --execute       # enforces --p
 sdk/.venv/Scripts/neos75ctl status --json
 ```
 
+## Commands (Apple Silicon macOS, from the repo root)
+
+```sh
+./setup.sh --skip-device                    # SDK, native helper, app and fonts; no hardware check
+./setup.sh --skip-app --skip-device         # SDK and native helper only (also fetches page artwork)
+npm --prefix app run fake                   # simulate keyboard and screen
+npm --prefix app run typecheck
+sdk/.venv/bin/python tools/ci_check.py --fast
+sdk/.venv/bin/neos75ctl status --json
+sdk/.venv/bin/python tools/build_app.py --prebuilt-dir /path/to/prebuilt
+sdk/.venv/bin/python tools/release.py check --platform darwin
+```
+
+The default `./setup.sh` includes a read-only connection check. Xcode Command Line Tools build the helper.
+Packaging uses uv and produces an arm64 DMG and ZIP. Windows uses NSIS and electron-updater.
+
 `firmware/make_patch.py` needs the stock-firmware backup (`NEOS75_BACKUP`, default `~/Tools/aula_neos75_backup`)
 and the Arm GCC in `firmware/toolchain/`. See `firmware/README.md`. There is no linter configured.
 
@@ -72,14 +88,22 @@ Python package `sdk/src/neos75screen`:
   streaming, events.
 - `service/`: `neos75d` is the single owner of the screen's HID device. `engine.py` runs the widget runner
   thread, the knob mapper and `KeyboardControl` (`service/keyboard.py`). `server.py` is a localhost HTTP API
-  (`service/API.md`); its port and token are in `%APPDATA%\neos75screen\service.json`, sent in the
+  (`service/API.md`); its port and token are in `%APPDATA%\neos75screen\service.json` on Windows or
+  `~/Library/Application Support/neos75screen/service.json` on macOS. The token is sent in the
   `X-Neos75-Token` header. `cli.py` is `neos75ctl`.
-- `live/`: `runner.py` renders each page in headless Chrome/Edge through `cdp.py`, its own small DevTools
-  client (deliberately not Playwright). It feeds data via `window.neos75Update(data)` and pushes changed regions
+- `live/`: `runner.py` uses the desktop's built-in Electron offscreen renderer or the standalone
+  `cdp.py` DevTools client. It feeds data via `window.neos75Update(data)` and pushes changed regions
   on a separate sender thread. `library.py` resolves the page folders.
 - `knobmap.py` and `knobpress.py` remap the knobs on the PC. Screen-knob turns arrive as firmware takeover
   events. Presses and the volume knob are caught by a `WH_KEYBOARD_LL` hook that is filtered by device via
-  Raw Input. Actions are sent with `SendInput`.
+  Raw Input on Windows. Actions are sent with `SendInput`. On macOS, `Neos75Helper` uses non-exclusive HID
+  input and Quartz. Optional VIA enhanced mode journals the selected layer's volume F13/F14 and optional F15
+  in the service. Use its enable/restore API to preserve manual edits and recover pending writes.
+
+The macOS settings panel combines a prompt-free helper probe with cached service provider status.
+Core Audio Tap (14.2+) supplies the spectrum, Apple Music / Spotify or the local now-playing API supply track data,
+and Apple Silicon telemetry includes GPU and thermal readings when available. Native USB DFU uses the same
+verified patch and backup-free restore paths as Windows without WinUSB or Zadig.
 
 The app (`app/main.js`) finds or spawns the service (`python -m neos75screen.service`; when installed, the bundled
 `resources/python`) and talks to it over the HTTP API. `app/renderer/` is plain JS: a sidebar of views; `keyboard.js`

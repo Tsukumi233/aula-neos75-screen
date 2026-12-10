@@ -4,8 +4,8 @@ Supports static images (JPEG, PNG, WebP, BMP, TIFF, ICO, SVG), animated images (
 APNG / animated PNG, multi-page TIFF), and short videos (MP4, WebM, MOV, M4V, MKV, AVI, OGV).
 
 - Animated & static raster images are decoded directly in Python via Pillow (zero extra dependencies).
-- Videos use `ffmpeg` when available on PATH, and fall back automatically to headless Chrome/Edge
-  over our built-in `live/cdp.py` client so video upload works out of the box on Windows and macOS.
+- Videos use `ffmpeg` when available on PATH, and otherwise use the desktop Electron renderer
+  or the standalone Chrome/Edge CDP backend.
 - `prepare_stock_media()` packages single-frame media into the stock static wallpaper stream (`B0`)
   and multi-frame media (2..256 frames) into the stock `UB` multi-frame JPEG container (`FC`),
   automatically fitting within the device's reported flash budget (`image_space` / `gif_space`).
@@ -425,7 +425,7 @@ def _make_media_http_handler(token: str, media_path: Path, html: bytes, content_
 def _extract_video_browser(path: Path, size: tuple[int, int], fit: Fit, max_frames: int,
                            speed: float, max_fps: float | None, start_s: float,
                            max_duration_s: float | None) -> MediaClip:
-    from .live import cdp
+    from .live import render
 
     w, h = size
     token = secrets.token_hex(12)
@@ -449,15 +449,31 @@ window.__ready = new Promise((resolve, reject) => {{
   v.addEventListener('error', () => reject(new Error('video decode error')), {{ once: true }});
 }});
 window.__grab = async (t, fit) => {{
-  if (Math.abs(v.currentTime - t) > 0.002) {{
+  if (!(Math.abs(v.currentTime - t) < 0.002 && v.readyState >= 2 && !v.seeking)) {{
     await new Promise((resolve, reject) => {{
-      let done = false;
-      const timer = setTimeout(() => {{ if (!done) {{ done = true; resolve(); }} }}, 4000);
-      const onSeeked = () => {{ if (!done) {{ done = true; clearTimeout(timer); resolve(); }} }};
-      const onErr = () => {{ if (!done) {{ done = true; clearTimeout(timer); reject(new Error('seek failed')); }} }};
-      v.addEventListener('seeked', onSeeked, {{ once: true }});
-      v.addEventListener('error', onErr, {{ once: true }});
-      v.currentTime = t;
+      let frameCallback;
+      function finish(error) {{
+        clearTimeout(timer);
+        if (frameCallback !== undefined) v.cancelVideoFrameCallback(frameCallback);
+        v.removeEventListener('loadeddata', onFrame);
+        v.removeEventListener('seeked', onSeeked);
+        v.removeEventListener('error', onError);
+        if (error) reject(error); else resolve();
+      }}
+      function onFrame() {{
+        if (!v.seeking && v.readyState >= 2 && Math.abs(v.currentTime - t) < 0.002) finish();
+      }}
+      function onSeeked() {{
+        // Paused videos need not submit another compositor frame if this frame is already decoded.
+        if (v.readyState >= 2) return onFrame();
+        v.addEventListener('loadeddata', onFrame);
+        frameCallback = v.requestVideoFrameCallback?.(onFrame);
+      }}
+      const onError = () => finish(new Error(`seek failed at ${{t}} s`));
+      const timer = setTimeout(() => finish(new Error(`seek timed out at ${{t}} s`)), 4000);
+      v.addEventListener('seeked', onSeeked);
+      v.addEventListener('error', onError);
+      try {{ v.currentTime = t; }} catch (error) {{ finish(error); }}
     }});
   }}
   ctx.fillStyle = '#000';
@@ -481,7 +497,7 @@ window.__grab = async (t, fit) => {{
     thread.start()
     try:
         port = server.server_address[1]
-        with contextlib.closing(cdp.launch(["--autoplay-policy=no-user-gesture-required"])) as browser:
+        with contextlib.closing(render.launch(["--autoplay-policy=no-user-gesture-required"])) as browser:
             page = browser.new_page(w, h)
             page.goto(f"http://127.0.0.1:{port}/{token}/extract.html", timeout=20, allow_pending=True)
             try:
@@ -500,7 +516,10 @@ window.__grab = async (t, fit) => {{
             frames: list[Image.Image] = []
             for i in range(n_frames):
                 t = min(max_t, effective_start + (i + 0.5) * clip_s / n_frames)
-                b64 = page.evaluate("args => window.__grab(args[0], args[1])", [t, fit], timeout=15)
+                try:
+                    b64 = page.evaluate("args => window.__grab(args[0], args[1])", [t, fit], timeout=15)
+                except Exception as exc:
+                    raise ValueError(f"提取视频第 {i + 1} 帧（{t:.3f} 秒）失败：{exc}") from exc
                 if not isinstance(b64, str) or not b64:
                     raise ValueError(f"提取视频第 {i + 1} 帧失败")
                 img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
@@ -521,7 +540,7 @@ window.__grab = async (t, fit) => {{
 
 
 def _load_svg_media(path: Path, size: tuple[int, int], fit: Fit) -> MediaClip:
-    from .live import cdp
+    from .live import render
 
     w, h = size
     token = secrets.token_hex(12)
@@ -541,11 +560,10 @@ def _load_svg_media(path: Path, size: tuple[int, int], fit: Fit) -> MediaClip:
     thread.start()
     try:
         port = server.server_address[1]
-        with contextlib.closing(cdp.launch()) as browser:
+        with contextlib.closing(render.launch()) as browser:
             page = browser.new_page(w, h)
             page.goto(f"http://127.0.0.1:{port}/{token}/extract.html", timeout=15)
-            png = page.screenshot()
-        img = Image.open(io.BytesIO(png)).convert("RGB")
+            img = render.screenshot_image(page)
         return MediaClip(
             frames=[img],
             durations_ms=[0],

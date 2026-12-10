@@ -9,7 +9,7 @@
 
 开源的 **AULA Neos75** 桌面控制软件与实时屏幕引擎：
 - **自定义 480×360 实时屏幕页面**：把任意 HTML/CSS/JS 网页（时钟、系统监控、音乐播放与 24 段真实音频频谱、磁带、辉光管、图片或 AI 现写的任意页面）直接挂到屏幕旋钮的 **Page 7–14**，纯 RAM 运行，日常使用零闪存写入。
-- **完整替代官方 Aula Hub**：1:1 实物布局改键、双旋钮（固件端 + Windows 电脑端动作）、16 组宏、4 组高级键（Tap Dance）、44 种 RGB 灯效、性能休眠参数、自动备份与四款官方实机配色主题。
+- **完整替代官方 Aula Hub**：1:1 实物布局改键、双旋钮（固件端 + Windows / macOS 本机动作）、16 组宏、4 组高级键（Tap Dance）、44 种 RGB 灯效、性能休眠参数、自动备份与四款官方实机配色主题。
 - **原生面向 AI Agent**：内置本地服务、全功能 `neos75ctl --json` CLI 与真实路径技能提示词，一句话就能让 Claude Code / Codex / Cursor 等智能体帮你写屏幕页面、调旋钮、改键写宏。
 
 ---
@@ -24,23 +24,25 @@
 
 - **Windows 10 / 11（64 位）**：下载 `Neos75Screen-Setup-<版本>.exe` 直接运行安装。
   - 按当前用户安装，无需管理员权限；内置独立 Python 运行时、本地服务、14 套内置页面与 Agent 技能文档。
-  - 离屏渲染依赖系统自带的 **Microsoft Edge** 或 **Google Chrome**（无需额外安装）。
+  - 桌面端使用内置 Electron 离屏渲染。单独运行命令行或后台服务时可使用 Edge 或 Chrome。
   - 首次运行若 SmartScreen 提示「未知发布者」（无商业代码签名），点「更多信息 → 仍要运行」。
 - **macOS（Apple Silicon arm64）**：下载 `Neos75Screen-<版本>-arm64.dmg`，将 `Neos75Screen.app` 拖入「应用程序」。
   - 首次打开若提示「无法验证开发者 / 已损坏」（本机 ad-hoc 签名），在终端执行一次：
     ```bash
     xattr -cr /Applications/Neos75Screen.app
     ```
-  - 实时页面渲染需要本机安装 Chrome、Edge、Brave 或 Chromium。
+  - 桌面端内置 Electron 离屏渲染。独立运行 CLI 或服务可使用 Chrome、Edge、Brave 或 Chromium。ad-hoc 版通过 GitHub Releases 检查更新，下载新 DMG 替换应用。
+  - 实时屏幕、VIA 改键及原生 USB DFU 免隐私授权。在「应用设置 → macOS 系统能力与权限」可查看频谱、媒体和旋钮的授权与运行状态。
 
-> **应用内一键自动更新与测试版通道**：桌面端启动后会自动静默检查 GitHub Releases；发现新版本时顶栏和侧边栏「应用设置」会显示更新提醒，在「应用设置 → 软件版本与更新」点击 **「一键更新并重启」** 即可通过 `electron-updater` 差量下载（`.blockmap`）、校验 SHA-512、自动释放屏幕服务、静默覆盖升级并自动重启到新版本（完整保留全部用户设置与自定义页面）。如需提前体验新功能或协助验证修复，可在 **「应用设置 → 更新通道」** 切换为 **「测试版」**（Pre-release，如 `vX.Y.Z-beta.N`），正式版发布后会自动无缝升级回正式版；随时切回「正式版」通道也不会强行降级。
+> **应用内一键自动更新与测试版通道**：桌面端启动后会自动静默检查 GitHub Releases；发现新版本时顶栏和侧边栏「应用设置」会显示更新提醒，Windows 安装版在「应用设置 → 软件版本与更新」点击 **「一键更新并重启」** 即可通过 `electron-updater` 差量下载（`.blockmap`）、校验 SHA-512、自动释放屏幕服务、静默覆盖升级并自动重启到新版本（完整保留全部用户设置与自定义页面）。如需提前体验新功能或协助验证修复，可在 **「应用设置 → 更新通道」** 切换为 **「测试版」**（Pre-release，如 `vX.Y.Z-beta.N`），正式版发布后会自动无缝升级回正式版；随时切回「正式版」通道也不会强行降级。
 
 ### 第 2 步：插线即可使用（零风险，无需改固件）
 
 用 **USB 数据线或 2.4G 接收器** 连接 Neos75（蓝牙不开放 VIA 协议），打开 **Neos75 屏幕** 即可直接管理整把键盘：
-- **按键 / 旋钮 / 宏 / 高级键 / 灯光 / 性能**：改动直接写入键盘，首次读取会自动保存备份到 `%APPDATA%\neos75screen\keyboard_backup.json`，随时一键还原。
+- **按键 / 旋钮 / 宏 / 高级键 / 灯光 / 性能**：改动直接写入键盘，首次读取会自动保存备份到应用数据目录的 `keyboard_backup.json`，随时一键还原。
 - **标题栏右上角四色圆点**：一键切换四款 Neos75 官方配色主题（哈迪斯黑 / 塞勒涅灰 / 维纳斯银 / 雅典娜白 / 跟随系统）。
-- **电脑端双旋钮动作**（Windows）：可给屏幕旋钮和音量旋钮的 5 种手势（顺时针、逆时针、按下、按住顺/逆时针）绑定任意快捷键、媒体控制、滚动缩放或启动程序。
+- **电脑端双旋钮动作**（Windows / macOS）：可给屏幕旋钮和音量旋钮的 5 种手势（顺时针、逆时针、按下、按住顺/逆时针）绑定任意快捷键、媒体控制、滚动缩放或启动程序。
+  - macOS 默认非独占监听，原生音量可能同时变化。「旋钮 → VIA 增强旋钮模式」可将所选层的音量转动写为 F13/F14，按下可选 F15。键码随键盘生效，本机可按记录安全还原；手动修改的槽位会保留，覆盖前需再次确认。
 
 ### 第 3 步：解锁实时自定义屏幕页面（软件内一键刷入）
 
@@ -52,7 +54,7 @@
 2. 点击左侧菜单 **「屏幕固件」**（若检测到原厂固件，「屏幕页面」顶部也会显示一键引导条）；
 3. 点击 **「一键刷入实时屏幕固件」**，按界面提示操作即可——**全程离线一站式完成，无需安装 Python、无需 Git、无需额外下载工具链或驱动工具**：
    - 安装包已内置纯开源预编译实时补丁（支持出厂预装版 & Aula Hub 云端版，约 12 KB，不含任何厂商原厂固件代码），免下载 250 MB Arm 编译工具链；
-   - 自动暂停本地 `neos75d` 并进入 DFU（首次刷机若尚未绑定 WinUSB，直接一键打开内置官方签名版离线 Zadig 2.9——已预选 WinUSB 与显示全部设备，安装完成后自动关闭并继续刷写）；
+   - 自动暂停本地 `neos75d` 并进入 DFU（Windows 首次刷机若尚未绑定 WinUSB，直接一键打开内置官方签名版离线 Zadig 2.9——已预选 WinUSB 与显示全部设备，安装完成后自动关闭并继续刷写）；
    - **强制先做全量只读备份**（`bootloader` / `app` / `config` 与校验清单原子保存至 `~/Tools/aula_neos75_backup`；若目录已有其他设备/构建备份，自动隔离到独立子目录，绝不覆盖）；
    - **自动识别键盘内固件版本**（同时兼容出厂预装版 `23:18:16` 与 Aula Hub 云端最新版 `20:47:09`；未知版本安全拒绝写入），生成补丁并逐字节核对已验收 Release SHA-256 摘要；
    - 经界面弹窗二次确认后仅擦写 App 区并全量逐字节回读校验（若已开始擦除且写入/回读异常、设备仍在 DFU 可达，会核验设备身份后尝试自动回刷原厂备份），最后静默等待 20 秒并自动验收实时协议（`flags=127`）；
@@ -79,7 +81,7 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 2. **让 AI Agent 帮你做任意自定义屏幕页面 / 配置键盘**：
    - 在左侧「屏幕页面 → 给智能体」点击 **「复制提示词」**，直接粘贴给 **Claude Code、Codex、Cursor、Antigravity** 等智能体即可。
    - 提示词会自动带上当前安装目录内真实的 `SKILL.md`、`reference.md`、`API.md`、`design/custom` 路径与内置 Python CLI 命令，AI 可以直接完成：
-     - **新建 / 编辑 / 自检 / 预览 / 删除自定义 480×360 HTML 页面**（`neos75ctl new --layout strip|full|blank`、`neos75ctl check` 基于系统 Chrome/Edge CDP 离线体检，编辑已选中的 HTML 文件后约 1 秒**自动热重载上屏**）；
+     - **新建 / 编辑 / 自检 / 预览 / 删除自定义 480×360 HTML 页面**（`neos75ctl new --layout strip|full|blank`、`neos75ctl check` 离线检查页面脚本、资源与布局，编辑已选中的 HTML 文件后约 1 秒**自动热重载上屏**）；
      - **管理旋钮页面与电脑端旋钮动作**（`neos75ctl pages`、`neos75ctl knobs`）；
      - **配置键盘本体全部参数**（`neos75ctl kb key|knob|lighting|system|macros|tapdance|label|restore`）。
 
@@ -112,11 +114,11 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 | 项目 | Windows 10 / 11（64 位） | macOS（Apple Silicon arm64） |
 |---|---|---|
 | **键盘配置（VIA / Vial）** | ✅ 完整支持（有线 / 2.4G） | ✅ 完整支持（有线 / 2.4G） |
-| **实时屏幕页面 & 自定义 HTML** | ✅ 完整支持（Edge / Chrome） | ✅ 完整支持（Chrome / Edge / Brave / Chromium） |
-| **系统监控数据** | ✅ CPU / GPU / 内存 / 温度 / 磁盘 / 网速 | ✅ CPU / 内存 / 磁盘 / 网速 |
-| **媒体会话 & 音频频谱** | ✅ 支持 | ⏳ 暂仅 Windows |
-| **电脑端双旋钮映射** | ✅ 支持 | ⏳ 暂仅 Windows |
-| **一键刷屏幕固件** | ✅ `tools/patch_screen.ps1` | ⏳ 建议在 Windows 下刷写 |
+| **实时屏幕页面 & 自定义 HTML** | ✅ 桌面端内置渲染 | ✅ 桌面端内置渲染 |
+| **系统监控数据** | ✅ CPU / GPU / 内存 / 温度 / 磁盘 / 网速 | ✅ CPU / GPU / 内存 / 磁盘 / 网速、热状态和设备公开的温度 |
+| **媒体会话 & 音频频谱** | ✅ 支持 | Apple Music / Spotify、本机 `POST /api/media/now-playing`；macOS 14.2+ Core Audio Tap 24 段频谱 |
+| **电脑端双旋钮映射** | ✅ 支持 | 固件转动、本机手势映射及可还原 VIA 增强模式 |
+| **一键刷屏幕固件** | ✅ `tools/patch_screen.ps1` | 桌面端或 `python3 -B tools/patch_screen.py`（原生 USB DFU，已用模拟设备验证） |
 
 ---
 
@@ -158,16 +160,21 @@ sdk\.venv\Scripts\python tools\build_app.py
 ### macOS（Apple Silicon arm64）
 
 ```bash
-uv venv --python 3.12 sdk/.venv
-uv pip install --python sdk/.venv/bin/python -e 'sdk[widgets,check,test]'
-(cd app && npm install)
+./setup.sh --skip-device   # 安装 SDK、原生 Helper 和桌面依赖，跳过 USB 检查
+npm --prefix app start     # 连接键盘
+npm --prefix app run fake  # 模拟设备
+sdk/.venv/bin/neos75ctl status --json
 sdk/.venv/bin/python tools/ci_check.py
-sdk/.venv/bin/python tools/build_app.py   # -> app/dist/Neos75Screen-<版本>-arm64.dmg
+sdk/.venv/bin/python tools/build_app.py --prebuilt-dir /path/to/prebuilt
 ```
+
+`./setup.sh` 默认做只读连接检查。`--skip-app` 跳过 npm 和字体。构建 Helper 需要 Xcode 命令行工具；打包独立 Python 需要 uv。
+
+预编译目录可从 Windows 或 macOS 构建产物的 `resources/flasher/prebuilt/` 取得，须包含两个受支持构建的完整补丁。也可安装 Arm GNU 14.3.Rel1，省略 `--prebuilt-dir` 以在本机编译。
 
 ### CLI 与本地 HTTP API
 - **服务 CLI（`--json`）**：`sdk/.venv/Scripts/neos75ctl status --json`（完整指令与自定义页面写作参考见 [`.claude/skills/neos75-screen/SKILL.md`](.claude/skills/neos75-screen/SKILL.md) 与 [`reference.md`](.claude/skills/neos75-screen/reference.md)）。
-- **本地 HTTP / SSE API**：仅监听 `127.0.0.1:47575`（随机 Token 存于 `%APPDATA%\neos75screen\service.json`），详见 [`sdk/src/neos75screen/service/API.md`](sdk/src/neos75screen/service/API.md) 与 [`sdk/README.md`](sdk/README.md)。
+- **本地 HTTP / SSE API**：仅监听 `127.0.0.1:47575`（Token 存于 Windows 的 `%APPDATA%\neos75screen\service.json` 或 macOS 的 `~/Library/Application Support/neos75screen/service.json`），详见 [`sdk/src/neos75screen/service/API.md`](sdk/src/neos75screen/service/API.md) 与 [`sdk/README.md`](sdk/README.md)。
 
 ---
 

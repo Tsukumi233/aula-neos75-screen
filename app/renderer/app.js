@@ -517,6 +517,7 @@ async function reloadStatus() {
   const s = await api("GET", "/api/status").catch(() => null);
   if (!s) return;
   S.status = s;
+  renderMacPermissions();
   if (JSON.stringify(s.pages) !== JSON.stringify(S.pages)) { S.pages = s.pages; renderCycle(); renderLibrary(); }
   renderStatus();
 }
@@ -1317,7 +1318,117 @@ async function runUpdateCheck({ force = false, quiet = false } = {}) {
 }
 
 // --- settings and log ------------------------------------------------------------------------------------
+const MAC_PERMISSIONS = [
+  ["audio_capture", "系统音频采集", "读取系统输出，为频谱页生成 24 段实时频谱。"],
+  ["input_monitoring", "输入监控", "识别音量旋钮和双旋钮的按下手势。"],
+  ["accessibility", "辅助功能", "发送自定义快捷键，或按需拦截系统媒体键。"],
+  ["automation", "自动化", "从正在运行的 Apple Music 或 Spotify 读取曲目。"],
+];
+
+function privacyButton(pane, title) {
+  const button = el("button", "pill ghost", title);
+  button.type = "button";
+  button.onclick = () => act(async () => {
+    const result = await window.neos.openSystemSettings(pane);
+    if (!result.ok) throw new Error(result.error);
+  });
+  return button;
+}
+
+function macRuntimeState(pane, probe, providers) {
+  const media = providers?.media, audio = providers?.audio;
+  const states = { starting: "正在启动", switching: "正在切换输出设备", stopped: "已停止",
+    permission_denied: "系统拒绝访问", device_error: "设备读取失败", unavailable: "服务不可用",
+    unsupported: "当前系统不支持", not_running: "播放器未运行" };
+  if (pane === "automation" && media?.state === "ok" && media.source) {
+    if (media.source === "com.apple.Music") return "Apple Music";
+    if (media.source === "com.spotify.client") return "Spotify";
+    return media.source;
+  }
+  if (!probe.helperReady) return "Helper 未就绪";
+  if (pane === "input_monitoring") return probe.knobHelper ? "屏幕旋钮固件转动免权限" : "旋钮监听不可用";
+  if (pane === "accessibility") return probe.permissions?.post_events ? "可发送快捷键" : "快捷键发送未就绪";
+  if (providers?.mac_helper_ready === false) return "服务未找到 Helper";
+  if (pane === "automation") return states[media?.native_state] || "Apple Music / Spotify";
+  if (!probe.coreAudioTapSupported) return "需要 macOS 14.2 或更高版本";
+  if (audio?.state === "running") return "24 段频谱运行中";
+  if (audio?.state === "idle") return "待机（切到频谱页时启动）";
+  return states[audio?.state] || audio?.state || "等待服务状态";
+}
+
+let macProbe = null, macProviderTimer = null, macProviderRequest = null;
+function refreshMacProviders() {
+  if (S.view !== "settings" || document.hidden || !S.base) return;
+  if (macProviderRequest) return macProviderRequest;
+  macProviderRequest = api("GET", "/api/status").then(status => {
+    if (S.status) S.status.providers = status.providers;
+    else S.status = status;
+  }).catch(() => {
+    if (S.status) S.status.providers = null;
+  }).finally(() => {
+    macProviderRequest = null;
+    renderMacPermissions();
+  });
+  return macProviderRequest;
+}
+
+function renderMacPermissions() {
+  if (!macProbe || S.view !== "settings") return;
+  const list = $("#s-mac-perms");
+  const providers = S.status?.providers;
+  for (const [pane, title, purpose] of MAC_PERMISSIONS) {
+    let row = list.querySelector(`[data-pane="${pane}"]`);
+    if (!row) {
+      row = el("div", "mac-perm-row");
+      row.dataset.pane = pane;
+      const copy = el("div", null, title);
+      copy.append(el("small", null, purpose));
+      const states = el("div", "mac-states");
+      states.append(el("span", "mac-state"), el("span", "mac-state"));
+      const button = privacyButton(pane, "前往系统设置");
+      button.setAttribute("aria-label", `前往系统设置：${title}`);
+      row.append(copy, states, button);
+      list.append(row);
+    }
+    let permission = macProbe.permissions?.[pane];
+    if (pane === "audio_capture" && providers?.audio?.state === "running") permission = true;
+    if (pane === "audio_capture" && providers?.audio?.state === "permission_denied") permission = false;
+    // Apple Events consent is per player. External now-playing data proves no native grant.
+    if (pane === "automation" && providers?.media?.native_state === "permission_denied") permission = false;
+    if (pane === "automation" && providers?.media?.native_state === "ok" &&
+        ["com.apple.Music", "com.spotify.client"].includes(providers.media.source)) permission = true;
+    const label = permission === true ? "已授权" : permission === false ? "未授权"
+      : macProbe.helperReady && (pane === "automation" || permission === "prompt_on_use") ? "首次使用时由系统提示" : "状态未知";
+    const [system, runtime] = row.querySelectorAll(".mac-state");
+    system.className = "mac-state" + (permission === true ? " good" : permission === false ? " warn" : "");
+    const grant = `系统 · ${label}${pane === "automation" && typeof permission === "boolean" ? "（对应播放器）" : ""}`;
+    const feature = `功能 · ${macRuntimeState(pane, macProbe, providers)}`;
+    if (system.textContent !== grant) system.textContent = grant;
+    if (runtime.textContent !== feature) runtime.textContent = feature;
+    runtime.title = macProbe.error || "";
+  }
+}
+
+async function refreshMacPermissions() {
+  if (window.neos?.platform !== "darwin") return;
+  $("#s-mac-panel").classList.remove("hidden");
+  const refresh = $("#s-mac-refresh");
+  if (refresh.disabled) return;
+  refresh.disabled = true;
+  refresh.textContent = "正在刷新…";
+  try {
+    const [probe] = await Promise.all([window.neos.platformCapabilities(), refreshMacProviders()]);
+    macProbe = probe;
+  } catch (e) { macProbe = { helperReady: false, error: errMessage(e) }; }
+  finally {
+    refresh.disabled = false;
+    refresh.textContent = "刷新状态";
+    renderMacPermissions();
+  }
+}
+
 async function openSettings() {
+  void refreshMacPermissions();
   const [settings, appSettings] = await Promise.all([api("GET", "/api/settings"), window.neos.appSettings()]);
   S.appSettings = appSettings;
   if (appSettings.theme && appSettings.theme !== S.themePref) applyTheme(appSettings.theme, { persist: false });
@@ -1377,7 +1488,8 @@ function shortcutFrom(e) {
   else if (/^Numpad\d$/.test(code)) key = `num${code.slice(6)}`;
   else if (/^F\d{1,2}$/.test(code)) key = code.toLowerCase();
   else key = KEY_NAMES[code] || null;
-  const mods = [e.ctrlKey && "ctrl", e.shiftKey && "shift", e.altKey && "alt", e.metaKey && "win"].filter(Boolean);
+  const mods = [e.ctrlKey && "ctrl", e.shiftKey && "shift", e.altKey && "alt",
+    e.metaKey && (window.neos?.platform === "darwin" ? "cmd" : "win")].filter(Boolean);
   if (!key) return null;   // only modifiers so far
   return [...mods, key].join("+");
 }
@@ -1485,15 +1597,9 @@ function renderFirmwareView() {
   let buildInfoText = dev.build ? `当前构建：${dev.build}` : "";
 
   if (probe && !supported) {
-    if (probe.platform === "darwin") {
-      badgeText = "macOS 提示";
-      badgeCls = "warn";
-      descText = "屏幕固件刷写与还原仅需在 Windows 电脑上执行（因为 DFU 驱动与一键工具基于 Windows）。刷完后直接插回 Mac 即可流畅使用全部实时屏幕页面。";
-    } else {
-      badgeText = "暂不支持";
-      badgeCls = "err";
-      descText = probe.error || "当前环境缺少内置刷写组件。";
-    }
+    badgeText = "暂不支持";
+    badgeCls = "err";
+    descText = probe.error || "当前环境缺少内置刷写组件。";
   } else if (sim) {
     badgeText = "模拟设备模式";
     badgeCls = "warn";
@@ -1736,9 +1842,12 @@ function renderFirmwareView() {
     } else {
       addE("编译工具链", probe && probe.toolchain_ready
         ? "已就绪（Arm GNU 14.3.Rel1）"
+        : probe && probe.platform === "darwin" ? "请安装 Arm GNU 14.3.Rel1 工具链或使用内置预编译补丁的安装包"
         : "首次刷写时自动下载并校验 SHA-256（约 250 MB，永久缓存）");
     }
-    if (probe && probe.zadig_bundled) {
+    if (probe && probe.platform === "darwin") {
+      addE("USB DFU 驱动", "macOS 原生免驱（无需 Zadig）");
+    } else if (probe && probe.zadig_bundled) {
       addE("DFU 驱动工具", "已内置离线 Zadig 2.9（已预选 WinUSB，首次刷机免下载）");
     }
     addE("备份目录", (probe && probe.default_backup_dir) || "~/Tools/aula_neos75_backup");
@@ -1993,6 +2102,9 @@ const VIEWS = ["keys", "knobs", "macros", "advanced", "lighting", "performance",
 function showView(name) {
   if (!VIEWS.includes(name)) name = "keys";
   S.view = name;
+  if (macProviderTimer) { clearInterval(macProviderTimer); macProviderTimer = null; }
+  if (name === "settings" && window.neos?.platform === "darwin")
+    macProviderTimer = setInterval(refreshMacProviders, 5000);
   localStorage.setItem("view", name);
   $$(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === name));
   $$(".view").forEach(v => v.classList.toggle("active", v.dataset.view === name));
@@ -2016,6 +2128,7 @@ function connectEvents() {
     switch (e.type) {
       case "status":
         S.status = e;
+        renderMacPermissions();
         S.pages = e.pages;
         renderCycle(); renderLibrary(); renderStatus();
         break;
@@ -2190,6 +2303,10 @@ function wire() {
   $("#s-run").onchange = e => saveSetting({ run_on_start: e.target.checked });
   $("#s-interval").onchange = e => saveSetting({ interval: Number(e.target.value) });
   $("#s-quality").onchange = e => saveSetting({ quality: Number(e.target.value) });
+  $("#s-mac-refresh").onclick = refreshMacPermissions;
+  if (window.neos?.platform === "darwin") window.addEventListener("focus", () => {
+    if (S.view === "settings") void refreshMacPermissions();
+  });
   $("#s-add-dir").onclick = async () => {
     const dir = await window.neos.pickFolder();
     if (!dir) return;

@@ -376,12 +376,12 @@ class Page:
         if self._crash is not None:
             raise self._crash
 
-    def evaluate(self, function: str, arg: object = None) -> object:
+    def evaluate(self, function: str, arg: object = None, timeout: float = 30) -> object:
         """Call a JavaScript function (source text, e.g. "d => d.x + 1") with one JSON argument; returns its
         JSON result (promises are awaited)."""
         expression = f"({function})({json.dumps(arg) if arg is not None else ''})"
         result = self.send("Runtime.evaluate", {"expression": expression, "returnByValue": True,
-                                                "awaitPromise": True})
+                                                "awaitPromise": True}, timeout=timeout)
         if "exceptionDetails" in result:
             details = result["exceptionDetails"]
             text = details.get("exception", {}).get("description") or details.get("text", "error")

@@ -755,6 +755,26 @@ dialog.p5-dialog[open] { display: flex; flex-direction: column; gap: 14px; }
 .view-tools { display: flex; align-items: center; gap: 10px; flex: none; }
 .panel { border: 1px solid var(--line); border-radius: 14px; background: var(--card); padding: 16px 20px; }
 .panel + .panel { margin-top: 16px; }
+.mac-panel.hidden + .panel { margin-top: 0; }
+.mac-panel > p, .knob-enhance p { margin: 6px 0 12px; font-size: 13px; line-height: 1.6; }
+.mac-perm-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: 5px 16px; padding: 13px 0; border-top: 1px solid var(--line); }
+.mac-perm-row > button { grid-column: 2; grid-row: 1 / 3; }
+.mac-perm-row small { display: block; color: var(--dim); margin-top: 3px; }
+.mac-states { display: flex; flex-wrap: wrap; gap: 6px; }
+.mac-state { font-size: 12px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--dim); }
+.mac-state.good { color: var(--green); }
+.mac-state.warn { color: var(--warn); }
+.mac-panel > .mac-tip { border-top: 1px solid var(--line); padding-top: 12px; margin-bottom: 0; }
+.knob-enhance { margin-top: 16px; }
+.knob-enhance .knob-options { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+.knob-enhance label { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; }
+.knob-enhance input { accent-color: var(--accent-border); }
+.knob-diff { padding: 0; list-style: none; font-size: 13px; }
+.knob-diff li { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.knob-advanced { margin-top: 15px; border-top: 1px solid var(--line); padding-top: 12px; }
+.knob-advanced summary { cursor: pointer; color: var(--dim); font-size: 13px; }
+.knob-advanced[open] summary { margin-bottom: 10px; }
 .narrow-panel { max-width: 780px; }
 .narrow-panel .setting:last-child { border-bottom: 0; }
 .empty-state { display: grid; gap: 12px; justify-items: start; padding: 26px; }

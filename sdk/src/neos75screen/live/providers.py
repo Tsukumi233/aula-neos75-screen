@@ -1,115 +1,51 @@
-"""Live data for the screen widgets: system load (psutil, nvidia-smi) and now playing (Windows SMTC).
+"""Cross-platform widget data: system load, now playing, and playback spectrum.
 
 Each provider samples on its own background thread and keeps the latest values, so the render loop never
 waits on a slow source. `snapshot()` returns plain JSON-able dicts.
 """
 from __future__ import annotations
 
-import asyncio
-import ctypes
 import math
 import os
-import shutil
-import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from typing import Protocol
 
-from ._spectrum import SpectrumAnalyzer, WasapiDeviceChanged, WasapiError, WasapiLoopback, unpack_audio_frames
+from .platform_mac import MacAudioCapture, MacMediaSource, MacSystemSensors
+from .platform_win import WindowsMediaSource, WindowsSystemSensors
+from ._spectrum import SpectrumAnalyzer, WasapiDeviceChanged, WasapiLoopback, unpack_audio_frames
 
 
-class _NvmlGpu:
-    """In-process NVIDIA GPU utilization and temperature via NVML (ctypes or pynvml), avoiding a
-    `nvidia-smi` child process (~60 ms) every two seconds."""
+class SystemSensors(Protocol):
+    def read(self) -> dict: ...
+    def close(self) -> None: ...
 
-    class _Utilization(ctypes.Structure):
-        _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
 
-    def __init__(self) -> None:
-        self._lib = None
-        self._handle = None
-        self._pynvml = None
-        if sys.platform == "darwin":
-            return
-        candidates = (
-            ("nvml.dll", r"C:\Windows\System32\nvml.dll", r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll")
-            if sys.platform == "win32"
-            else ("libnvidia-ml.so.1", "libnvidia-ml.so")
-        )
-        for name in candidates:
-            try:
-                lib = ctypes.WinDLL(name) if sys.platform == "win32" else ctypes.CDLL(name)
-                lib.nvmlInit_v2.argtypes = []
-                lib.nvmlInit_v2.restype = ctypes.c_int
-                lib.nvmlShutdown.argtypes = []
-                lib.nvmlShutdown.restype = ctypes.c_int
-                lib.nvmlDeviceGetHandleByIndex_v2.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)]
-                lib.nvmlDeviceGetHandleByIndex_v2.restype = ctypes.c_int
-                lib.nvmlDeviceGetUtilizationRates.argtypes = [ctypes.c_void_p, ctypes.POINTER(self._Utilization)]
-                lib.nvmlDeviceGetUtilizationRates.restype = ctypes.c_int
-                lib.nvmlDeviceGetTemperature.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)]
-                lib.nvmlDeviceGetTemperature.restype = ctypes.c_int
-                if lib.nvmlInit_v2() != 0:
-                    continue
-                handle = ctypes.c_void_p()
-                if lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(handle)) != 0:
-                    lib.nvmlShutdown()
-                    continue
-                self._lib, self._handle = lib, handle
-                return
-            except Exception:  # noqa: BLE001
-                continue
-        try:
-            import pynvml
-            pynvml.nvmlInit()
-            self._handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-            self._pynvml = pynvml
-        except Exception:  # noqa: BLE001
-            self._pynvml = None
+class AudioCapture(Protocol):
+    sample_rate: int
+    channels: int
+    sample_fmt: str
+    device_id: str
 
-    @property
-    def available(self) -> bool:
-        return self._lib is not None or self._pynvml is not None
-
-    def read(self) -> tuple[int, int | None] | None:
-        if self._lib is not None:
-            util = self._Utilization()
-            temp = ctypes.c_uint()
-            if self._lib.nvmlDeviceGetUtilizationRates(self._handle, ctypes.byref(util)) != 0:
-                return None
-            has_temp = self._lib.nvmlDeviceGetTemperature(self._handle, 0, ctypes.byref(temp)) == 0
-            return int(util.gpu), (int(temp.value) if has_temp else None)
-        if self._pynvml is not None:
-            try:
-                u = int(self._pynvml.nvmlDeviceGetUtilizationRates(self._handle).gpu)
-                t = int(self._pynvml.nvmlDeviceGetTemperature(self._handle, 0))
-                return u, t
-            except Exception:  # noqa: BLE001
-                return None
-        return None
-
-    def close(self) -> None:
-        lib, self._lib = self._lib, None
-        if lib is not None:
-            try:
-                lib.nvmlShutdown()
-            except Exception:  # noqa: BLE001
-                pass
+    def read_packets(self) -> list[tuple[bytes | None, int]]: ...
+    def default_device_id(self) -> str | None: ...
 
 
 class SystemProvider:
-    """CPU, memory, system-disk usage, network throughput (psutil) and NVIDIA GPU load/temperature."""
+    """CPU, memory, system-disk usage, network throughput (psutil) and platform GPU/thermal sensors."""
 
     DISK_EVERY_TICKS = 15
 
-    def __init__(self, interval: float = 1.0) -> None:
+    def __init__(self, interval: float = 1.0, sensors: SystemSensors | None = None) -> None:
         import psutil
         self._psutil = psutil
         self._interval = interval
-        self._data: dict = {"cpu": 0, "mem": 0, "disk": 0, "net": 0.0, "gpu": 0, "temp": None}
-        self._nvml = _NvmlGpu()
-        self._nvidia = None if self._nvml.available or sys.platform == "darwin" else shutil.which("nvidia-smi")
-        self._smi_failures = 0
+        self._sensors = sensors or (MacSystemSensors() if sys.platform == "darwin" else WindowsSystemSensors())
+        self._data = {"cpu": 0, "mem": 0, "disk": 0, "net": 0.0, "gpu": None, "temp": None,
+                      "gpu_temp_c": None, "soc_temp_c": None, "temp_source": None, "thermal_state": None}
         try:
             self._disk_root = psutil.disk_partitions()[0].mountpoint
         except Exception:  # noqa: BLE001
@@ -123,26 +59,12 @@ class SystemProvider:
 
     def stop(self) -> None:
         self._stop.set()
-        self._nvml.close()
+        if self._thread.is_alive():
+            self._thread.join()
+        self._sensors.close()
 
     def snapshot(self) -> dict:
         return dict(self._data)
-
-    def _gpu(self) -> tuple[int, int | None]:
-        reading = self._nvml.read()
-        if reading is not None:
-            return reading
-        if not self._nvidia or self._smi_failures >= 3:
-            return self._data.get("gpu", 0), self._data.get("temp")
-        try:
-            out = subprocess.run([self._nvidia, "--query-gpu=utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits"],
-                                 capture_output=True, text=True, timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            util, temp = (round(float(x)) for x in out.stdout.strip().splitlines()[0].split(","))
-            self._smi_failures = 0
-            return util, temp
-        except Exception:  # noqa: BLE001 - a missing or busy driver just leaves the last value
-            self._smi_failures += 1
-            return self._data.get("gpu", 0), self._data.get("temp")
 
     def _run(self) -> None:
         ps = self._psutil
@@ -153,8 +75,7 @@ class SystemProvider:
         except OSError:
             disk = 0
         self._data["disk"] = disk
-        gpu, temp = self._gpu()
-        self._data["gpu"], self._data["temp"] = gpu, temp
+        self._data.update(self._sensors.read())
         tick = 1
         while not self._stop.wait(self._interval):
             now = time.monotonic()
@@ -169,77 +90,116 @@ class SystemProvider:
             data = {"cpu": round(ps.cpu_percent(None)), "mem": round(ps.virtual_memory().percent),
                     "disk": disk, "net": round(rate, 1)}
             if tick % 2 == 0:
-                data["gpu"], data["temp"] = self._gpu()
+                data.update(self._sensors.read())
             tick += 1
             self._data.update(data)
 
 
-class MediaProvider:
-    """Now playing from Windows' System Media Transport Controls (what the volume flyout shows).
-
-    Some players (e.g. NetEase Cloud Music) report title and artist but no timeline; then the position is
-    counted locally while the session reports Playing, and the duration is unknown (0)."""
-
-    PLAYING = 4
-
+class MediaClock:
+    """One source's last sample and its monotonic playback position, shared by all platforms."""
     EMPTY = {"title": "", "artist": "", "album": "", "playing": False, "pos": 0.0, "dur": 0.0,
              "app": "", "has_media": False}
 
-    def __init__(self, interval: float = 1.0) -> None:
-        self._interval = interval
-        self._data = self.EMPTY.copy()
-        self._key = None
-        self._local_pos = 0.0
-        self._last = time.monotonic()
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=lambda: asyncio.run(self._run()), name="neos75-media", daemon=True)
+    def __init__(self, now=time.monotonic, ttl=None):
+        self._now = now
+        self._ttl = ttl
+        self._lock = threading.Lock()
+        self._data = {}
+        self._at = 0.0
 
-    def start(self) -> MediaProvider:
-        if sys.platform == "win32":
+    def _snapshot(self, now):
+        if not self._data or (self._ttl is not None and now - self._at >= self._ttl):
+            self._data = {}
+            return self.EMPTY.copy()
+        row = self._data.copy()
+        if row["playing"]:
+            row["pos"] += now - self._at
+        if row["dur"]:
+            row["pos"] = min(row["pos"], row["dur"])
+        return row
+
+    def snapshot(self):
+        with self._lock:
+            return self._snapshot(self._now())
+
+    def update(self, row):
+        with self._lock:
+            if row is None:
+                self._data = {}
+                return
+            now = self._now()
+            previous = self._snapshot(now)
+            data = {k: row.get(k, "") for k in ("title", "artist", "album", "app", "source")}
+            same = all(data[k] == previous.get(k) for k in ("app", "source", "title", "artist", "album"))
+            pos = row.get("pos")
+            data.update(has_media=True, playing=row.get("playing", False), dur=row.get("dur", 0),
+                        pos=(previous["pos"] if same else 0.0) if pos is None else pos)
+            self._data, self._at = data, now
+
+
+class ExternalMedia(MediaClock):
+    def __init__(self, now=time.monotonic):
+        super().__init__(now, ttl=15)
+
+    def push(self, row):
+        if not isinstance(row, dict):
+            raise ValueError("曲目信息必须是 JSON 对象")
+        for key in ("title", "artist", "album", "app", "source"):
+            if key in row and not isinstance(row[key], str):
+                raise ValueError(f"{key} 必须是字符串")
+        if not row.get("title") and not row.get("artist"):
+            raise ValueError("缺少 title 或 artist")
+        if "playing" in row and not isinstance(row["playing"], bool):
+            raise ValueError("playing 必须是布尔值")
+        for key in ("pos", "dur"):
+            if key in row and (type(row[key]) not in (int, float) or not 0 <= row[key] < math.inf):
+                raise ValueError(f"{key} 必须是非负有限秒数")
+        self.update({"source": "external", **row})
+
+
+class MediaProvider:
+    def __init__(self, interval=1.0, *, external=None, now=time.monotonic):
+        self.external = external if external is not None else ExternalMedia(now)
+        self._native = MediaClock(now)
+        self._state = "idle"
+        self._interval = interval
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="neos75-media", daemon=True)
+
+    def start(self):
+        if sys.platform in ("win32", "darwin"):
             self._thread.start()
         return self
 
-    def stop(self) -> None:
+    def stop(self):
         self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=3)
 
-    def snapshot(self) -> dict:
-        data = dict(self._data)
-        if data["playing"] and not data["dur"]:
-            data["pos"] = self._local_pos + (time.monotonic() - self._last)
-        return data
+    def snapshot(self):
+        row = self.external.snapshot()
+        return row if row["has_media"] else self._native.snapshot()
 
-    async def _run(self) -> None:
-        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
-        manager = await Manager.request_async()
+    @property
+    def status(self):
+        row = self.external.snapshot()
+        return {"state": "ok" if row["has_media"] else self._state, "native_state": self._state,
+                "source": row.get("source") if row["has_media"] else self._native.snapshot().get("source")}
+
+    def _publish(self, row, state):
+        self._native.update(row)
+        self._state = state
+
+    def _run(self):
+        source = MacMediaSource() if sys.platform == "darwin" else WindowsMediaSource()
         while not self._stop.is_set():
             try:
-                await self._sample(manager)
-            except Exception:  # noqa: BLE001 - players come and go; keep the last good values
-                pass
-            await asyncio.sleep(self._interval)
-
-    async def _sample(self, manager) -> None:  # noqa: ANN001
-        session = manager.get_current_session()
-        now = time.monotonic()
-        if session is None:
-            self._data = self.EMPTY.copy()
-            self._key = None
-            self._local_pos = 0.0
-            self._last = now
-            return
-        props = await session.try_get_media_properties_async()
-        timeline = session.get_timeline_properties()
-        playing = session.get_playback_info().playback_status == self.PLAYING
-        key = (props.title, props.artist)
-        if key != self._key:  # new track: restart the local clock
-            self._key, self._local_pos = key, 0.0
-        elif self._data["playing"]:
-            self._local_pos += now - self._last
-        self._last = now
-        dur = timeline.end_time.total_seconds() if timeline.end_time else 0.0
-        pos = timeline.position.total_seconds() if dur else self._local_pos
-        self._data.update(title=props.title or "", artist=props.artist or "", album=props.album_title or "",
-                          playing=playing, pos=pos, dur=dur, app=session.source_app_user_model_id or "", has_media=True)
+                source.run(self._stop, self._interval, self._publish)
+            except (FileNotFoundError, ImportError):
+                self._publish(None, "unavailable")
+            except Exception:
+                self._publish(None, "device_error")
+            self._stop.wait(2)
 
 
 class AudioLevelProvider:
@@ -322,7 +282,7 @@ class AudioLevelProvider:
 
 
 class SpectrumProvider:
-    """Real spectrum of what the default playback device plays: WASAPI loopback capture (pure ctypes COM),
+    """Real spectrum of the default playback device using the platform capture adapter,
     Hann window, 2048-point pure-Python radix-4 real FFT, `BANDS` log-spaced bands from 60 Hz to 16 kHz in
     dBFS, mapped from `FLOOR_DB`..`TOP_DB` to 0..1 (`spec`). Bars rise at once and fall with a 0.2 s time
     constant, like a hi-fi analyser. From the same capture, the output peak per channel `lvl_l`, `lvl_r`
@@ -339,7 +299,12 @@ class SpectrumProvider:
     DEVICE_CHECK_S = 2.0
     RETRY_S = 2.0
 
-    def __init__(self) -> None:
+    def __init__(self, capture_factory: Callable[[], AbstractContextManager[AudioCapture]] | None = None) -> None:
+        self._capture_factory = capture_factory or (MacAudioCapture if sys.platform == "darwin" else WasapiLoopback)
+        self._enabled = capture_factory is not None or sys.platform in ("darwin", "win32")
+        self._backend = "core_audio_tap" if sys.platform == "darwin" else "wasapi"
+        self._state, self._error = "idle", None
+        self._signal_at = float("-inf")
         self._bands = [0.0] * self.BANDS
         self._shown = [0.0] * self.BANDS
         self._peak = [0.0, 0.0]
@@ -350,12 +315,19 @@ class SpectrumProvider:
         self._thread = threading.Thread(target=self._run, name="neos75-spectrum", daemon=True)
 
     def start(self) -> SpectrumProvider:
-        if sys.platform == "win32":
+        if self._enabled:
             self._thread.start()
         return self
 
     def stop(self) -> None:
         self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join()
+
+    @property
+    def status(self):
+        return {"backend": self._backend, "state": self._state, "error": self._error,
+                "signal_active": self._state == "running" and time.monotonic() - self._signal_at < 0.3}
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -374,19 +346,23 @@ class SpectrumProvider:
         while not self._stop.is_set():
             switched = False
             try:
-                with WasapiLoopback() as cap:
-                    analyzer = SpectrumAnalyzer(
-                        rate=cap.sample_rate,
-                        size=self.SIZE,
-                        bands=self.BANDS,
-                        floor_db=self.FLOOR_DB,
-                        top_db=self.TOP_DB,
-                    )
+                self._state = "starting"
+                with self._capture_factory() as cap:
+                    analyzer = None
+                    last_format = None
                     last_dev_check = time.monotonic()
                     last_packet = last_dev_check
                     while not self._stop.wait(self.POLL_S):
                         packets = cap.read_packets()
                         now = time.monotonic()
+                        fmt = (cap.sample_rate, cap.channels, cap.device_id, getattr(cap, "generation", 0))
+                        if cap.sample_rate and fmt != last_format:
+                            last_format = fmt
+                            analyzer = SpectrumAnalyzer(rate=cap.sample_rate, size=self.SIZE, bands=self.BANDS,
+                                                        floor_db=self.FLOOR_DB, top_db=self.TOP_DB)
+                            self._state, self._error = "running", None
+                        if analyzer is None:
+                            continue
                         if packets:
                             last_packet = now
                             peak_l = 0.0
@@ -407,6 +383,8 @@ class SpectrumProvider:
                                         merged = level
                                     else:
                                         merged = [a if a >= b else b for a, b in zip(merged, level)]
+                            if max(peak_l, peak_r) > 0.01:
+                                self._signal_at = now
                             if merged is not None or peak_l > 0.0 or peak_r > 0.0:
                                 with self._lock:
                                     if merged is not None:
@@ -424,9 +402,14 @@ class SpectrumProvider:
                             if cur_id and cap.device_id and cur_id != cap.device_id:
                                 switched = True
                                 break
-            except (WasapiDeviceChanged, WasapiError):
-                pass
-            except Exception:  # noqa: BLE001 - missing audio subsystem or transient COM error: stay silent and retry
-                pass
+            except WasapiDeviceChanged as exc:
+                self._state, self._error = "switching", str(exc)
+                switched = True
+            except Exception as exc:
+                self._state = getattr(exc, "code", "unavailable" if isinstance(exc, FileNotFoundError) else "device_error")
+                self._error = str(exc)
+                if self._state in ("unsupported", "permission_denied"):
+                    return
             if not switched and self._stop.wait(self.RETRY_S):
                 break
+        self._state = "stopped"

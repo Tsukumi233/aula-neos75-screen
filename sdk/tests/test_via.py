@@ -233,3 +233,15 @@ def test_state_reuses_keymap_and_macro_info_without_duplicate_hid_reads(tmp_path
     assert get_key_calls == 0  # press keycodes came from the already-read keymap buffer
     assert macro_count_calls == 1  # macro_bytes reused macro_info's size
     assert state["encoders"][0][0]["press"] == 0xA8
+
+
+def test_open_carries_enumerated_serial(monkeypatch, fake):
+    import qmk_via_api
+    from types import SimpleNamespace
+
+    device = SimpleNamespace(serial_number="test-unit")
+    monkeypatch.setattr(via, "find", lambda: [via.Found(device, 0x1EA7, 0x4884, "wired")])
+    monkeypatch.setattr(qmk_via_api, "KeyboardApi", SimpleNamespace(from_device=lambda dev, timeout: fake))
+    kb = via.Keyboard.open()
+    assert (kb.connection, kb.serial) == ("wired", "test-unit")
+    kb.close()

@@ -82,7 +82,13 @@
       "category": "public.app-category.utilities",
       "compression": "normal",
       "icon": "build/icon.icns",
-      "identity": "-"
+      "identity": "-",
+      "entitlements": "mac-entitlements.plist",
+      "entitlementsInherit": "mac-entitlements.plist",
+      "extendInfo": {
+        "NSAudioCaptureUsageDescription": "采集当前系统播放声音，用于在键盘屏幕上实时显示频谱和左右声道电平。",
+        "NSAppleEventsUsageDescription": "读取已打开的 Apple Music 或 Spotify 的曲目、播放状态与进度，用于键盘屏幕的正在播放页面。"
+      }
     },
     "win": {
       "target": "nsis",

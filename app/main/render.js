@@ -1,0 +1,278 @@
+// Private loopback HTTP interface for neos75d. Widget windows never receive IPC or bridge credentials.
+const http = require("node:http");
+const { randomBytes, randomUUID, timingSafeEqual } = require("node:crypto");
+
+const partition = "neos75-widget-render";
+const capabilities = { bgra: true, png: true, cdp: true, events: true };
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** @param {string} value */
+function allowedNavigation(value) {
+  if (value === "about:blank") return true;
+  try {
+    const url = new URL(value);
+    return url.protocol === "file:" ||
+      (url.protocol === "http:" && url.hostname === "127.0.0.1" && !!url.port && !url.username && !url.password);
+  } catch {
+    return false;
+  }
+}
+
+/** @param {Electron.Session} session */
+function isolateSession(session, bridgeOrigin) {
+  session.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
+  session.setPermissionCheckHandler(() => false);
+  session.setDevicePermissionHandler(() => false);
+  session.setDisplayMediaRequestHandler((_request, answer) => answer({}));
+  session.on("will-download", event => event.preventDefault());
+  session.webRequest.onBeforeRequest((details, answer) => {
+    const url = new URL(details.url);
+    let cancel = url.origin === bridgeOrigin || (details.resourceType === "mainFrame" && !allowedNavigation(details.url));
+    if (url.protocol === "file:") {
+      try { cancel ||= /\/service\.json$/i.test(decodeURIComponent(url.pathname)); }
+      catch { cancel = true; }
+    }
+    answer({ cancel });
+  });
+}
+
+/**
+ * Reduce a captured Retina representation to exactly the requested number of physical pixels.
+ * @param {Electron.NativeImage} image
+ * @param {number} width
+ * @param {number} height
+ * @param {"bgra" | "png"} format
+ * @param {typeof Electron.nativeImage} nativeImage
+ */
+function captureBytes(image, width, height, format, nativeImage) {
+  const [scaleFactor = 1] = image.getScaleFactors();
+  const size = image.getSize(scaleFactor);
+  const bitmap = image.toBitmap({ scaleFactor });
+  // Electron versions report either DIP or representation dimensions. Validate against the actual pixels.
+  let w = size.width, h = size.height;
+  if (w * h * 4 !== bitmap.length) {
+    w = Math.round(w * scaleFactor);
+    h = Math.round(h * scaleFactor);
+  }
+  if (!w || !h || w * h * 4 !== bitmap.length) throw new Error("截图像素尺寸无效");
+  if (w === width && h === height) return format === "bgra" ? bitmap : image.toPNG({ scaleFactor });
+  const physical = nativeImage.createFromBitmap(bitmap, { width: w, height: h, scaleFactor: 1 });
+  const resized = physical.resize({ width, height });
+  return format === "bgra" ? resized.toBitmap() : resized.toPNG();
+}
+
+/** @param {Electron.WebContents} contents */
+async function navigate(contents, { url, timeout = 20, allow_pending = false }) {
+  if (!allowedNavigation(url)) throw new HttpError(403, "页面地址不允许");
+  if (!Number.isFinite(timeout) || timeout <= 0) throw new HttpError(400, "导航超时值无效");
+  const expired = Symbol("load timeout");
+  let committed = false, timer;
+  const onCommit = () => { committed = true; };
+  contents.once("did-navigate", onCommit);
+  try {
+    await Promise.race([
+      contents.loadURL(url),
+      new Promise((_resolve, reject) => { timer = setTimeout(() => reject(expired), timeout * 1000); }),
+    ]);
+  } catch (error) {
+    if (error !== expired) throw error;
+    if (allow_pending && committed) {
+      // executeJavaScript waits for the load event. CDP can inspect a parsed page with pending resources.
+      const state = await contents.debugger.sendCommand("Runtime.evaluate", {
+        expression: "document.readyState !== 'loading' && !!document.body", returnByValue: true,
+      });
+      if (state.result.value === true) return;
+    }
+    throw new HttpError(408, "页面加载超时");
+  } finally {
+    contents.off("did-navigate", onCommit);
+    clearTimeout(timer);
+  }
+}
+
+/** @param {http.IncomingMessage} req */
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 16 * 1024 * 1024) throw new HttpError(413, "请求过大");
+    chunks.push(chunk);
+  }
+  try {
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    if (body && typeof body === "object" && !Array.isArray(body)) return body;
+  } catch { /* malformed request */ }
+  throw new HttpError(400, "无效的 JSON 对象");
+}
+
+/**
+ * @param {{BrowserWindow: typeof Electron.BrowserWindow, nativeImage: typeof Electron.nativeImage,
+ *          createServer?: typeof http.createServer}} deps
+ * @returns {Promise<RenderBridge>}
+ */
+async function startRenderBridge({ BrowserWindow, nativeImage, createServer = http.createServer }) {
+  const token = randomBytes(32).toString("hex");
+  const expected = Buffer.from(token);
+  const pages = new Map();
+  const sessions = new WeakSet();
+  let host = "";
+  let closing = false;
+
+  let generation = 0;
+  function clearPages() {
+    generation++;
+    for (const { win } of pages.values()) win.destroy();
+  }
+
+  async function createPage({ width = 480, height = 360, scale = 1 }) {
+    if (![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 4096) ||
+        !Number.isFinite(scale) || scale <= 0 || scale > 4) throw new HttpError(400, "页面尺寸无效");
+    const win = new BrowserWindow({
+      width, height, show: false, useContentSize: true,
+      webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false,
+        backgroundThrottling: false, webSecurity: true, partition },
+    });
+    const wc = win.webContents;
+    const id = randomUUID();
+    /** @type {Set<http.ServerResponse>} */
+    const streams = new Set();
+    const page = { win, streams, width, height };
+    pages.set(id, page);
+    win.once("closed", () => {
+      for (const stream of streams) stream.end();
+      streams.clear();
+      pages.delete(id);
+    });
+    function emit(method, params) {
+      const event = "data: " + JSON.stringify({ method, params }) + "\n\n";
+      for (const stream of streams) stream.write(event);
+    }
+    try {
+      if (!sessions.has(wc.session)) {
+        isolateSession(wc.session, "http://" + host);
+        sessions.add(wc.session);
+      }
+      wc.setAudioMuted(true);
+      wc.setWindowOpenHandler(() => ({ action: "deny" }));
+      wc.on("will-navigate", event => { if (!allowedNavigation(event.url)) event.preventDefault(); });
+      wc.on("will-redirect", event => { if (event.isMainFrame && !allowedNavigation(event.url)) event.preventDefault(); });
+      wc.on("render-process-gone", (_event, details) => emit("Inspector.targetCrashed", details));
+      const debug = wc.debugger;
+      debug.on("message", (_event, method, params) => emit(method, params));
+      debug.attach("1.3");
+      await wc.loadURL("about:blank");
+      await debug.sendCommand("Page.enable");
+      await debug.sendCommand("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: false });
+      await debug.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+      return { id };
+    } catch (error) {
+      if (!win.isDestroyed()) win.destroy();
+      throw error;
+    }
+  }
+
+  /** @param {http.IncomingMessage} req @param {http.ServerResponse} res */
+  async function handle(req, res) {
+    if (!host || req.headers.host !== host) throw new HttpError(403, "Host 无效");
+    const supplied = Buffer.from(String(req.headers["x-neos75-render-token"] || ""));
+    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new HttpError(401, "未授权");
+    const url = new URL(req.url || "/", "http://" + host);
+    const started = generation;
+    const body = req.method === "POST" ? await readBody(req) : {};
+    if (closing) throw new HttpError(503, "渲染服务正在关闭");
+    if (req.method === "GET" && url.pathname === "/health") return { ok: true, capabilities };
+    if (req.method === "DELETE" && url.pathname === "/pages") {
+      clearPages();
+      return { ok: true };
+    }
+    if (req.method === "POST" && url.pathname === "/pages") {
+      if (started !== generation) throw new HttpError(409, "渲染服务已切换");
+      const result = await createPage(body);
+      if (res.destroyed) pages.get(result.id)?.win.destroy();
+      return result;
+    }
+    const match = /^\/pages\/([^/]+)(?:\/(\w+))?$/.exec(url.pathname);
+    const page = match && pages.get(match[1]);
+    if (!match || !page) throw new HttpError(404, "渲染页面不存在");
+    const wc = page.win.webContents;
+    switch (req.method + " " + (match[2] || "")) {
+      case "DELETE ":
+        page.win.destroy();
+        return { ok: true };
+      case "POST goto":
+        await navigate(wc, body);
+        return { ok: true };
+      case "POST evaluate": {
+        const arg = body.arg == null ? "" : JSON.stringify(body.arg);
+        const result = await wc.debugger.sendCommand("Runtime.evaluate", {
+          expression: "(" + body.function + ")(" + arg + ")", returnByValue: true, awaitPromise: true,
+          timeout: (body.timeout ?? 30) * 1000,
+        });
+        if (result.exceptionDetails) {
+          throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+        }
+        return result.result.value ?? null;
+      }
+      case "POST cdp":
+        if (body.method === "Page.navigate" && !allowedNavigation(body.params?.url)) throw new HttpError(403, "页面地址不允许");
+        return wc.debugger.sendCommand(body.method, body.params || {});
+      case "GET events":
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
+        res.write(": connected\n\n");
+        page.streams.add(res);
+        res.once("close", () => page.streams.delete(res));
+        return;
+      case "GET screenshot": {
+        const format = url.searchParams.get("format");
+        if (format !== "png" && format !== "bgra") throw new HttpError(400, "截图格式无效");
+        const image = await wc.capturePage(undefined, { stayHidden: true });
+        const bytes = captureBytes(image, page.width, page.height, format, nativeImage);
+        res.writeHead(200, { "Content-Type": format === "png" ? "image/png" : "application/octet-stream",
+          "Content-Length": bytes.length });
+        res.end(bytes);
+        return;
+      }
+      default:
+        throw new HttpError(404, "未知渲染操作");
+    }
+  }
+
+  const server = createServer(async (req, res) => {
+    try {
+      const result = await handle(req, res);
+      if (res.headersSent) return;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(result ?? null));
+    } catch (error) {
+      if (!res.headersSent) res.writeHead(error instanceof HttpError ? error.status : 500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => { server.off("error", reject); resolve(undefined); });
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("无法获取渲染端口");
+  host = "127.0.0.1:" + address.port;
+  server.unref();
+  return {
+    url: "http://" + host, token, capabilities, clearPages,
+    close() {
+      if (closing) return;
+      closing = true;
+      server.close();
+      clearPages();
+      server.closeAllConnections();
+    },
+  };
+}
+
+module.exports = { startRenderBridge };
