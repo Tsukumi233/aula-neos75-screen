@@ -40,3 +40,8 @@ design/widgets_preview.png
 # OS / editor noise
 .DS_Store
 Thumbs.db
+
+# Tencent Cloud EdgeOne
+.env
+.edgeone/*
+.tef_dist/*
