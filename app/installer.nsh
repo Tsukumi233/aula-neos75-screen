@@ -8,6 +8,10 @@
 ;
 ; Also migrate legacy user-authored HTML pages from <installDir>\resources\design\custom (used by v1.0-v1.6.1)
 ; into %APPDATA%\neos75screen\design\custom before uninstallOldVersion deletes the old install directory.
+;
+; Also reject ARM64-only installers on non-ARM64 Windows (e.g. Intel/AMD x64): electron-builder's
+; common.nsh does not reject x64 when only APP_ARM64 is defined, causing extractAppPackage.nsh to skip
+; app-arm64.7z and leave only Uninstall Neos75Screen.exe behind.
 
 !macro neos75ResolveDataDir OUTVAR
   ReadEnvStr ${OUTVAR} "NEOS75_HOME"
@@ -70,6 +74,24 @@
   Pop $1
   Pop $0
 !macroend
+
+!ifdef APP_ARM64
+  !ifndef APP_64
+    !ifndef APP_32
+      !macro customInit
+        ${IfNot} ${IsNativeARM64}
+          ${If} ${RunningX64}
+            MessageBox MB_ICONSTOP|MB_OK "此安装包仅适用于 Windows ARM64 设备。$\r$\n$\r$\n检测到当前电脑为 x64（Intel / AMD）架构，请改用 x64 安装包：$\r$\nNeos75Screen-Setup-${VERSION}-x64.exe" /SD IDOK
+          ${Else}
+            MessageBox MB_ICONSTOP|MB_OK "此安装包仅适用于 64 位 Windows ARM64 设备。$\r$\n$\r$\n当前系统不满足架构要求，无法安装。" /SD IDOK
+          ${EndIf}
+          SetErrorLevel 2
+          Quit
+        ${EndIf}
+      !macroend
+    !endif
+  !endif
+!endif
 
 !macro customCheckAppRunning
   nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$$a = if ($$env:APPDATA) { $$env:APPDATA } else { [Environment]::GetFolderPath('ApplicationData') }; $$b = if ($$env:NEOS75_HOME) { $$env:NEOS75_HOME } else { Join-Path $$a 'neos75screen' }; $$f = Join-Path $$b 'flashing.lock'; if (Test-Path -LiteralPath $$f) { try { $$j = Get-Content -LiteralPath $$f -Raw | ConvertFrom-Json; if ($$j.pid -and (Get-Process -Id ([int]$$j.pid) -ErrorAction SilentlyContinue)) { exit 42 } } catch { exit 42 } }; exit 0"`

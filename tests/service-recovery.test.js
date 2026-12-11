@@ -336,6 +336,19 @@ test("installer.nsh writes updating.lock before replacing files and deletes it i
   assert.match(nsh, /!macro customInstall[\s\S]*?!insertmacro neos75RemoveUpdatingLock[\s\S]*?!macroend/);
 });
 
+test("installer.nsh rejects ARM64-only installer on non-ARM64 Windows in customInit", () => {
+  const nsh = fs.readFileSync(path.join(ROOT, "app", "installer.nsh"), "utf8");
+  assert.match(
+    nsh,
+    /!ifdef APP_ARM64[\s\S]*?!ifndef APP_64[\s\S]*?!ifndef APP_32[\s\S]*?!macro customInit[\s\S]*?\$\{IfNot\}\s+\$\{IsNativeARM64\}[\s\S]*?\$\{If\}\s+\$\{RunningX64\}[\s\S]*?Neos75Screen-Setup-\$\{VERSION\}-x64\.exe[\s\S]*?\/SD IDOK[\s\S]*?SetErrorLevel 2[\s\S]*?Quit[\s\S]*?!macroend[\s\S]*?!endif[\s\S]*?!endif[\s\S]*?!endif/,
+  );
+  // Keep CRLF line endings for Windows NSIS scripts per .gitattributes / AGENTS.md
+  const raw = fs.readFileSync(path.join(ROOT, "app", "installer.nsh"));
+  const lfCount = raw.filter(b => b === 0x0a).length;
+  const crlfCount = raw.toString("latin1").split("\r\n").length - 1;
+  assert.equal(lfCount, crlfCount, "app/installer.nsh must use CRLF line endings");
+});
+
 test("renderTitleStatus does not flash 键盘未连接 before status arrives or while keyboard is loading", () => {
   const appJs = fs.readFileSync(path.join(ROOT, "app", "renderer", "app.js"), "utf8");
   const start = appJs.indexOf("function renderTitleStatus()");
