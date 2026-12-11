@@ -193,7 +193,7 @@ test("falls back cleanly to GitHub Releases API when latest.yml is missing from 
         size: 216702163,
       }],
     };
-    vm.runInContext("fetchJsonHttps = async () => release", context);
+    vm.runInContext("fetchJsonHttps = async () => [release]", context);
 
     const res = await handlers.get("check-updates")(null, { force: true });
     assert.equal(res.error, null);
@@ -344,7 +344,7 @@ test("macOS ad-hoc build uses GitHub Releases detection without invoking Squirre
         size: 207000000,
       }],
     };
-    vm.runInContext("fetchJsonHttps = async () => release", context);
+    vm.runInContext("fetchJsonHttps = async () => [release]", context);
 
     const res = await handlers.get("check-updates")(null, { force: true });
     assert.equal(fake.calls.checkForUpdates, 0);
@@ -521,7 +521,7 @@ test("background check failure preserves cached update badge and tray menu, and 
         size: 205000000,
       }],
     };
-    vm.runInContext("fetchJsonHttps = async () => release", context);
+    vm.runInContext("fetchJsonHttps = async () => [release]", context);
     const fb = await handlers.get("check-updates")(null, { force: true });
     assert.equal(fb.error, null);
     assert.equal(fb.engine, "github-api");
@@ -981,11 +981,11 @@ test("GitHub API beta channel picks highest SemVer across prereleases & stable, 
     assert.equal(gradRes.latest, "1.8.0");
     assert.equal(gradRes.isPrerelease, false);
 
-    // 3) Stable channel hits /releases/latest
+    // 3) Stable channel reads platform-filtered releases list and skips prereleases
     handlers.get("set-app-settings")(null, { updateChannel: "stable" });
     const stableRes = await handlers.get("check-updates")(null, { force: true });
-    assert.match(fetchedUrls.at(-1), /\/releases\/latest$/);
-    assert.equal(stableRes.latest, "1.7.6");
+    assert.match(fetchedUrls.at(-1), /\/releases\?per_page=20$/);
+    assert.equal(stableRes.latest, "1.8.0");
     assert.equal(stableRes.isPrerelease, false);
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -1364,7 +1364,7 @@ test("macOS auto mode falls back from api.github.com to mirror API and allows op
         if (url.startsWith("https://api.github.com/")) {
           throw new Error("请求超时");
         }
-        return __release;
+        return [__release];
       };
     `, context);
 
@@ -1374,8 +1374,8 @@ test("macOS auto mode falls back from api.github.com to mirror API and allows op
     assert.equal(res.source, "auto");
     assert.equal(res.resolvedSource, "mirror");
     assert.equal(fetchedUrls.length, 2);
-    assert.equal(fetchedUrls[0], "https://api.github.com/repos/Tsukumi233/aula-neos75-screen/releases/latest");
-    assert.equal(fetchedUrls[1], "https://keyboard.test.invalid/api/v3/repos/Tsukumi233/aula-neos75-screen/releases/latest");
+    assert.equal(fetchedUrls[0], "https://api.github.com/repos/Tsukumi233/aula-neos75-screen/releases?per_page=20");
+    assert.equal(fetchedUrls[1], "https://keyboard.test.invalid/api/v3/repos/Tsukumi233/aula-neos75-screen/releases?per_page=20");
     assert.equal(res.downloadUrl, "https://keyboard.test.invalid/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-1.8.0-arm64.dmg");
     assert.equal(res.releaseUrl, "https://keyboard.test.invalid/?tag=v1.8.0");
 
@@ -1837,7 +1837,7 @@ test("multi-arch updater matches exact CPU architecture on Windows & macOS, pres
         },
       ],
     };
-    vm.runInContext("fetchJsonHttps = async () => __release", macX64.context);
+    vm.runInContext("fetchJsonHttps = async () => [__release]", macX64.context);
 
     const armOnly = await macX64.handlers.get("check-updates")(null, { force: true });
     assert.equal(armOnly.hasUpdate, false);
@@ -1857,5 +1857,251 @@ test("multi-arch updater matches exact CPU architecture on Windows & macOS, pres
     assert.equal(withIntel.downloadUrl, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.0/Neos75Screen-1.8.0-x64.dmg");
   } finally {
     fs.rmSync(macX64.tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("Windows-only and macOS-only releases stay isolated: each OS ignores other-platform releases across stable, beta, and real electron-updater", async () => {
+  const { releaseHasPlatformAssets, selectLatestReleaseFromList, createUpdater } = require(path.join(__dirname, "../app/main/updater"));
+  const { NsisUpdater, CancellationToken } = require(path.join(__dirname, "../app/node_modules/electron-updater"));
+
+  const makeRelease = (tag, { prerelease = false, win = false, mac = false, yml = "latest.yml", body = "" } = {}) => {
+    const ver = tag.replace(/^v/i, "");
+    const assets = [];
+    if (win) {
+      assets.push(
+        { name: `Neos75Screen-Setup-${ver}-x64.exe`, browser_download_url: `https://github.com/Tsukumi233/aula-neos75-screen/releases/download/${tag}/Neos75Screen-Setup-${ver}-x64.exe`, size: 150000000 },
+        { name: `Neos75Screen-Setup-${ver}-arm64.exe`, browser_download_url: `https://github.com/Tsukumi233/aula-neos75-screen/releases/download/${tag}/Neos75Screen-Setup-${ver}-arm64.exe`, size: 145000000 },
+      );
+      if (yml) {
+        assets.push({ name: yml, browser_download_url: `https://github.com/Tsukumi233/aula-neos75-screen/releases/download/${tag}/${yml}`, size: 420 });
+      }
+    }
+    if (mac) {
+      assets.push(
+        { name: `Neos75Screen-${ver}-arm64.dmg`, browser_download_url: `https://github.com/Tsukumi233/aula-neos75-screen/releases/download/${tag}/Neos75Screen-${ver}-arm64.dmg`, size: 170000000 },
+        { name: `Neos75Screen-${ver}-x64.dmg`, browser_download_url: `https://github.com/Tsukumi233/aula-neos75-screen/releases/download/${tag}/Neos75Screen-${ver}-x64.dmg`, size: 176000000 },
+      );
+    }
+    return {
+      tag_name: tag,
+      draft: false,
+      prerelease,
+      published_at: "2026-12-11T10:00:00Z",
+      html_url: `https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/${tag}`,
+      body,
+      assets,
+    };
+  };
+
+  const rel181Dual = makeRelease("v1.8.1", { win: true, mac: true, body: "- 双平台 1.8.1" });
+  const rel182Win = makeRelease("v1.8.2", { win: true, mac: false, body: "- Windows 专项更新" });
+  const rel183Mac = makeRelease("v1.8.3", { win: false, mac: true, body: "- macOS 专项更新" });
+  const rel184WinBeta = makeRelease("v1.8.4-beta.1", { prerelease: true, win: true, mac: false, yml: "beta.yml" });
+  const rel184MacBeta = makeRelease("v1.8.4-beta.2", { prerelease: true, win: false, mac: true });
+
+  // Pure helper checks
+  assert.equal(releaseHasPlatformAssets(rel182Win, { mac: false }), true);
+  assert.equal(releaseHasPlatformAssets(rel182Win, { mac: true }), false);
+  assert.equal(releaseHasPlatformAssets(rel183Mac, { mac: true }), true);
+  assert.equal(releaseHasPlatformAssets(rel183Mac, { mac: false }), false);
+  assert.equal(selectLatestReleaseFromList([rel182Win, rel181Dual], { stableOnly: true, mac: true }).tag_name, "v1.8.1");
+  assert.equal(selectLatestReleaseFromList([rel183Mac, rel182Win, rel181Dual], { stableOnly: true, mac: false }).tag_name, "v1.8.2");
+
+  // 1) Windows-only v1.8.2 + v1.8.4-beta.1 must NOT notify or affect macOS users
+  const macUpToDate = loadMain({ version: "1.8.1", isPackaged: true, platform: "darwin", arch: "arm64" });
+  try {
+    macUpToDate.context.__list = [rel184WinBeta, rel182Win, rel181Dual];
+    vm.runInContext("fetchJsonHttps = async () => __list", macUpToDate.context);
+
+    const stableRes = await macUpToDate.handlers.get("check-updates")(null, { force: true });
+    assert.equal(stableRes.error, null);
+    assert.equal(stableRes.hasUpdate, false);
+    assert.equal(stableRes.assetMissingForArch, false);
+    assert.equal(stableRes.latest, "1.8.1");
+
+    // Even in beta channel, a Windows-only beta does not affect macOS
+    macUpToDate.handlers.get("set-app-settings")(null, { updateChannel: "beta" });
+    const betaRes = await macUpToDate.handlers.get("check-updates")(null, { force: true });
+    assert.equal(betaRes.error, null);
+    assert.equal(betaRes.hasUpdate, false);
+    assert.equal(betaRes.assetMissingForArch, false);
+    assert.equal(betaRes.latest, "1.8.1");
+
+    // If only Windows releases exist in the fetched list, macOS stays cleanly up-to-date without error
+    macUpToDate.context.__list = [rel182Win];
+    macUpToDate.handlers.get("set-app-settings")(null, { updateChannel: "stable" });
+    const winOnlyListRes = await macUpToDate.handlers.get("check-updates")(null, { force: true });
+    assert.equal(winOnlyListRes.error, null);
+    assert.equal(winOnlyListRes.hasUpdate, false);
+    assert.equal(winOnlyListRes.assetMissingForArch, false);
+    assert.equal(winOnlyListRes.latest, "1.8.1");
+  } finally {
+    fs.rmSync(macUpToDate.tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // 2) macOS lagging on v1.8.0 still upgrades to v1.8.1 even after Windows-only v1.8.2 ships,
+  //    and paginates to page=2 when page 1 has 20 Windows-only releases
+  const macLag = loadMain({ version: "1.8.0", isPackaged: true, platform: "darwin", arch: "arm64" });
+  try {
+    const page1 = Array.from({ length: 20 }, (_, i) => makeRelease(`v1.8.${21 - i}`, { win: true, mac: false }));
+    const seenUrls = [];
+    macLag.context.__seen = seenUrls;
+    macLag.context.__page1 = page1;
+    macLag.context.__page2 = [rel181Dual];
+    vm.runInContext(`
+      fetchJsonHttps = async url => {
+        __seen.push(url);
+        return url.includes("&page=2") ? __page2 : __page1;
+      };
+    `, macLag.context);
+
+    const res = await macLag.handlers.get("check-updates")(null, { force: true });
+    assert.equal(res.error, null);
+    assert.equal(res.hasUpdate, true);
+    assert.equal(res.latest, "1.8.1");
+    assert.equal(res.assetName, "Neos75Screen-1.8.1-arm64.dmg");
+    assert.equal(seenUrls.length, 2);
+    assert.match(seenUrls[1], /page=2/);
+  } finally {
+    fs.rmSync(macLag.tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // 3) Reverse direction with REAL electron-updater NsisUpdater:
+  //    GitHub Latest is macOS-only v1.8.3 (no latest.yml), while Windows has v1.8.2 (with latest.yml)
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "neos75-real-eu-split-"));
+  try {
+    fs.writeFileSync(
+      path.join(tempRoot, "app-update.yml"),
+      "provider: github\nowner: Tsukumi233\nrepo: aula-neos75-screen\n",
+      "utf8",
+    );
+    const requestedUrls = [];
+    const makeRealAu = currentVer => {
+      const fakeAppAdapter = {
+        version: currentVer,
+        name: "neos75-screen-app",
+        isPackaged: true,
+        appUpdateConfigPath: path.join(tempRoot, "app-update.yml"),
+        userDataPath: tempRoot,
+        baseCachePath: tempRoot,
+        whenReady: () => Promise.resolve(),
+        onQuit() {},
+        quit() {},
+      };
+      const au = new NsisUpdater(null, fakeAppAdapter);
+      au._testOnlyOptions = { platform: "win32", isUseDifferentialDownload: true };
+      au.httpExecutor = {
+        async request(opts) {
+          const href = `${opts.protocol || "https:"}//${opts.hostname}${opts.path}`;
+          requestedUrls.push(href);
+          if (opts.path.endsWith("/releases.atom")) {
+            return `<?xml version="1.0" encoding="UTF-8"?><feed><entry><title>v1.8.3</title><link href="https://github.com/Tsukumi233/aula-neos75-screen/releases/tag/v1.8.3"/><content>macOS only</content></entry></feed>`;
+          }
+          if (opts.path.endsWith("/releases/latest")) {
+            return JSON.stringify({ tag_name: "v1.8.3" });
+          }
+          if (opts.path.includes("/releases/download/v1.8.3/latest.yml")) {
+            const { HttpError } = require(path.join(__dirname, "../app/node_modules/builder-util-runtime"));
+            throw new HttpError(404, "Not Found");
+          }
+          if (opts.path.includes("/releases/download/v1.8.2/latest.yml")) {
+            return [
+              "version: 1.8.2",
+              "files:",
+              "  - url: Neos75Screen-Setup-1.8.2-x64.exe",
+              "    sha512: WWWW",
+              "    size: 150000000",
+              "  - url: Neos75Screen-Setup-1.8.2-arm64.exe",
+              "    sha512: AAAA",
+              "    size: 145000000",
+              "path: Neos75Screen-Setup-1.8.2-x64.exe",
+              "sha512: WWWW",
+              "releaseDate: '2026-12-11T10:00:00.000Z'",
+            ].join("\n");
+          }
+          throw new Error(`Unexpected request: ${href}`);
+        },
+      };
+      return au;
+    };
+
+    // 3a) Windows already on v1.8.2: macOS-only v1.8.3 (stable) and v1.8.4-beta.2 (beta) cause zero notice / zero error
+    let currentChannel = "stable";
+    const au182 = makeRealAu("1.8.2");
+    const upd182 = createUpdater({
+      app: { getVersion: () => "1.8.2" },
+      fs,
+      path,
+      https: require("node:https"),
+      processObj: { arch: "x64", env: {}, resourcesPath: tempRoot },
+      WINDOWS: true,
+      MAC: false,
+      PACKAGED: true,
+      FAKE: false,
+      SHOTS: null,
+      dataDir: () => tempRoot,
+      isFirmwareLockActive: () => false,
+      stopService: async () => {},
+      getWindow: () => null,
+      setQuitting: () => {},
+      getUpdateChannel: () => currentChannel,
+      getUpdateSource: () => "github",
+      callFetchJsonHttps: async () => [rel184MacBeta, rel183Mac, rel182Win, rel181Dual],
+      loadAutoUpdater: () => ({ autoUpdater: au182, CancellationToken }),
+    });
+    const winStableSame = await upd182.checkForUpdates({ force: true });
+    assert.equal(winStableSame.error, null);
+    assert.equal(winStableSame.hasUpdate, false);
+    assert.equal(winStableSame.assetMissingForArch, false);
+    assert.equal(winStableSame.latest, "1.8.2");
+
+    currentChannel = "beta";
+    const winBetaSame = await upd182.checkForUpdates({ force: true });
+    assert.equal(winBetaSame.error, null);
+    assert.equal(winBetaSame.hasUpdate, false);
+    assert.equal(winBetaSame.assetMissingForArch, false);
+    assert.equal(winBetaSame.latest, "1.8.2");
+
+    // 3b) Windows lagging on v1.8.1: skips macOS-only v1.8.3 and still auto-updates to Windows v1.8.2 via GenericProvider + .blockmap!
+    const au181 = makeRealAu("1.8.1");
+    const upd181 = createUpdater({
+      app: { getVersion: () => "1.8.1" },
+      fs,
+      path,
+      https: require("node:https"),
+      processObj: { arch: "x64", env: {}, resourcesPath: tempRoot },
+      WINDOWS: true,
+      MAC: false,
+      PACKAGED: true,
+      FAKE: false,
+      SHOTS: null,
+      dataDir: () => tempRoot,
+      isFirmwareLockActive: () => false,
+      stopService: async () => {},
+      getWindow: () => null,
+      setQuitting: () => {},
+      getUpdateChannel: () => "stable",
+      getUpdateSource: () => "github",
+      callFetchJsonHttps: async () => [rel183Mac, rel182Win, rel181Dual],
+      loadAutoUpdater: () => ({ autoUpdater: au181, CancellationToken }),
+    });
+    const winUpgrade = await upd181.checkForUpdates({ force: true });
+    assert.equal(winUpgrade.error, null);
+    assert.equal(winUpgrade.hasUpdate, true);
+    assert.equal(winUpgrade.canAutoUpdate, true);
+    assert.equal(winUpgrade.autoUpdateKind, "electron-updater");
+    assert.equal(winUpgrade.engine, "electron-updater");
+    assert.equal(winUpgrade.latest, "1.8.2");
+    assert.equal(winUpgrade.assetName, "Neos75Screen-Setup-1.8.2-x64.exe");
+    assert.ok(requestedUrls.some(u => u.includes("/releases/download/v1.8.3/latest.yml")));
+    assert.ok(requestedUrls.some(u => u.includes("/releases/download/v1.8.2/latest.yml")));
+    const provider = au181.updateInfoAndProvider.provider;
+    const files = provider.resolveFiles(au181.updateInfoAndProvider.info);
+    assert.equal(files[0].url.href, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.2/Neos75Screen-Setup-1.8.2-x64.exe");
+    const [oldBm, newBm] = provider.getBlockMapFiles(files[0].url, "1.8.1", "1.8.2");
+    assert.equal(oldBm.href, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.1/Neos75Screen-Setup-1.8.1-x64.exe.blockmap");
+    assert.equal(newBm.href, "https://github.com/Tsukumi233/aula-neos75-screen/releases/download/v1.8.2/Neos75Screen-Setup-1.8.2-x64.exe.blockmap");
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

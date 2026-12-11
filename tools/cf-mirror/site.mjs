@@ -201,7 +201,8 @@ function renderSafeNotesHtml(md, maxLines = 70) {
 }
 
 /**
- * Pick latest stable release, optional newer prerelease, optional requested tag, and recent history.
+ * Pick latest stable & newer prerelease per platform (Windows & macOS independently),
+ * plus optional requested tag and recent history.
  * @param {any[]} list
  * @param {string | null} requestedTag
  */
@@ -213,40 +214,69 @@ function pickReleasesForPage(list, requestedTag) {
 
   let latestStable = null;
   let latestBeta = null;
+  let latestWinStable = null;
+  let latestMacStable = null;
+  let latestWinBeta = null;
+  let latestMacBeta = null;
   let highlighted = null;
 
   for (const rel of valid) {
     const parsed = parseSemver(rel.tag_name);
     const isPre = Boolean(rel.prerelease) || Boolean(parsed && parsed.pre.length > 0);
+    const info = extractReleaseAssets(rel);
     if (requestedTag && rel.tag_name.toLowerCase() === requestedTag.toLowerCase()) {
       highlighted = rel;
     }
-    if (!isPre && !latestStable) latestStable = rel;
-    if (isPre && !latestBeta) latestBeta = rel;
+    if (!isPre) {
+      if (!latestStable) latestStable = rel;
+      if (info.winAsset && !latestWinStable) latestWinStable = rel;
+      if (info.macAsset && !latestMacStable) latestMacStable = rel;
+    } else {
+      if (!latestBeta) latestBeta = rel;
+      if (info.winAsset && !latestWinBeta) latestWinBeta = rel;
+      if (info.macAsset && !latestMacBeta) latestMacBeta = rel;
+    }
   }
 
   if (latestBeta && latestStable && (compareSemver(latestBeta.tag_name, latestStable.tag_name) || 0) <= 0) {
     latestBeta = null;
   }
-
-  if (
-    highlighted &&
-    ((latestStable && highlighted.tag_name === latestStable.tag_name) ||
-      (latestBeta && highlighted.tag_name === latestBeta.tag_name))
-  ) {
-    highlighted = null;
+  if (latestWinBeta && latestWinStable && (compareSemver(latestWinBeta.tag_name, latestWinStable.tag_name) || 0) <= 0) {
+    latestWinBeta = null;
+  }
+  if (latestMacBeta && latestMacStable && (compareSemver(latestMacBeta.tag_name, latestMacStable.tag_name) || 0) <= 0) {
+    latestMacBeta = null;
   }
 
-  return { latestStable, latestBeta, highlighted, recent: valid.slice(0, 6) };
+  return {
+    latestStable,
+    latestBeta,
+    latestWinStable,
+    latestMacStable,
+    latestWinBeta,
+    latestMacBeta,
+    highlighted,
+    recent: valid.slice(0, 6),
+  };
 }
 
-/** @param {any} rel @param {string} repoSlug @param {{ badge: string, isPre: boolean, primary?: boolean, downloadOrigin?: string }} opts */
-function renderReleaseCard(rel, repoSlug, { badge, isPre, primary = false, downloadOrigin = "" }) {
+/**
+ * @param {any} rel
+ * @param {string} repoSlug
+ * @param {{ badge: string, isPre: boolean, primary?: boolean, downloadOrigin?: string, platforms?: ("win" | "mac")[] | null, cardRole?: string, platformScope?: string }} opts
+ */
+function renderReleaseCard(
+  rel,
+  repoSlug,
+  { badge, isPre, primary = false, downloadOrigin = "", platforms = null, cardRole = "", platformScope = "all" },
+) {
   const { tag, ver, winX64, winArm64, macArm64, macX64 } = extractReleaseAssets(rel);
   const date = formatDateCn(rel.published_at);
+  const showWin = !platforms || platforms.includes("win");
+  const showMac = !platforms || platforms.includes("mac");
 
   const rows = [];
-  if (winX64) {
+  if (showWin && winX64) {
     const href = mirrorDownloadPath(repoSlug, tag, winX64.name, downloadOrigin);
     const size = formatBytesMb(winX64.size);
     const label = winArm64 ? "x64 安装包" : "64 位安装包";
@@ -259,7 +289,7 @@ function renderReleaseCard(rel, repoSlug, { badge, isPre, primary = false, downl
         <span class="pill ${primary ? "primary" : ""}">下载</span>
       </a>`);
   }
-  if (winArm64) {
+  if (showWin && winArm64) {
     const href = mirrorDownloadPath(repoSlug, tag, winArm64.name, downloadOrigin);
     const size = formatBytesMb(winArm64.size);
     rows.push(`
@@ -271,36 +301,40 @@ function renderReleaseCard(rel, repoSlug, { badge, isPre, primary = false, downl
         <span class="pill ${!winX64 && primary ? "primary" : ""}">下载</span>
       </a>`);
   }
-  if (macArm64) {
+  if (showMac && macArm64) {
     const href = mirrorDownloadPath(repoSlug, tag, macArm64.name, downloadOrigin);
     const size = formatBytesMb(macArm64.size);
+    const macPrimary = primary && !(showWin && (winX64 || winArm64));
     rows.push(`
       <a class="dl-row" data-os="mac" data-arch="arm64" href="${escapeHtml(href)}" title="${escapeHtml(macArm64.name)}">
         <span class="dl-info">
           <strong>macOS</strong>
           <span class="dim">Apple Silicon${size ? ` · ${escapeHtml(size)}` : ""}</span>
         </span>
-        <span class="pill">下载</span>
+        <span class="pill ${macPrimary ? "primary" : ""}">下载</span>
       </a>`);
   }
-  if (macX64) {
+  if (showMac && macX64) {
     const href = mirrorDownloadPath(repoSlug, tag, macX64.name, downloadOrigin);
     const size = formatBytesMb(macX64.size);
+    const macIntelPrimary = primary && !(showWin && (winX64 || winArm64)) && !macArm64;
     rows.push(`
       <a class="dl-row" data-os="mac" data-arch="x64" href="${escapeHtml(href)}" title="${escapeHtml(macX64.name)}">
         <span class="dl-info">
           <strong>macOS</strong>
           <span class="dim">Intel (x64)${size ? ` · ${escapeHtml(size)}` : ""}</span>
         </span>
-        <span class="pill">下载</span>
+        <span class="pill ${macIntelPrimary ? "primary" : ""}">下载</span>
       </a>`);
   }
   if (!rows.length) {
     rows.push('<p class="dim" style="margin:0">该版本暂未上传安装包。</p>');
   }
 
+  const roleAttr = cardRole ? ` data-card-role="${escapeHtml(cardRole)}"` : "";
+  const platAttr = platformScope ? ` data-platform="${escapeHtml(platformScope)}"` : "";
   return `
-    <article class="dl-card ${isPre ? "is-beta" : ""}">
+    <article class="dl-card ${isPre ? "is-beta" : ""}"${roleAttr}${platAttr}>
       <div class="dl-head">
         <div class="dl-ver">
           <h3>v${escapeHtml(ver)}</h3>
@@ -475,42 +509,65 @@ export function renderOfficialSite({
   const picked = releases ? pickReleasesForPage(releases, requestedTag) : {
     latestStable: null,
     latestBeta: null,
+    latestWinStable: null,
+    latestMacStable: null,
+    latestWinBeta: null,
+    latestMacBeta: null,
     highlighted: null,
     recent: [],
   };
-  const { latestStable, latestBeta, highlighted, recent } = picked;
+  const {
+    latestStable,
+    latestBeta,
+    latestWinStable,
+    latestMacStable,
+    latestWinBeta,
+    latestMacBeta,
+    recent,
+  } = picked;
+  let { highlighted } = picked;
   const heroRelease = latestStable || latestBeta || null;
   const heroInfo = heroRelease ? extractReleaseAssets(heroRelease) : null;
-  const heroVerLabel = heroInfo ? `v${heroInfo.ver}` : "";
+  const heroWinRelease = latestWinStable || latestWinBeta || heroRelease;
+  const heroMacRelease = latestMacStable || latestMacBeta || heroRelease;
+  const heroWinInfo = heroWinRelease ? extractReleaseAssets(heroWinRelease) : null;
+  const heroMacInfo = heroMacRelease ? extractReleaseAssets(heroMacRelease) : null;
+  const heroVerLabel = (heroWinInfo && heroWinInfo.winAsset && heroMacInfo && heroMacInfo.macAsset && heroWinInfo.ver !== heroMacInfo.ver)
+    ? `Windows v${heroWinInfo.ver} · macOS v${heroMacInfo.ver}`
+    : (heroInfo ? `v${heroInfo.ver}` : "");
 
-  const winHref = heroInfo && heroInfo.winAsset
-    ? mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.winAsset.name, downloadOrigin)
+  const winHref = heroWinInfo && heroWinInfo.winAsset
+    ? mirrorDownloadPath(repoSlug, heroWinInfo.tag, heroWinInfo.winAsset.name, downloadOrigin)
     : "#download";
-  const macHref = heroInfo && heroInfo.macAsset
-    ? mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.macAsset.name, downloadOrigin)
+  const macHref = heroMacInfo && heroMacInfo.macAsset
+    ? mirrorDownloadPath(repoSlug, heroMacInfo.tag, heroMacInfo.macAsset.name, downloadOrigin)
     : "#download";
-  const heroAssets = heroInfo ? {
-    "win-x64": heroInfo.winX64 ? {
-      href: mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.winX64.name, downloadOrigin),
-      file: heroInfo.winX64.name,
-      btn: heroInfo.winArm64 ? "下载 Windows 版 (x64)" : "下载 Windows 版",
+  const heroAssets = {
+    "win-x64": heroWinInfo && heroWinInfo.winX64 ? {
+      href: mirrorDownloadPath(repoSlug, heroWinInfo.tag, heroWinInfo.winX64.name, downloadOrigin),
+      file: heroWinInfo.winX64.name,
+      ver: heroWinInfo.ver,
+      btn: heroWinInfo.winArm64 ? "下载 Windows 版 (x64)" : "下载 Windows 版",
     } : null,
-    "win-arm64": heroInfo.winArm64 ? {
-      href: mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.winArm64.name, downloadOrigin),
-      file: heroInfo.winArm64.name,
+    "win-arm64": heroWinInfo && heroWinInfo.winArm64 ? {
+      href: mirrorDownloadPath(repoSlug, heroWinInfo.tag, heroWinInfo.winArm64.name, downloadOrigin),
+      file: heroWinInfo.winArm64.name,
+      ver: heroWinInfo.ver,
       btn: "下载 Windows 版 (ARM64)",
     } : null,
-    "mac-arm64": heroInfo.macArm64 ? {
-      href: mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.macArm64.name, downloadOrigin),
-      file: heroInfo.macArm64.name,
-      btn: heroInfo.macX64 ? "下载 macOS 版 (Apple Silicon)" : "下载 macOS 版",
+    "mac-arm64": heroMacInfo && heroMacInfo.macArm64 ? {
+      href: mirrorDownloadPath(repoSlug, heroMacInfo.tag, heroMacInfo.macArm64.name, downloadOrigin),
+      file: heroMacInfo.macArm64.name,
+      ver: heroMacInfo.ver,
+      btn: heroMacInfo.macX64 ? "下载 macOS 版 (Apple Silicon)" : "下载 macOS 版",
     } : null,
-    "mac-x64": heroInfo.macX64 ? {
-      href: mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.macX64.name, downloadOrigin),
-      file: heroInfo.macX64.name,
+    "mac-x64": heroMacInfo && heroMacInfo.macX64 ? {
+      href: mirrorDownloadPath(repoSlug, heroMacInfo.tag, heroMacInfo.macX64.name, downloadOrigin),
+      file: heroMacInfo.macX64.name,
+      ver: heroMacInfo.ver,
       btn: "下载 macOS 版 (Intel)",
     } : null,
-  } : {};
+  };
 
   let downloadCardsHtml = "";
   if (error || !releases) {
@@ -524,6 +581,109 @@ export function renderOfficialSite({
         </div>
       </article>`;
   } else {
+    /** @type {Array<{ rel: any, badge: string, isPre: boolean, platforms: ("win" | "mac")[] | null, cardRole: string, platformScope: string }>} */
+    const stableEntries = [];
+    if (latestWinStable && latestMacStable && latestWinStable.tag_name === latestMacStable.tag_name) {
+      stableEntries.push({
+        rel: latestWinStable,
+        badge: "最新正式版",
+        isPre: false,
+        platforms: null,
+        cardRole: "stable",
+        platformScope: "all",
+      });
+    } else {
+      if (latestWinStable) {
+        stableEntries.push({
+          rel: latestWinStable,
+          badge: latestMacStable ? "Windows 最新正式版" : "最新正式版",
+          isPre: false,
+          platforms: ["win"],
+          cardRole: "stable",
+          platformScope: "win",
+        });
+      }
+      if (latestMacStable) {
+        stableEntries.push({
+          rel: latestMacStable,
+          badge: latestWinStable ? "macOS 最新正式版" : "最新正式版",
+          isPre: false,
+          platforms: ["mac"],
+          cardRole: "stable",
+          platformScope: "mac",
+        });
+      }
+      stableEntries.sort((a, b) => (compareSemver(b.rel.tag_name, a.rel.tag_name) || 0));
+      if (!stableEntries.length && latestStable) {
+        stableEntries.push({
+          rel: latestStable,
+          badge: "最新正式版",
+          isPre: false,
+          platforms: null,
+          cardRole: "stable",
+          platformScope: "all",
+        });
+      }
+    }
+
+    /** @type {Array<{ rel: any, badge: string, isPre: boolean, platforms: ("win" | "mac")[] | null, cardRole: string, platformScope: string }>} */
+    const betaEntries = [];
+    if (latestWinBeta && latestMacBeta && latestWinBeta.tag_name === latestMacBeta.tag_name) {
+      betaEntries.push({
+        rel: latestWinBeta,
+        badge: "最新测试版",
+        isPre: true,
+        platforms: null,
+        cardRole: "beta",
+        platformScope: "all",
+      });
+    } else {
+      if (latestWinBeta) {
+        betaEntries.push({
+          rel: latestWinBeta,
+          badge: "Windows 最新测试版",
+          isPre: true,
+          platforms: ["win"],
+          cardRole: "beta",
+          platformScope: "win",
+        });
+      }
+      if (latestMacBeta) {
+        betaEntries.push({
+          rel: latestMacBeta,
+          badge: "macOS 最新测试版",
+          isPre: true,
+          platforms: ["mac"],
+          cardRole: "beta",
+          platformScope: "mac",
+        });
+      }
+      betaEntries.sort((a, b) => (compareSemver(b.rel.tag_name, a.rel.tag_name) || 0));
+      if (!betaEntries.length && latestBeta && !stableEntries.length) {
+        betaEntries.push({
+          rel: latestBeta,
+          badge: "最新测试版",
+          isPre: true,
+          platforms: null,
+          cardRole: "beta",
+          platformScope: "all",
+        });
+      }
+    }
+
+    const plannedCards = [...stableEntries, ...betaEntries];
+    if (highlighted) {
+      const hInfo = extractReleaseAssets(highlighted);
+      const alreadyFullyShown = plannedCards.some(entry => {
+        if (entry.rel.tag_name !== highlighted.tag_name) return false;
+        if (!entry.platforms) return true;
+        const needWin = Boolean(hInfo.winAsset);
+        const needMac = Boolean(hInfo.macAsset);
+        return (!needWin || entry.platforms.includes("win")) && (!needMac || entry.platforms.includes("mac"));
+      });
+      if (alreadyFullyShown) highlighted = null;
+    }
+
     const cards = [];
     if (highlighted) {
       const parsed = parseSemver(highlighted.tag_name);
@@ -533,22 +693,22 @@ export function renderOfficialSite({
         isPre,
         primary: true,
         downloadOrigin,
+        cardRole: "highlighted",
+        platformScope: "all",
       }));
     }
-    if (latestStable) {
-      cards.push(renderReleaseCard(latestStable, repoSlug, {
-        badge: "最新正式版",
-        isPre: false,
-        primary: !highlighted && !preferPan,
+    let hasPrimaryCard = Boolean(highlighted) || Boolean(preferPan);
+    for (const entry of plannedCards) {
+      const isPrimary = !hasPrimaryCard;
+      if (isPrimary) hasPrimaryCard = true;
+      cards.push(renderReleaseCard(entry.rel, repoSlug, {
+        badge: entry.badge,
+        isPre: entry.isPre,
+        primary: isPrimary,
         downloadOrigin,
-      }));
-    }
-    if (latestBeta) {
-      cards.push(renderReleaseCard(latestBeta, repoSlug, {
-        badge: "最新测试版",
-        isPre: true,
-        primary: !highlighted && !latestStable && !preferPan,
-        downloadOrigin,
+        platforms: entry.platforms,
+        cardRole: entry.cardRole,
+        platformScope: entry.platformScope,
       }));
     }
     downloadCardsHtml = cards.length
@@ -1416,17 +1576,29 @@ export function renderOfficialSite({
         if (!meta.getAttribute("data-base")) meta.setAttribute("data-base", meta.textContent || "");
         meta.textContent = (meta.getAttribute("data-base") || "") + " · 推荐 " + asset.file;
       }
-      var primaryCard = document.querySelector("#download .dl-card");
+      var dlWrap = document.querySelector("#download .dl-wrap");
+      var allCards = dlWrap ? Array.prototype.slice.call(dlWrap.querySelectorAll(".dl-card")) : [];
+      var highlightedCard = dlWrap ? dlWrap.querySelector('.dl-card[data-card-role="highlighted"]') : null;
+      var stableCards = allCards.filter(function (c) { return c.getAttribute("data-card-role") === "stable"; });
+      var candidateCards = highlightedCard ? [highlightedCard] : (stableCards.length ? stableCards : allCards);
+      var primaryCard = candidateCards.find(function (c) {
+        return !!c.querySelector('.dl-row[data-os="' + os + '"]');
+      }) || candidateCards[0] || null;
       if (primaryCard) {
+        if (!highlightedCard && stableCards.length > 1 && primaryCard.getAttribute("data-card-role") === "stable" && stableCards[0] !== primaryCard) {
+          dlWrap.insertBefore(primaryCard, stableCards[0]);
+        }
         var matchRow = primaryCard.querySelector('.dl-row[data-os="' + os + '"][data-arch="' + arch + '"]')
           || primaryCard.querySelector('.dl-row[data-os="' + os + '"]');
         if (matchRow) {
-          primaryCard.querySelectorAll(".dl-row").forEach(function (r) {
-            r.classList.remove("is-recommended");
-            var old = r.querySelector(".rec-badge");
-            if (old) old.remove();
-            var pill = r.querySelector(".pill");
-            if (pill && !PREFER_PAN) pill.classList.remove("primary");
+          allCards.forEach(function (card) {
+            card.querySelectorAll(".dl-row").forEach(function (r) {
+              r.classList.remove("is-recommended");
+              var old = r.querySelector(".rec-badge");
+              if (old) old.remove();
+              var pill = r.querySelector(".pill");
+              if (pill && !PREFER_PAN) pill.classList.remove("primary");
+            });
           });
           matchRow.classList.add("is-recommended");
           var strong = matchRow.querySelector(".dl-info strong");

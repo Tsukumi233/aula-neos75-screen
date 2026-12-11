@@ -188,17 +188,43 @@ function selectManifestExeForArch(files, infoPath, arch) {
 }
 
 /**
- * Pick the highest valid SemVer non-draft release from GitHub's /releases list.
- * @param {unknown} list
+ * Whether a GitHub Release contains at least one installer asset for the target OS (`mac` vs Windows).
+ * Keeps Windows-only and macOS-only releases isolated from each other while preserving same-platform
+ * CPU architecture guards (e.g. x64-only Windows release still warns arm64 Windows).
+ * @param {any} rel
+ * @param {{ mac: boolean }} target
+ * @returns {boolean}
  */
-function selectLatestReleaseFromList(list) {
+function releaseHasPlatformAssets(rel, { mac }) {
+  if (!rel || typeof rel !== "object" || !Array.isArray(rel.assets)) return false;
+  return rel.assets.some((/** @type {any} */ a) => {
+    if (!a || typeof a.name !== "string") return false;
+    const name = a.name.toLowerCase();
+    return mac ? (name.endsWith(".dmg") || name.endsWith(".zip")) : name.endsWith(".exe");
+  });
+}
+
+/**
+ * Pick the highest valid SemVer non-draft release from GitHub's /releases list.
+ * Optionally filters to stable-only releases and/or releases that ship installers for a specific OS.
+ * @param {unknown} list
+ * @param {{ stableOnly?: boolean, mac?: boolean }} [opts]
+ */
+function selectLatestReleaseFromList(list, opts = {}) {
   if (!Array.isArray(list)) throw new Error("远端发布列表格式无效");
+  const stableOnly = Boolean(opts && opts.stableOnly);
+  const filterPlatform = Boolean(opts && typeof opts.mac === "boolean");
+  const targetMac = Boolean(opts && opts.mac);
   /** @type {any} */
   let best = null;
   for (const rel of list) {
     if (!rel || typeof rel !== "object" || rel.draft) continue;
     const tag = typeof rel.tag_name === "string" ? rel.tag_name.trim() : "";
-    if (!parseSemver(tag)) continue;
+    const parsed = parseSemver(tag);
+    if (!parsed) continue;
+    const isPre = Boolean(rel.prerelease) || parsed.pre.length > 0;
+    if (stableOnly && isPre) continue;
+    if (filterPlatform && !releaseHasPlatformAssets(rel, { mac: targetMac })) continue;
     if (!best) {
       best = rel;
       continue;
@@ -1012,32 +1038,84 @@ function createUpdater(deps) {
   }
 
   /**
-   * Fetch the target GitHub/mirror release metadata for a channel:
-   * - stable: /releases/latest (stable releases only)
-   * - beta: highest valid SemVer non-draft release across stable & prereleases (/releases?per_page=20)
+   * Fetch the highest valid SemVer non-draft release for the current OS (`MAC` vs Windows) and channel:
+   * - stable: highest SemVer stable release that contains installers for this OS
+   * - beta: highest SemVer release (stable or prerelease) that contains installers for this OS
+   * Releases published exclusively for the other OS are ignored so Windows and macOS can ship independently.
    * @param {UpdateChannel} channel
    * @param {EffectiveUpdateSource} effectiveSource
    * @param {number} [timeoutMs]
+   * @returns {Promise<{ release: any | null, hasAnyRelease: boolean }>}
    */
   async function fetchReleaseForChannel(channel, effectiveSource, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
     const fetcher = callFetchJsonHttps || fetchJsonHttps;
     const apiBase = effectiveSource === "mirror"
       ? `https://${mirrorHost}/api/v3/repos/${REPO_SLUG}/releases`
       : `https://api.github.com/repos/${REPO_SLUG}/releases`;
-    if (channel === "beta") {
-      const list = await fetcher(`${apiBase}?per_page=20`, timeoutMs);
-      const rel = selectLatestReleaseFromList(list);
-      if (!rel) {
-        const err = Object.assign(new Error("未找到可用的发布版本"), { code: "ERR_UPDATER_NO_PUBLISHED_VERSIONS" });
-        throw err;
+    const stableOnly = channel === "stable";
+    const PER_PAGE = 20;
+    const MAX_PAGES = 3;
+    let hasAnyRelease = false;
+
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const query = page === 1 ? `per_page=${PER_PAGE}` : `per_page=${PER_PAGE}&page=${page}`;
+      const list = await fetcher(`${apiBase}?${query}`, timeoutMs);
+      if (!Array.isArray(list)) throw new Error("远端发布列表格式无效");
+      if (!hasAnyRelease && selectLatestReleaseFromList(list, { stableOnly })) {
+        hasAnyRelease = true;
       }
-      return rel;
+      const match = selectLatestReleaseFromList(list, { stableOnly, mac: MAC });
+      if (match) {
+        return { release: match, hasAnyRelease: true };
+      }
+      if (list.length < PER_PAGE) break;
     }
-    const rel = await fetcher(`${apiBase}/latest`, timeoutMs);
-    if (!rel || typeof rel !== "object" || rel.draft) {
-      throw new Error("未获取到有效的正式版本信息");
+
+    if (!hasAnyRelease) {
+      const err = Object.assign(
+        new Error(stableOnly ? "未获取到有效的正式版本信息" : "未找到可用的发布版本"),
+        { code: "ERR_UPDATER_NO_PUBLISHED_VERSIONS" },
+      );
+      throw err;
     }
-    return rel;
+    return { release: null, hasAnyRelease: true };
+  }
+
+  /**
+   * Clean "up to date" snapshot when published releases exist only for the other platform.
+   * @param {string} current
+   * @param {UpdateChannel} channel
+   * @param {UpdateSource} sourcePref
+   * @param {EffectiveUpdateSource} effectiveSource
+   * @param {"electron-updater" | "github-api"} engine
+   * @returns {UpdateInfo}
+   */
+  function buildUpToDateInfo(current, channel, sourcePref, effectiveSource, engine) {
+    const currentIsPrerelease = isPrereleaseVersion(current);
+    return {
+      current,
+      currentIsPrerelease,
+      arch: normalizeArch(processObj && processObj.arch),
+      latest: current,
+      channel,
+      source: sourcePref,
+      resolvedSource: effectiveSource,
+      isPrerelease: currentIsPrerelease,
+      aheadOfStable: false,
+      assetMissingForArch: false,
+      hasUpdate: false,
+      canAutoUpdate: false,
+      autoUpdateKind: null,
+      engine,
+      releaseUrl: buildReleasePageUrl(effectiveSource, null),
+      downloadUrl: null,
+      assetName: null,
+      assetSize: null,
+      publishedAt: null,
+      notes: "",
+      checkedAt: Date.now(),
+      error: null,
+    };
   }
 
   /**
@@ -1110,8 +1188,126 @@ function createUpdater(deps) {
    * @returns {Promise<UpdateInfo>}
    */
   async function checkViaGitHubApi(current, channel, sourcePref, effectiveSource, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
-    const rel = await fetchReleaseForChannel(channel, effectiveSource, timeoutMs);
-    return buildUpdateInfoFromRelease(rel, current, channel, sourcePref, effectiveSource);
+    const { release } = await fetchReleaseForChannel(channel, effectiveSource, timeoutMs);
+    if (!release) {
+      return buildUpToDateInfo(current, channel, sourcePref, effectiveSource, "github-api");
+    }
+    return buildUpdateInfoFromRelease(release, current, channel, sourcePref, effectiveSource);
+  }
+
+  /**
+   * Resolve the latest Windows release for `channel` from the platform-filtered Releases list,
+   * then point electron-updater's GenericProvider directly at that tag's download directory.
+   * Used for beta (strict SemVer across prereleases & hotfixes) and as the stable fallback whenever
+   * GitHub's global Latest release belongs only to macOS (lacking Windows latest.yml) or is legacy.
+   * @param {string} current
+   * @param {any} au
+   * @param {UpdateChannel} channel
+   * @param {UpdateSource} sourcePref
+   * @param {EffectiveUpdateSource} effectiveSource
+   * @param {number} [timeoutMs]
+   * @returns {Promise<UpdateInfo>}
+   */
+  async function checkPinnedReleaseViaElectronUpdater(
+    current,
+    au,
+    channel,
+    sourcePref,
+    effectiveSource,
+    timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+  ) {
+    const { release: rel } = await fetchReleaseForChannel(channel, effectiveSource, timeoutMs);
+    if (!rel) {
+      return buildUpToDateInfo(current, channel, sourcePref, effectiveSource, "electron-updater");
+    }
+    const apiInfo = buildUpdateInfoFromRelease(rel, current, channel, sourcePref, effectiveSource);
+    if (!apiInfo.hasUpdate) {
+      return {
+        ...apiInfo,
+        engine: "electron-updater",
+      };
+    }
+    const rawTag = typeof rel.tag_name === "string" ? rel.tag_name.trim() : `v${apiInfo.latest}`;
+    const parsedLatest = parseSemver(rawTag);
+    if (!parsedLatest) throw new Error("远端发布版本号格式无效");
+    const { available, manifestChannel } = resolveManifestChannelForRelease(rel, parsedLatest);
+    if (!available) {
+      appendUpdaterLog(
+        "WARN",
+        `release ${rawTag} missing electron-updater manifest; falling back to ${effectiveSource} Releases API [channel=${channel}]`,
+      );
+      return apiInfo;
+    }
+    const feedUrl = buildReleaseDownloadBaseUrl(effectiveSource, rawTag);
+    if (!feedUrl) throw new Error("远端发布下载地址无效");
+    applyGenericReleaseFeed(au, effectiveSource, rawTag, feedUrl, manifestChannel);
+    au.allowPrerelease = channel === "beta";
+    au.allowDowngrade = false;
+    /** @type {any} */
+    let checkRes;
+    try {
+      checkRes = await au.checkForUpdates();
+    } catch (err) {
+      if (isMetadataFallbackError(err)) {
+        appendUpdaterLog(
+          "WARN",
+          `electron-updater metadata unavailable for ${rawTag} (${/** @type {any} */ (err)?.code || "fallback"}); falling back to ${effectiveSource} Releases API [channel=${channel}]`,
+        );
+        return apiInfo;
+      }
+      throw err;
+    }
+    const info = checkRes && checkRes.updateInfo;
+    if (!info || typeof info.version !== "string") {
+      throw new Error("未获取到有效的更新清单（latest.yml）");
+    }
+    const latest = info.version.trim().replace(/^v/i, "");
+    const cmp = compareSemver(latest, current);
+    if (cmp === null) throw new Error("本机或远端版本号格式无效");
+    if (apiInfo.latest && compareSemver(latest, apiInfo.latest) !== 0) {
+      appendUpdaterLog(
+        "WARN",
+        `manifest version ${latest} does not match selected release tag ${rawTag}; falling back to ${effectiveSource} Releases API [channel=${channel}]`,
+      );
+      return apiInfo;
+    }
+    const isPrerelease = Boolean(rel.prerelease) || isPrereleaseVersion(latest);
+    const currentIsPrerelease = isPrereleaseVersion(current);
+    const arch = normalizeArch(processObj && processObj.arch);
+    const files = Array.isArray(info.files) ? info.files : [];
+    const exeFile = selectManifestExeForArch(files, info.path, arch);
+    const versionEligible = cmp > 0 && (checkRes.isUpdateAvailable !== false) && !(channel === "stable" && isPrerelease);
+    const assetMissingForArch = versionEligible && !exeFile;
+    const hasUpdate = versionEligible && !assetMissingForArch;
+    const assetName = exeFile ? path.basename(exeFile.url) : null;
+    const assetSize = (exeFile && typeof exeFile.size === "number" && Number.isFinite(exeFile.size) && exeFile.size > 0)
+      ? exeFile.size
+      : (exeFile ? apiInfo.assetSize : null);
+    const downloadUrl = assetName ? buildAssetDownloadUrl(effectiveSource, rawTag, assetName) : null;
+    return {
+      current,
+      currentIsPrerelease,
+      arch,
+      latest,
+      channel,
+      source: sourcePref,
+      resolvedSource: effectiveSource,
+      isPrerelease,
+      aheadOfStable: false,
+      assetMissingForArch,
+      hasUpdate,
+      canAutoUpdate: hasUpdate,
+      autoUpdateKind: hasUpdate ? "electron-updater" : null,
+      engine: "electron-updater",
+      releaseUrl: apiInfo.releaseUrl,
+      downloadUrl,
+      assetName: downloadUrl ? assetName : null,
+      assetSize,
+      publishedAt: info.releaseDate || apiInfo.publishedAt || null,
+      notes: normalizeReleaseNotes(info.releaseNotes || rel.body),
+      checkedAt: Date.now(),
+      error: null,
+    };
   }
 
   /**
@@ -1134,106 +1330,34 @@ function createUpdater(deps) {
     if (channel === "beta") {
       // GitHubProvider with allowPrerelease=true picks the first matching entry in releases.atom
       // (chronological order, max 10 items) and ignores SemVer precedence across hotfixes/prereleases.
-      // Resolve the strict highest SemVer non-draft release (stable or prerelease) via Releases API
-      // first, then point electron-updater's GenericProvider directly at that tag's download directory.
-      const rel = await fetchReleaseForChannel("beta", effectiveSource, timeoutMs);
-      const apiInfo = buildUpdateInfoFromRelease(rel, current, channel, sourcePref, effectiveSource);
-      if (!apiInfo.hasUpdate) {
-        return {
-          ...apiInfo,
-          engine: "electron-updater",
-        };
-      }
-      const rawTag = typeof rel.tag_name === "string" ? rel.tag_name.trim() : `v${apiInfo.latest}`;
-      const parsedLatest = parseSemver(rawTag);
-      if (!parsedLatest) throw new Error("远端发布版本号格式无效");
-      const { available, manifestChannel } = resolveManifestChannelForRelease(rel, parsedLatest);
-      if (!available) {
-        appendUpdaterLog(
-          "WARN",
-          `release ${rawTag} missing electron-updater manifest; falling back to ${effectiveSource} Releases API [channel=${channel}]`,
-        );
-        return apiInfo;
-      }
-      const feedUrl = buildReleaseDownloadBaseUrl(effectiveSource, rawTag);
-      if (!feedUrl) throw new Error("远端发布下载地址无效");
-      applyGenericReleaseFeed(au, effectiveSource, rawTag, feedUrl, manifestChannel);
-      au.allowPrerelease = true;
-      au.allowDowngrade = false;
-      /** @type {any} */
-      let checkRes;
-      try {
-        checkRes = await au.checkForUpdates();
-      } catch (err) {
-        if (isMetadataFallbackError(err)) {
-          appendUpdaterLog(
-            "WARN",
-            `electron-updater metadata unavailable for ${rawTag} (${/** @type {any} */ (err)?.code || "fallback"}); falling back to ${effectiveSource} Releases API [channel=${channel}]`,
-          );
-          return apiInfo;
-        }
-        throw err;
-      }
-      const info = checkRes && checkRes.updateInfo;
-      if (!info || typeof info.version !== "string") {
-        throw new Error("未获取到有效的更新清单（latest.yml）");
-      }
-      const latest = info.version.trim().replace(/^v/i, "");
-      const cmp = compareSemver(latest, current);
-      if (cmp === null) throw new Error("本机或远端版本号格式无效");
-      if (apiInfo.latest && compareSemver(latest, apiInfo.latest) !== 0) {
-        appendUpdaterLog(
-          "WARN",
-          `manifest version ${latest} does not match selected release tag ${rawTag}; falling back to ${effectiveSource} Releases API [channel=${channel}]`,
-        );
-        return apiInfo;
-      }
-      const isPrerelease = Boolean(rel.prerelease) || isPrereleaseVersion(latest);
-      const currentIsPrerelease = isPrereleaseVersion(current);
-      const arch = normalizeArch(processObj && processObj.arch);
-      const files = Array.isArray(info.files) ? info.files : [];
-      const exeFile = selectManifestExeForArch(files, info.path, arch);
-      const versionEligible = cmp > 0 && (checkRes.isUpdateAvailable !== false);
-      const assetMissingForArch = versionEligible && !exeFile;
-      const hasUpdate = versionEligible && !assetMissingForArch;
-      const assetName = exeFile ? path.basename(exeFile.url) : null;
-      const assetSize = (exeFile && typeof exeFile.size === "number" && Number.isFinite(exeFile.size) && exeFile.size > 0)
-        ? exeFile.size
-        : (exeFile ? apiInfo.assetSize : null);
-      const downloadUrl = assetName ? buildAssetDownloadUrl(effectiveSource, rawTag, assetName) : null;
-      return {
-        current,
-        currentIsPrerelease,
-        arch,
-        latest,
-        channel,
-        source: sourcePref,
-        resolvedSource: effectiveSource,
-        isPrerelease,
-        aheadOfStable: false,
-        assetMissingForArch,
-        hasUpdate,
-        canAutoUpdate: hasUpdate,
-        autoUpdateKind: hasUpdate ? "electron-updater" : null,
-        engine: "electron-updater",
-        releaseUrl: apiInfo.releaseUrl,
-        downloadUrl,
-        assetName: downloadUrl ? assetName : null,
-        assetSize,
-        publishedAt: info.releaseDate || apiInfo.publishedAt || null,
-        notes: normalizeReleaseNotes(info.releaseNotes || rel.body),
-        checkedAt: Date.now(),
-        error: null,
-      };
+      // Resolve the strict highest SemVer non-draft Windows release (stable or prerelease) via
+      // Releases API first, then point electron-updater's GenericProvider at that tag's directory.
+      return await checkPinnedReleaseViaElectronUpdater(current, au, channel, sourcePref, effectiveSource, timeoutMs);
     }
 
-    // Stable channel: only check GitHub's Latest stable release via GitHubProvider.
+    // Stable channel fast-path: check GitHub's Latest stable release via GitHubProvider first
+    // (zero REST API quota when the latest release includes Windows). If Latest belongs exclusively
+    // to macOS (no latest.yml) or is a legacy release without metadata, fall back to platform-filtered
+    // Releases list + GenericProvider so Windows stays completely unaffected by macOS-only releases.
     // Only toggle allowPrerelease and keep allowDowngrade=false; never mutate au.channel because
     // electron-updater's channel setter flips allowDowngrade=true and forbids resetting back to null.
     applyGitHubFeedForSource(au, effectiveSource);
     au.allowPrerelease = false;
     au.allowDowngrade = false;
-    const checkRes = await au.checkForUpdates();
+    /** @type {any} */
+    let checkRes;
+    try {
+      checkRes = await au.checkForUpdates();
+    } catch (err) {
+      if (isMetadataFallbackError(err)) {
+        appendUpdaterLog(
+          "WARN",
+          `electron-updater metadata unavailable on latest release (${/** @type {any} */ (err)?.code || "fallback"}); resolving latest Windows stable release via ${effectiveSource} Releases API`,
+        );
+        return await checkPinnedReleaseViaElectronUpdater(current, au, "stable", sourcePref, effectiveSource, timeoutMs);
+      }
+      throw err;
+    }
     const info = checkRes && checkRes.updateInfo;
     if (!info || typeof info.version !== "string") {
       throw new Error("未获取到有效的更新清单（latest.yml）");
@@ -1653,6 +1777,7 @@ module.exports = {
   extractVersionFromInstallerName,
   selectAssetForPlatformArch,
   selectManifestExeForArch,
+  releaseHasPlatformAssets,
   selectLatestReleaseFromList,
   resolveManifestChannelForRelease,
   isAllowedGitHubUrl,

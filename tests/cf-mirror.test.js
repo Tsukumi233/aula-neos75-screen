@@ -501,3 +501,117 @@ test("cf-mirror serves complete SEO metadata, JSON-LD, robots.txt, sitemap.xml, 
   assert.equal(errHome.headers.get("x-robots-tag"), "noindex, nofollow");
   assert.match(await errHome.text(), /<meta name="robots" content="noindex, nofollow">/);
 });
+
+test("cf-mirror resolves Windows and macOS versions independently when single-platform releases ship", async () => {
+  const { handleRequest } = await import(WORKER_URL);
+
+  // 1) Windows-only v1.8.2 on top of dual-platform v1.8.1 + dual-platform beta v1.8.2-beta.1
+  //    Windows graduated to v1.8.2 stable; macOS stays on v1.8.1 stable and still sees v1.8.2-beta.1 as macOS beta
+  const releasesWinAhead = [
+    {
+      tag_name: "v1.8.2",
+      draft: false,
+      prerelease: false,
+      published_at: "2026-12-12T08:00:00Z",
+      body: "- Windows 网易云进度增强",
+      assets: [
+        { name: "Neos75Screen-Setup-1.8.2-x64.exe", size: 150 * 1024 * 1024 },
+        { name: "Neos75Screen-Setup-1.8.2-arm64.exe", size: 145 * 1024 * 1024 },
+        { name: "latest.yml", size: 420 },
+      ],
+    },
+    {
+      tag_name: "v1.8.2-beta.1",
+      draft: false,
+      prerelease: true,
+      published_at: "2026-12-11T18:00:00Z",
+      body: "- 双平台测试版",
+      assets: [
+        { name: "Neos75Screen-Setup-1.8.2-beta.1-x64.exe", size: 149 * 1024 * 1024 },
+        { name: "Neos75Screen-1.8.2-beta.1-arm64.dmg", size: 171 * 1024 * 1024 },
+      ],
+    },
+    {
+      tag_name: "v1.8.1",
+      draft: false,
+      prerelease: false,
+      published_at: "2026-12-11T08:00:00Z",
+      body: "- 双平台 1.8.1",
+      assets: [
+        { name: "Neos75Screen-Setup-1.8.1-x64.exe", size: 148 * 1024 * 1024 },
+        { name: "Neos75Screen-1.8.1-arm64.dmg", size: 170 * 1024 * 1024 },
+        { name: "Neos75Screen-1.8.1-x64.dmg", size: 175 * 1024 * 1024 },
+      ],
+    },
+  ];
+
+  const resWin = await handleRequest(new Request("https://keyboard.hotaron.top/"), {}, null, {
+    fetchFn: async () => new Response(JSON.stringify(releasesWinAhead), { status: 200 }),
+    cache: createMemoryCache(),
+  });
+  assert.equal(resWin.status, 200);
+  const htmlWin = await resWin.text();
+
+  // Hero direct links resolve independently: Windows -> v1.8.2, macOS -> v1.8.1 (never degraded to #download!)
+  assert.match(htmlWin, /id="hero-dl-win" href="\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.8\.2\/Neos75Screen-Setup-1\.8\.2-x64\.exe"/);
+  assert.match(htmlWin, /id="hero-dl-mac" href="\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.8\.1\/Neos75Screen-1\.8\.1-arm64\.dmg"/);
+  assert.match(htmlWin, /Windows v1\.8\.2 · macOS v1\.8\.1/);
+
+  // Download cards split cleanly by platform, without exposing stale v1.8.1 Windows exe or graduated v1.8.2-beta.1 exe
+  assert.match(htmlWin, /data-card-role="stable" data-platform="win"[\s\S]*?<h3>v1\.8\.2<\/h3>[\s\S]*?Windows 最新正式版/);
+  assert.match(htmlWin, /data-card-role="stable" data-platform="mac"[\s\S]*?<h3>v1\.8\.1<\/h3>[\s\S]*?macOS 最新正式版/);
+  assert.match(htmlWin, /data-card-role="beta" data-platform="mac"[\s\S]*?<h3>v1\.8\.2-beta\.1<\/h3>[\s\S]*?macOS 最新测试版/);
+  const macCardMatch = htmlWin.match(/<article class="dl-card "\s+data-card-role="stable" data-platform="mac">[\s\S]*?<\/article>/);
+  assert.ok(macCardMatch, "macOS stable card should exist");
+  assert.doesNotMatch(macCardMatch[0], /Neos75Screen-Setup-1\.8\.1-x64\.exe/, "macOS-scoped card must not show older Windows installer");
+  const macBetaCardMatch = htmlWin.match(/<article class="dl-card is-beta"\s+data-card-role="beta" data-platform="mac">[\s\S]*?<\/article>/);
+  assert.ok(macBetaCardMatch, "macOS beta card should exist");
+  assert.doesNotMatch(macBetaCardMatch[0], /Neos75Screen-Setup-1\.8\.2-beta\.1-x64\.exe/, "macOS beta card must not show graduated Windows beta");
+
+  // 2) Reverse direction: macOS-only v1.8.3 on top of Windows-only v1.8.2 + Windows-only beta v1.8.4-beta.1
+  const releasesMacAhead = [
+    {
+      tag_name: "v1.8.4-beta.1",
+      draft: false,
+      prerelease: true,
+      published_at: "2026-12-13T08:00:00Z",
+      body: "- Windows 测试版",
+      assets: [
+        { name: "Neos75Screen-Setup-1.8.4-beta.1-x64.exe", size: 151 * 1024 * 1024 },
+      ],
+    },
+    {
+      tag_name: "v1.8.3",
+      draft: false,
+      prerelease: false,
+      published_at: "2026-12-12T12:00:00Z",
+      body: "- macOS 专项修复",
+      assets: [
+        { name: "Neos75Screen-1.8.3-arm64.dmg", size: 172 * 1024 * 1024 },
+      ],
+    },
+    {
+      tag_name: "v1.8.2",
+      draft: false,
+      prerelease: false,
+      published_at: "2026-12-12T08:00:00Z",
+      body: "- Windows 正式版",
+      assets: [
+        { name: "Neos75Screen-Setup-1.8.2-x64.exe", size: 150 * 1024 * 1024 },
+      ],
+    },
+  ];
+
+  const resMac = await handleRequest(new Request("https://keyboard.hotaron.top/"), {}, null, {
+    fetchFn: async () => new Response(JSON.stringify(releasesMacAhead), { status: 200 }),
+    cache: createMemoryCache(),
+  });
+  assert.equal(resMac.status, 200);
+  const htmlMac = await resMac.text();
+  assert.match(htmlMac, /id="hero-dl-win" href="\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.8\.2\/Neos75Screen-Setup-1\.8\.2-x64\.exe"/);
+  assert.match(htmlMac, /id="hero-dl-mac" href="\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.8\.3\/Neos75Screen-1\.8\.3-arm64\.dmg"/);
+  assert.match(htmlMac, /Windows v1\.8\.2 · macOS v1\.8\.3/);
+  assert.match(htmlMac, /data-card-role="stable" data-platform="mac"[\s\S]*?<h3>v1\.8\.3<\/h3>[\s\S]*?macOS 最新正式版/);
+  assert.match(htmlMac, /data-card-role="stable" data-platform="win"[\s\S]*?<h3>v1\.8\.2<\/h3>[\s\S]*?Windows 最新正式版/);
+  assert.match(htmlMac, /data-card-role="beta" data-platform="win"[\s\S]*?<h3>v1\.8\.4-beta\.1<\/h3>[\s\S]*?Windows 最新测试版/);
+});
