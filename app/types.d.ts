@@ -288,6 +288,8 @@ interface AppInfo {
   justUpdated?: boolean;
   updateInfo: UpdateInfo | null;
   updateProgress: UpdateProgress;
+  latestFirmwarePatchVersion?: number;
+  latestFirmwareFlags?: number;
 }
 
 interface NeosBridge {

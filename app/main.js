@@ -12,7 +12,7 @@ const https = require("https");
 const { pathToFileURL } = require("url");
 const { spawn, execFile, execFileSync } = require("child_process");
 const { startRenderBridge } = require(path.join(__dirname, "main", "render"));
-const { createFlasher } = require(path.join(__dirname, "main", "flasher"));
+const { createFlasher, LATEST_PATCH_VERSION, LATEST_FLAGS } = require(path.join(__dirname, "main", "flasher"));
 const { createUpdater, isPrereleaseVersion, resolveUpdateChannel, resolveUpdateSource } = require(path.join(__dirname, "main", "updater"));
 const { ensurePackagedCustomDir } = require(path.join(__dirname, "main", "custom-dir"));
 const { createMacGuideController } = require(path.join(__dirname, "main", "mac-guide"));
@@ -672,7 +672,8 @@ ipcMain.handle("info", async () => {
            updateChannel: appSettings.updateChannel, updateSource: appSettings.updateSource, mirrorHost: MIRROR_HOST,
            dataDir: dataDir(), skillFile, apiDoc, customDir,
            autostartSupported: platform.autostartSupported, shots: !!SHOTS, justUpdated, updateInfo: getUpdateCache(),
-           updateProgress: snapshotUpdateJob() };
+           updateProgress: snapshotUpdateJob(),
+           latestFirmwarePatchVersion: LATEST_PATCH_VERSION, latestFirmwareFlags: LATEST_FLAGS };
 });
 ipcMain.handle("check-updates", (_e, opts) => checkForUpdates(opts || {}));
 ipcMain.handle("install-update", e => (isMainWindowFrame(e) ? startInAppUpdate() : { ok: false, error: "未授权的调用来源" }));

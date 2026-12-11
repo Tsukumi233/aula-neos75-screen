@@ -1206,18 +1206,30 @@ function renderDevice() {
   if (d.model) add2("型号", `${d.model}（屏幕硬件型号）`);
   if (d.build) add2("固件构建", d.build);
   if (d.error && !stockScreen) add2("异常信息", d.error);
+  const fwUpgrade = typeof getFirmwareUpgradeInfo === "function"
+    ? getFirmwareUpgradeInfo(st, S.fwProbe, S.info)
+    : null;
   if (d.capabilities) {
     const c = d.capabilities;
-    add2("我们的补丁", c.patch_version ? `第 ${c.patch_version} 版 · 协议 ${c.proto_version}` : d.realtime === false ? "原厂固件（未解锁实时显示）" : "—");
+    const patchNode = el("span", null, c.patch_version ? `第 ${c.patch_version} 版 · 协议 ${c.proto_version}` : d.realtime === false ? "原厂固件（未解锁实时显示）" : "—");
+    if (fwUpgrade) {
+      patchNode.append(el("span", "fw-inline-chip", `可升级至第 ${fwUpgrade.latestVersion} 版`));
+    }
+    sf.append(el("dt", null, "我们的补丁"), el("dd", null, ""));
+    sf.lastElementChild.append(patchNode);
     const names = { knob: "旋钮事件", host_pages: "多页", telemetry: "键盘状态", region: "局部刷新", knob_takeover: "旋钮接管", test_knob: "电脑转旋钮" };
     add2("实时功能", Object.entries(names).filter(([k]) => c[k]).map(([, v]) => v).join("、") || "—");
   }
   scCard.append(sf);
   const scBtns = el("div", "empty-state-actions");
   scBtns.style.marginTop = "12px";
-  const fwBtn = el("button", "pill", "屏幕固件刷写 / 恢复 →");
+  const fwBtn = el(
+    "button",
+    fwUpgrade ? "pill fw-banner-cta" : "pill",
+    fwUpgrade ? `一键升级至第 ${fwUpgrade.latestVersion} 版固件 →` : "屏幕固件刷写 / 恢复 →"
+  );
   fwBtn.type = "button";
-  fwBtn.onclick = () => showView("firmware");
+  fwBtn.onclick = () => (typeof jumpToFirmwareUpgrade === "function" ? jumpToFirmwareUpgrade() : showView("firmware"));
   const faqBtn = el("button", "pill ghost", "常见 Q&A 与排障");
   faqBtn.type = "button";
   faqBtn.onclick = () => { if (typeof openFaq === "function") openFaq(screenDiag ? screenDiag.faqId : "zg06"); };

@@ -13,8 +13,8 @@ function loadTroubleshoot() {
   const file = path.join(ROOT, "app", "renderer", "troubleshoot.js");
   const src = fs.readFileSync(file, "utf8");
   return vm.runInNewContext(
-    `${src}\n;({ isStockScreenStatus, diagnoseScreenIssue, FAQ_CATEGORIES, FAQ_ITEMS, filterFaqItems, buildDiagnosticReport });`,
-    { Date, RegExp, String, Boolean, Array, Object, Set, Math },
+    `${src}\n;({ LATEST_FIRMWARE_PATCH_VERSION, LATEST_FIRMWARE_FLAGS, getFirmwareUpgradeInfo, isStockScreenStatus, diagnoseScreenIssue, FAQ_CATEGORIES, FAQ_ITEMS, filterFaqItems, buildDiagnosticReport });`,
+    { Date, RegExp, String, Boolean, Array, Object, Set, Math, Number },
     { filename: file }
   );
 }
@@ -270,4 +270,68 @@ test("copy-text IPC enforces main-window frame authorization before writing clip
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("getFirmwareUpgradeInfo detects older patch_version/flags, ignores latest/stock/fake, and stays synced with firmware", () => {
+  const flasher = require(path.join(ROOT, "app", "main", "flasher.js"));
+  const makePatchSrc = fs.readFileSync(path.join(ROOT, "firmware", "make_patch.py"), "utf8");
+  const mVer = makePatchSrc.match(/^PATCH_VERSION\s*=\s*(\d+)/m);
+  assert.ok(mVer, "firmware/make_patch.py must declare PATCH_VERSION");
+  assert.equal(ts.LATEST_FIRMWARE_PATCH_VERSION, Number(mVer[1]));
+  assert.equal(flasher.LATEST_PATCH_VERSION, Number(mVer[1]));
+
+  // Older v3 realtime screen (even before fwProbe runs, and even without capabilities.flags) -> upgradeable!
+  const v3NoFlags = {
+    service: { fake: false },
+    device: { state: "connected", realtime: true, build: "V1.0.3 Sep  6 2026 23:18:16", capabilities: { patch_version: 3, proto_version: 2 } },
+  };
+  const up1 = ts.getFirmwareUpgradeInfo(v3NoFlags);
+  assert.ok(up1);
+  assert.equal(up1.currentVersion, 3);
+  assert.equal(up1.latestVersion, flasher.LATEST_PATCH_VERSION);
+  assert.equal(up1.reason, "version");
+
+  // Already on latest v4 (with exact flags or future superset flags or omitted flags) -> null.
+  for (const caps of [
+    { patch_version: 4, flags: 127 },
+    { patch_version: 4 },
+    { patch_version: 5, flags: 255 },
+  ]) {
+    assert.equal(ts.getFirmwareUpgradeInfo({
+      service: { fake: false },
+      device: { state: "connected", realtime: true, capabilities: caps },
+    }), null);
+  }
+
+  // Same patch_version=4 but missing required capability flags -> flags upgrade.
+  const flagsUp = ts.getFirmwareUpgradeInfo({
+    service: { fake: false },
+    device: { state: "connected", realtime: true, capabilities: { patch_version: 4, flags: 63 } },
+  });
+  assert.ok(flagsUp);
+  assert.equal(flagsUp.reason, "flags");
+
+  // Fake mode, stock firmware, or disconnected -> never show upgrade banner.
+  assert.equal(ts.getFirmwareUpgradeInfo({
+    service: { fake: true },
+    device: { state: "connected", realtime: true, capabilities: { patch_version: 2, flags: 127 } },
+  }), null);
+  assert.equal(ts.getFirmwareUpgradeInfo(v3NoFlags, { fake: true }), null);
+  assert.equal(ts.getFirmwareUpgradeInfo({
+    service: { fake: false },
+    device: { state: "connected", realtime: false },
+  }), null);
+  assert.equal(ts.getFirmwareUpgradeInfo({
+    service: { fake: false },
+    device: { state: "absent", realtime: true, capabilities: { patch_version: 3 } },
+  }), null);
+
+  // HTML prominence contract: firmware update pill appears BEFORE software update pill in titlebar,
+  // sidebar has #nav-fw-badge, and global banner uses polite status live region.
+  const html = fs.readFileSync(path.join(ROOT, "app", "renderer", "index.html"), "utf8");
+  const fwIdx = html.indexOf('id="tb-fw-update"');
+  const appIdx = html.indexOf('id="tb-update"');
+  assert.ok(fwIdx > 0 && appIdx > 0 && fwIdx < appIdx, "firmware pill must appear before software update pill in titlebar");
+  assert.ok(html.includes('id="nav-fw-badge"'));
+  assert.match(html, /id="fw-global-banner"[^>]*role="status"[^>]*aria-live="polite"/);
 });

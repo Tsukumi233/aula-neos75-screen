@@ -16,7 +16,7 @@ const THEMES = [
 ];
 const S = { info: null, base: "", token: "", status: null, widgets: [], pages: [], filter: "all", drawer: null,
             frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, updateInfo: null, updateProgress: null, fwProbe: null,
-            fwJob: null, fwCustomBackupDir: null, page5Busy: false, view: null,
+            fwJob: null, fwCustomBackupDir: null, fwBannerDismissedVer: 0, fwBannerKey: "", page5Busy: false, view: null,
             diagKey: "", faqQuery: "", faqCat: "all", faqOpenIds: new Set(["zg06"]), faqHighlightId: null,
             /** @type {SystemMediaStatus | null} */
             systemMedia: null,
@@ -457,8 +457,80 @@ function renderStatus() {
   }
   highlightCurrent();
   renderScreenDiag(diag);
+  renderFirmwareUpgradeChrome();
   if (S.view === "faq") renderFaqLiveBanner(diag);
   if (S.view === "firmware") renderFirmwareView();
+}
+
+function jumpToFirmwareUpgrade() {
+  showView("firmware");
+  requestAnimationFrame(() => {
+    const btn = $("#fw-btn-patch");
+    if (btn && !btn.disabled) btn.focus();
+  });
+}
+
+function renderFirmwareUpgradeChrome() {
+  const st = S.status;
+  const fwUp = typeof getFirmwareUpgradeInfo === "function"
+    ? getFirmwareUpgradeInfo(st, S.fwProbe, S.info)
+    : null;
+  const stockScreen = !!(st && isStockScreenStatus(st));
+  const fwBusy = !!(S.fwJob && S.fwJob.active);
+
+  const tbBtn = $("#tb-fw-update"), tbTxt = $("#tb-fw-update-text");
+  if (tbBtn && tbTxt) {
+    const showTb = fwBusy || !!fwUp || stockScreen;
+    tbBtn.classList.toggle("hidden", !showTb);
+    if (fwBusy) {
+      tbTxt.textContent = S.fwJob.mode === "restore" ? "正在还原固件…" : "正在升级固件…";
+      tbBtn.title = "点击返回查看屏幕固件进度";
+    } else if (fwUp) {
+      tbTxt.textContent = fwUp.reason === "version"
+        ? `固件可升级 · 第 ${fwUp.latestVersion} 版`
+        : "屏幕固件可升级";
+      tbBtn.title = `当前第 ${fwUp.currentVersion} 版，点击立即原地升级至第 ${fwUp.latestVersion} 版固件`;
+    } else if (stockScreen) {
+      tbTxt.textContent = "解锁实时屏幕固件";
+      tbBtn.title = "当前为原厂固件，点击一键刷入实时屏幕固件";
+    }
+  }
+
+  const navBadge = $("#nav-fw-badge");
+  if (navBadge) {
+    if (fwBusy) {
+      navBadge.className = "nav-badge fw-priority";
+      navBadge.textContent = S.fwJob.mode === "restore" ? "还原中" : "升级中";
+    } else if (fwUp) {
+      navBadge.className = "nav-badge fw-priority";
+      navBadge.textContent = fwUp.reason === "version" ? `第 ${fwUp.latestVersion} 版` : "可升级";
+    } else if (stockScreen) {
+      navBadge.className = "nav-badge fw-stock";
+      navBadge.textContent = "可解锁";
+    } else {
+      navBadge.className = "nav-badge fw-priority hidden";
+    }
+  }
+
+  const banner = $("#fw-global-banner");
+  if (banner) {
+    const showBanner = !!fwUp && !fwBusy && S.view !== "firmware" && S.fwBannerDismissedVer !== fwUp.latestVersion;
+    banner.classList.toggle("hidden", !showBanner);
+    if (showBanner && fwUp) {
+      const key = `${fwUp.currentVersion}|${fwUp.latestVersion}|${fwUp.reason}`;
+      if (key !== S.fwBannerKey) {
+        S.fwBannerKey = key;
+        const title = $("#fw-banner-title"), desc = $("#fw-banner-desc"), cta = $("#fw-banner-cta");
+        if (title) title.textContent = `屏幕固件第 ${fwUp.latestVersion} 版已就绪`;
+        if (desc) desc.textContent = fwUp.reason === "version"
+          ? `当前第 ${fwUp.currentVersion} 版，新增防花屏与硬件超时自愈，约 1 分钟原地升级。`
+          : "检测到新版本屏幕固件功能更新，点击即可原地平滑升级。";
+        if (cta) cta.textContent = `立即升级至第 ${fwUp.latestVersion} 版 →`;
+      }
+    } else if (!fwUp) {
+      S.fwBannerKey = "";
+    }
+  }
 }
 
 function renderTitleStatus() {
@@ -2425,16 +2497,18 @@ function renderFirmwareView() {
   const validBackups = ((probe && probe.backups) || []).filter(b => b.valid);
   const supported = !!(probe && probe.supported);
   const canBackupFreeRestore = !!(probe && probe.supports_backup_free_restore);
-  const latestPatchVer = Number((probe && probe.latest_patch_version) || 4);
-  const latestFlags = Number((probe && probe.latest_flags) || 127);
+  const fwUp = typeof getFirmwareUpgradeInfo === "function"
+    ? getFirmwareUpgradeInfo(st, probe, S.info)
+    : null;
+  const latestPatchVer = Number((probe && probe.latest_patch_version) || (S.info && S.info.latestFirmwarePatchVersion) || 4);
+  const latestFlags = Number((probe && probe.latest_flags) || (S.info && S.info.latestFirmwareFlags) || 127);
   const hasFlags = typeof caps.flags === "number";
   const hasPatchVer = typeof caps.patch_version === "number" && caps.patch_version > 0;
   const curPatchVer = hasPatchVer ? caps.patch_version : 0;
   const isPatchedLatest = !sim && dev.state === "connected" && dev.realtime === true
     && hasPatchVer && curPatchVer >= latestPatchVer
     && (!hasFlags || (caps.flags & latestFlags) === latestFlags);
-  const isPatchUpgradeable = !sim && dev.state === "connected" && dev.realtime === true
-    && hasPatchVer && curPatchVer < latestPatchVer;
+  const isPatchUpgradeable = !!fwUp;
   const isStock = !sim && isStockScreenStatus(st);
   const inDfu = !sim && !!(probe && probe.dfu_present);
 
@@ -2463,7 +2537,7 @@ function renderFirmwareView() {
     descText = "屏幕已运行最新实时补丁，随时可一键覆盖重刷或无损还原原厂固件。";
   } else if (isPatchUpgradeable) {
     badgeText = `实时固件第 ${curPatchVer || 3} 版 · 可升级至第 ${latestPatchVer} 版`;
-    badgeCls = "accent";
+    badgeCls = "upgrade";
     descText = `检测到新版实时屏幕固件（防花屏优化与硬件超时自动恢复），点击即可原地平滑升级，暂不升级也可正常使用。`;
   } else if (isStock) {
     badgeText = "原厂固件 · 可一键升级";
@@ -2481,9 +2555,12 @@ function renderFirmwareView() {
 
   badge.textContent = badgeText;
   badge.className = `fw-badge ${badgeCls}`;
+  const hero = $("#fw-hero");
+  if (hero) hero.classList.toggle("upgrade-ready", isPatchUpgradeable && !running);
   buildTxt.textContent = buildInfoText;
   desc.textContent = descText;
 
+  btnPatch.className = isPatchUpgradeable && !running ? "pill fw-banner-cta" : "pill primary";
   btnPatch.textContent = isPatchedLatest
     ? "重新校验 / 覆盖刷写"
     : isPatchUpgradeable
@@ -2978,6 +3055,7 @@ function showView(name) {
   if (name === "settings") openSettings().catch(e => toast(e.message, true));
   if (name === "faq") renderFaqView();
   if (name === "log") api("GET", "/api/log").then(l => { S.logs = l; renderLog(); }).catch(() => renderLog());
+  renderFirmwareUpgradeChrome();
 }
 
 // --- events ----------------------------------------------------------------------------------------------
@@ -3183,6 +3261,15 @@ function wire() {
       runUpdateCheck({ force: true, quiet: false }).catch(() => {});
     };
   }
+  $("#tb-fw-update").onclick = () => jumpToFirmwareUpgrade();
+  $("#fw-banner-cta").onclick = () => jumpToFirmwareUpgrade();
+  $("#fw-banner-dismiss").onclick = () => {
+    const fwUp = typeof getFirmwareUpgradeInfo === "function"
+      ? getFirmwareUpgradeInfo(S.status, S.fwProbe, S.info)
+      : null;
+    S.fwBannerDismissedVer = (fwUp && fwUp.latestVersion) || LATEST_FIRMWARE_PATCH_VERSION;
+    renderFirmwareUpgradeChrome();
+  };
   $("#tb-update").onclick = () => jumpToUpdateSection();
   $("#s-run").onchange = e => saveSetting({ run_on_start: e.target.checked });
   $("#s-interval").onchange = e => saveSetting({ interval: Number(e.target.value) });

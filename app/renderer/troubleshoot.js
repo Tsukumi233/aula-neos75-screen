@@ -19,6 +19,70 @@
  * }} ScreenDiagnosis
  */
 
+const LATEST_FIRMWARE_PATCH_VERSION = 4;
+const LATEST_FIRMWARE_FLAGS = 127;
+
+/**
+ * @typedef {{
+ *   currentVersion: number,
+ *   latestVersion: number,
+ *   currentFlags: number | null,
+ *   latestFlags: number,
+ *   reason: "version" | "flags",
+ *   build: string | null,
+ * }} FirmwareUpgradeInfo
+ */
+
+/**
+ * Determine whether the connected realtime screen is running an older patched firmware
+ * that can be upgraded in place to the latest bundled patch version.
+ * Returns `null` when up to date, disconnected, stock (handled separately), or in fake mode.
+ * @param {any} status
+ * @param {any} [probe]
+ * @param {any} [info]
+ * @returns {FirmwareUpgradeInfo | null}
+ */
+function getFirmwareUpgradeInfo(status, probe, info) {
+  if (!status || (status.service && status.service.fake) || (probe && probe.fake)) return null;
+  const d = status.device || {};
+  if (d.state !== "connected" || d.realtime !== true) return null;
+  const caps = d.capabilities || {};
+  const curVer = (typeof caps.patch_version === "number" && caps.patch_version > 0) ? caps.patch_version : 0;
+  if (!curVer) return null;
+  const latestVer = Number(
+    (probe && probe.latest_patch_version)
+    || (info && info.latestFirmwarePatchVersion)
+    || LATEST_FIRMWARE_PATCH_VERSION
+  );
+  const latestFlags = Number(
+    (probe && probe.latest_flags)
+    || (info && info.latestFirmwareFlags)
+    || LATEST_FIRMWARE_FLAGS
+  );
+  const hasFlags = typeof caps.flags === "number";
+  if (curVer < latestVer) {
+    return {
+      currentVersion: curVer,
+      latestVersion: latestVer,
+      currentFlags: hasFlags ? caps.flags : null,
+      latestFlags,
+      reason: "version",
+      build: d.build ? String(d.build) : null,
+    };
+  }
+  if (hasFlags && (caps.flags & latestFlags) !== latestFlags) {
+    return {
+      currentVersion: curVer,
+      latestVersion: latestVer,
+      currentFlags: caps.flags,
+      latestFlags,
+      reason: "flags",
+      build: d.build ? String(d.build) : null,
+    };
+  }
+  return null;
+}
+
 /**
  * Detect whether the status indicates a stock (non-realtime) screen firmware.
  * Handles both current services (`state === "connected", realtime === false`) and

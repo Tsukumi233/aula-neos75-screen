@@ -19,6 +19,10 @@
     <div class="sim-badge hidden" id="sim-badge" title="界面连着模拟设备（npm run fake / neos75d --fake）：画面、电量、按键都不是你键盘的真实数据">模拟设备 · 不是你的键盘</div>
   </div>
   <div class="art aula" data-art="page2_bg.jpg" data-crop="173,316,290,28"></div>
+  <button type="button" class="tb-fw-update hidden" id="tb-fw-update" title="检测到新版屏幕固件，点击立即前往升级">
+    <span class="tb-fw-dot" aria-hidden="true"></span>
+    <span class="tb-fw-text" id="tb-fw-update-text">固件可升级</span>
+  </button>
   <button type="button" class="tb-update hidden" id="tb-update" title="检测到新版本，点击前往应用设置查看并更新">
     <span class="tb-update-dot" aria-hidden="true"></span>
     <span class="tb-update-text" id="tb-update-text">发现新版本</span>
@@ -39,7 +43,7 @@
     <button class="nav-item" data-view="performance"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M13 2.5 4.5 13.5H12l-1 8 8.5-11H12l1-8z"/></svg>性能</button>
     <div class="nav-group">屏幕</div>
     <button class="nav-item" data-view="screen"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M12 17v3.5M8 20.5h8"/></svg>屏幕页面<span class="nav-dot" id="nav-screen-dot"></span></button>
-    <button class="nav-item" data-view="firmware"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.8"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></svg>屏幕固件</button>
+    <button class="nav-item" data-view="firmware"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.8"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></svg>屏幕固件<span class="nav-badge fw-priority hidden" id="nav-fw-badge">升级</span></button>
     <div class="nav-group">本机</div>
     <button class="nav-item" data-view="device"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3l8 3.5V12c0 4.5-3.4 7.8-8 9-4.6-1.2-8-4.5-8-9V6.5z"/><path d="M9 12l2 2 4-4"/></svg>设备与备份</button>
     <button class="nav-item" data-view="settings"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>应用设置<span class="nav-badge hidden" id="nav-update-badge">新</span></button>
@@ -52,6 +56,17 @@
   </nav>
 
   <main class="views" id="views">
+    <div class="fw-global-banner hidden" id="fw-global-banner" role="status" aria-live="polite">
+      <div class="fw-global-main">
+        <span class="fw-global-tag" id="fw-banner-tag">重要更新</span>
+        <strong class="fw-global-title" id="fw-banner-title">屏幕固件第 4 版已就绪</strong>
+        <span class="fw-global-desc" id="fw-banner-desc">当前第 3 版，新增防花屏与硬件超时自愈，约 1 分钟原地升级。</span>
+      </div>
+      <div class="fw-global-actions">
+        <button type="button" class="pill fw-banner-cta" id="fw-banner-cta">立即升级固件 →</button>
+        <button type="button" class="pill ghost" id="fw-banner-dismiss" aria-label="稍后提醒升级屏幕固件">稍后</button>
+      </div>
+    </div>
     <!-- keyboard views share one head: title, layer, link -->
     <section class="view kb-view" data-view="keys">
       <div class="view-head"><div><h2>按键</h2><p class="dim">点击按键直接改键，立即写入键盘。</p></div>

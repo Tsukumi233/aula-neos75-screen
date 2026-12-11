@@ -48,6 +48,12 @@
   --update-bg-hover: #1a82ef;
   --update-fg: #ffffff;
   --update-border: #58adff;
+  --fw-update-bg: #d97706;
+  --fw-update-bg-hover: #ea8a15;
+  --fw-update-fg: #111317;
+  --fw-update-border: #fbbf24;
+  --fw-banner-bg: rgba(245, 158, 11, .14);
+  --fw-banner-border: #d98818;
   --special-border: #b28d40;
   --special-text: #f1d99f;
   --pc-badge-border: #5584be;
@@ -152,6 +158,12 @@
   --update-bg-hover: #1c83f0;
   --update-fg: #ffffff;
   --update-border: #6cb8ff;
+  --fw-update-bg: #d97706;
+  --fw-update-bg-hover: #ea8a15;
+  --fw-update-fg: #111317;
+  --fw-update-border: #fbbf24;
+  --fw-banner-bg: rgba(245, 158, 11, .15);
+  --fw-banner-border: #e09a2b;
   --special-border: #bfa05a;
   --special-text: #f3dfae;
   --pc-badge-border: #6f95c4;
@@ -253,6 +265,12 @@
   --update-bg-hover: #a53c50;
   --update-fg: #ffffff;
   --update-border: #963245;
+  --fw-update-bg: #c2410c;
+  --fw-update-bg-hover: #9a3412;
+  --fw-update-fg: #ffffff;
+  --fw-update-border: #9a3412;
+  --fw-banner-bg: rgba(194, 65, 12, .09);
+  --fw-banner-border: #d97706;
   --special-border: #b07c20;
   --special-text: #855a0e;
   --pc-badge-border: #3d6ea8;
@@ -354,6 +372,12 @@
   --update-bg-hover: #78540d;
   --update-fg: #ffffff;
   --update-border: #6c4b0a;
+  --fw-update-bg: #c2410c;
+  --fw-update-bg-hover: #9a3412;
+  --fw-update-fg: #ffffff;
+  --fw-update-border: #9a3412;
+  --fw-banner-bg: rgba(194, 65, 12, .09);
+  --fw-banner-border: #d97706;
   --special-border: #a87b22;
   --special-text: #7e590e;
   --pc-badge-border: #3b6ca6;
@@ -460,10 +484,14 @@ button.pill:disabled { opacity: .45; cursor: default; }
   background: var(--titlebar-bg); border-bottom: 1px solid var(--line); -webkit-app-region: drag; }
 .darwin .titlebar { padding-left: 90px; padding-right: 22px; }
 .titlebar button, .titlebar .theme-dots { -webkit-app-region: no-drag; }
-.brand { display: flex; align-items: center; gap: 14px; }
+.brand { display: flex; align-items: center; gap: 14px; margin-right: auto; }
 .brand-sep { width: 1px; height: 22px; background: var(--hair); }
 .brand-title { font-size: 15px; font-weight: 400; color: var(--text); letter-spacing: .08em; }
-.titlebar .aula { opacity: .88; margin-left: auto; }
+.titlebar .aula { opacity: .88; }
+@media (max-width: 1360px) {
+  .titlebar:has(.tb-fw-update:not(.hidden)) .aula,
+  .titlebar:has(.tb-update:not(.hidden)) .aula { display: none; }
+}
 .art { background-repeat: no-repeat; flex: none; filter: var(--art-filter); mix-blend-mode: var(--art-blend); }
 .wordmark { width: 96px; height: 34px; position: relative; }
 .wordmark .fallback { font: 400 24px/34px Georgia, serif; letter-spacing: .06em; color: var(--text-strong); }
@@ -780,11 +808,11 @@ dialog.p5-dialog[open] { display: flex; flex-direction: column; gap: 14px; }
 .bezel.tiny .mirror { border-radius: 5px; }
 #nav-mirror { opacity: 0; transition: opacity .3s; }
 
-.views { position: relative; overflow-y: auto; height: 100%; }
-.view { display: none; padding: 24px 34px 56px; max-width: 1260px; }
+.views { position: relative; display: flex; flex-direction: column; overflow-y: auto; height: 100%; }
+.view { display: none; padding: 24px 34px 56px; max-width: 1260px; width: 100%; flex: 1 0 auto; }
 .view.active { display: block; }
-.view[data-view="screen"] { padding: 0; max-width: none; height: 100%; }
-.view[data-view="screen"] .layout { height: 100%; }
+.view[data-view="screen"] { padding: 0; max-width: none; flex: 1 1 0; min-height: 0; height: auto; }
+.view[data-view="screen"] .layout { height: 100%; min-height: 0; }
 .view-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 20px; }
 .view-head p { max-width: 640px; font-size: 13px; }
 .view-tools { display: flex; align-items: center; gap: 10px; flex: none; }
@@ -870,7 +898,27 @@ dialog.p5-dialog[open] { display: flex; flex-direction: column; gap: 14px; }
 .note.warn { color: var(--warn); }
 .layout .device { height: 100%; }
 
-/* title bar: keyboard link + battery + prominent update indicator */
+/* title bar: keyboard link + battery + high-priority firmware & software update indicators */
+.tb-fw-update { display: inline-flex; align-items: center; gap: 7px; min-block-size: 28px; padding: 0 13px; border-radius: 14px;
+  border: 1px solid var(--fw-update-border); background: var(--fw-update-bg); color: var(--fw-update-fg);
+  font-size: 12.5px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer;
+  box-shadow: 0 2px 12px rgba(217, 119, 6, .34); -webkit-app-region: no-drag;
+  transition: background-color .15s, border-color .15s, box-shadow .15s;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: tb-update-in .28s ease-out;
+  }
+}
+.tb-fw-update:hover { background: var(--fw-update-bg-hover); }
+.tb-fw-update:active { opacity: .92; }
+.tb-fw-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fw-update-fg); flex: none;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: fw-dot-pulse 2.2s ease-in-out infinite;
+  }
+}
+@keyframes fw-dot-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.3); opacity: .65; }
+}
 .tb-update { display: inline-flex; align-items: center; gap: 7px; min-block-size: 28px; padding: 0 12px; border-radius: 14px;
   border: 1px solid var(--update-border); background: var(--update-bg); color: var(--update-fg);
   font-size: 12.5px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer;
@@ -1082,6 +1130,8 @@ dialog.p5-dialog[open] { display: flex; flex-direction: column; gap: 14px; }
   border: 1px solid var(--line); border-radius: 8px; background: var(--inset); }
 .nav-badge { margin-left: auto; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500; line-height: 1.35;
   background: var(--update-bg); border: 1px solid var(--update-border); color: var(--update-fg); white-space: nowrap; }
+.nav-badge.fw-priority { background: var(--fw-update-bg); border-color: var(--fw-update-border); color: var(--fw-update-fg); font-weight: 600; }
+.nav-badge.fw-stock { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-text); }
 .update-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .update-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .update-notes { font-size: 12px; line-height: 1.65; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
@@ -1255,7 +1305,32 @@ details.faq-item[data-faq-id="zg06"] .faq-tag {
 .empty-state-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .kb-empty-list { margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: 12.5px; color: var(--dim); line-height: 1.6; }
 
-/* --- screen firmware flasher ------------------------------------------------------------------------ */
+/* --- screen firmware flasher & global high-priority upgrade bar ------------------------------------- */
+.fw-global-banner {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap;
+  padding: 9px 24px; border-bottom: 1px solid var(--fw-banner-border);
+  background: var(--fw-banner-bg); color: var(--text);
+}
+.fw-global-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.fw-global-tag {
+  display: inline-flex; align-items: center; min-block-size: 22px; padding: 0 9px; border-radius: 11px; flex: none;
+  background: var(--fw-update-bg); border: 1px solid var(--fw-update-border); color: var(--fw-update-fg);
+  font-size: 11.5px; font-weight: 600; line-height: 1;
+}
+.fw-global-title { font-size: 13.5px; font-weight: 600; color: var(--text-strong); white-space: nowrap; }
+.fw-global-desc { font-size: 12.5px; color: var(--text); opacity: .9; }
+.fw-global-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.fw-global-actions .pill { min-block-size: 30px; height: auto; padding: 4px 13px; font-size: 12.5px; }
+.pill.fw-banner-cta {
+  border-color: var(--fw-update-border); background: var(--fw-update-bg); color: var(--fw-update-fg); font-weight: 600;
+}
+.pill.fw-banner-cta:hover { background: var(--fw-update-bg-hover); border-color: var(--fw-update-border); color: var(--fw-update-fg); }
+.fw-hero.upgrade-ready { border-color: var(--fw-banner-border); box-shadow: inset 0 1px 0 var(--fw-banner-bg); }
+.fw-inline-chip {
+  display: inline-flex; align-items: center; margin-left: 8px; padding: 1px 8px; border-radius: 999px;
+  background: var(--fw-update-bg); border: 1px solid var(--fw-update-border); color: var(--fw-update-fg);
+  font-size: 11px; font-weight: 600; vertical-align: middle;
+}
 .fw-callout { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
   padding: 14px 18px; margin-bottom: 18px; border-radius: 14px;
   border: 1px solid var(--accent-border); background: var(--accent-soft); }
@@ -1268,6 +1343,7 @@ details.faq-item[data-faq-id="zg06"] .faq-tag {
   font-size: 12.5px; font-weight: 500; border: 1px solid var(--hair); background: var(--inset); color: var(--text-strong); }
 .fw-badge.ok { border-color: rgba(66, 198, 122, .45); color: var(--green); background: rgba(66, 198, 122, .10); }
 .fw-badge.accent { border-color: var(--accent-border); background: var(--accent-soft); color: var(--text-strong); }
+.fw-badge.upgrade { border-color: var(--fw-update-border); background: var(--fw-update-bg); color: var(--fw-update-fg); font-weight: 600; }
 .fw-badge.warn { border-color: rgba(235, 179, 64, .45); color: var(--warn); background: rgba(235, 179, 64, .10); }
 .fw-badge.err { border-color: rgba(255, 76, 62, .45); color: var(--red); background: rgba(255, 76, 62, .10); }
 .fw-build { font-size: 12.5px; }
@@ -1337,7 +1413,7 @@ details.faq-item[data-faq-id="zg06"] .faq-tag {
 
 /* Forced Colors Mode (Windows High Contrast): keep active borders & selections visible */
 @media (forced-colors: active) {
-  .pill.primary, .nav-item.active, .macro-item.active, .effect.active, .theme-card.active, .tb-update, .nav-badge, .diag-card, details.faq-item[open] {
+  .pill.primary, .pill.fw-banner-cta, .nav-item.active, .macro-item.active, .effect.active, .theme-card.active, .tb-fw-update, .tb-update, .nav-badge, .diag-card, .fw-global-banner, .fw-hero.upgrade-ready, details.faq-item[open] {
     border: 2px solid Highlight;
   }
   .kb-key.sel { outline: 2px solid Highlight; outline-offset: 1px; }

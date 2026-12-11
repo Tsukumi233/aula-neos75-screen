@@ -3,6 +3,8 @@
 "use strict";
 
 const ZADIG_URL = "https://zadig.akeo.ie/";
+const LATEST_PATCH_VERSION = 4;
+const LATEST_FLAGS = 127;
 
 /**
  * @param {object} deps
@@ -151,8 +153,8 @@ function createFlasher(deps) {
       return Promise.resolve({
         ...makeBase(),
         supports_cloud_fallback: true,
-        latest_patch_version: 4,
-        latest_flags: 127,
+        latest_patch_version: LATEST_PATCH_VERSION,
+        latest_flags: LATEST_FLAGS,
         prebuilt_ready: false,
         patch_engine: "toolchain",
         zadig_bundled: false,
@@ -437,4 +439,4 @@ function createFlasher(deps) {
   };
 }
 
-module.exports = { createFlasher, ZADIG_URL };
+module.exports = { createFlasher, ZADIG_URL, LATEST_PATCH_VERSION, LATEST_FLAGS };
