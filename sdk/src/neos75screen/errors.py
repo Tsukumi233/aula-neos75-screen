@@ -44,7 +44,10 @@ class FlashWriteWarning(UserWarning):
 class FrameRejected(Neos75Error):
     """The frame-done event reported a status other than "shown"."""
 
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, *, seq: int | None = None, decode_ms: int | None = None) -> None:
         self.status = status
+        self.seq = seq
+        self.decode_ms = decode_ms
         name = c.FRAME_STATUS_NAMES.get(status, "unknown")
-        super().__init__(f"frame rejected: status 0x{status:02X} ({name})")
+        detail = f", decode {decode_ms} ms" if decode_ms is not None else ""
+        super().__init__(f"frame rejected: status 0x{status:02X} ({name}{detail})")

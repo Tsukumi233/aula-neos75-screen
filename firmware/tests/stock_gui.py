@@ -44,7 +44,6 @@ class StockGUI(Machine):
         self.native = True
         self.uc.mem_map(0xe000e000,0x2000)
         self.uc.mem_map(0x4000c000,0x1000)
-        self.uc.mem_map(0x4000b000,0x1000)
         self.uc.mem_map(0x70000000,0x800000)
         self.uc.mem_write(0xe000ed88,struct.pack('<I',0xf << 20))
         self.uc.reg_write(UC_ARM_REG_FPEXC,0x40000000)

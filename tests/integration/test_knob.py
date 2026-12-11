@@ -82,7 +82,7 @@ def test_proto2_hello_and_status_fields(variant: str) -> None:
     try:
         hello = value.screen.hello()
         assert hello.realtime and hello.knob
-        assert (hello.proto_version, hello.patch_version) == (2, 3)
+        assert (hello.proto_version, hello.patch_version) == (2, 4)
         assert hello.host_timeout_ms == 10000
         assert (hello.canvas_w, hello.canvas_h, hello.image_w, hello.image_h) == (480, 360, 480, 360)
         assert hello.max_frame_bytes == 172804 and hello.buffers == 1

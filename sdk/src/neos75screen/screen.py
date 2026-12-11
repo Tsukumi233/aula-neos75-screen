@@ -19,8 +19,8 @@ from . import protocol as p
 from .errors import FlashWriteWarning, FrameRejected, Neos75Error, ProtocolError, StockFirmware, Timeout
 from .events import Event, EventHub, Keepalive, KnobCallback, PageCallback, VisibilityCallback
 from .feed import FrameFeed
-from .imaging import (Fit, ImageSource, Subsampling, encode_jpeg, inspect_jpeg, prepare_image,
-                      strip_app_segments, to_rgb565)
+from .imaging import (Fit, ImageSource, Subsampling, encode_jpeg, ensure_min_dc_huffman, inspect_jpeg,
+                      prepare_image, strip_app_segments, to_rgb565)
 from .protocol import DeviceInfo, FrameDone, Hello, KnobEvent, PageEvent, Status, VisibilityEvent
 from .transport import Transport, open_transport
 
@@ -509,7 +509,7 @@ class Screen:
         hello = self._require_realtime()
         if not hello.supports_jpeg:
             raise ProtocolError("the device does not accept JPEG frames")
-        jpeg = strip_app_segments(jpeg)
+        jpeg = ensure_min_dc_huffman(strip_app_segments(jpeg))
         info = inspect_jpeg(jpeg)
         if info.width > hello.image_w or info.height > hello.image_h:
             raise ValueError(f"JPEG is {info.width}x{info.height}; the maximum is {hello.image_w}x{hello.image_h}")
@@ -682,7 +682,7 @@ class Screen:
         if result.status == c.FRAME_SUPERSEDED:
             return result  # the knob moved on; the next frame is for the new page
         if result.status is not None and not result.shown:
-            raise FrameRejected(result.status)
+            raise FrameRejected(result.status, seq=result.seq, decode_ms=result.decode_ms)
         return result
 
     def _knob_moved(self, epochs: tuple[int, int]) -> bool:
@@ -711,7 +711,7 @@ class Screen:
         hello = self._require_realtime()
         if not hello.region:
             raise ProtocolError("this firmware has no region frames")
-        jpeg = strip_app_segments(jpeg)
+        jpeg = ensure_min_dc_huffman(strip_app_segments(jpeg))
         info = inspect_jpeg(jpeg)
         w, h = info.width, info.height
         if w % c.REGION_ALIGN or h % c.REGION_ALIGN or x % 2 or y % 2 or x < 0 or y < 0                 or x + w > hello.canvas_w or y + h > hello.canvas_h or w * h > c.REGION_MAX_PIXELS:
@@ -730,7 +730,7 @@ class Screen:
         hello = self._require_realtime()
         if not hello.page_cache:
             raise ProtocolError("this firmware has no page cache")
-        jpeg = strip_app_segments(jpeg)
+        jpeg = ensure_min_dc_huffman(strip_app_segments(jpeg))
         info = inspect_jpeg(jpeg)
         if (info.width, info.height) != (hello.canvas_w, hello.canvas_h):
             raise ValueError(f"a cached page is {hello.canvas_w}x{hello.canvas_h}, not {info.width}x{info.height}")
@@ -849,7 +849,7 @@ class Screen:
             stats.hidden += 1
             run.resend = True
         else:
-            raise FrameRejected(result.status or 0)
+            raise FrameRejected(result.status or 0, seq=result.seq, decode_ms=result.decode_ms)
 
     # --- stock helpers ------------------------------------------------------------------------------
 

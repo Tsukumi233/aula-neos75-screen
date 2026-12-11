@@ -454,8 +454,8 @@ class Engine:
         caps = screen.capabilities
         info = {"fake": self.fake, "realtime": caps.realtime,
                 "capabilities": {k: getattr(caps, k, None) for k in
-                                 ("proto_version", "patch_version", "knob", "host_pages", "telemetry", "region",
-                                  "test_knob", "knob_takeover")}}
+                                 ("proto_version", "patch_version", "flags", "knob", "host_pages", "telemetry",
+                                  "region", "test_knob", "knob_takeover")}}
         if caps.realtime:
             info["capabilities"]["image"] = list(caps.image_size)
         try:

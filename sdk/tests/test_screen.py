@@ -176,6 +176,63 @@ def test_rejected_frames_raise(connect: Connect, status: int) -> None:
     with pytest.raises(FrameRejected) as info:
         screen.show(gradient())
     assert info.value.status == status
+    assert info.value.seq == 1 and info.value.decode_ms is not None
+
+
+def test_raw_single_symbol_dc_jpeg_is_sanitized_before_send(connect: Connect, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+    from neos75screen import imaging
+
+    def _dc_counts(jpg: bytes) -> list[int]:
+        out: list[int] = []
+        for marker, start, end in imaging._segments(jpg):
+            if marker == 0xC4:
+                body = jpg[start + 4:end]
+                k = 0
+                while k + 17 <= len(body):
+                    tid = body[k]
+                    total = sum(body[k + 1:k + 17])
+                    if (tid & 0xF0) == 0:
+                        out.append(total)
+                    k += 17 + total
+        return out
+
+    def _assert_no_single_dc(jpg: bytes, min_len: int) -> None:
+        assert jpg[:2] == b"\xff\xd8" and len(jpg) > min_len
+        counts = _dc_counts(jpg)
+        assert counts and all(total >= 2 for total in counts)
+
+    def _raw_solid(size: tuple[int, int]) -> bytes:
+        buf = io.BytesIO()
+        # Mid-gray (128, 128, 128) has DC diff == 0 on every MCU even at 480x360, yielding 1-symbol DC tables.
+        Image.new("RGB", size, (128, 128, 128)).save(buf, "JPEG", quality=80, subsampling="4:2:0", optimize=True)
+        raw = buf.getvalue()
+        assert any(total == 1 for total in _dc_counts(raw))
+        return raw
+
+    raw_small = _raw_solid((16, 16))
+    raw_full = _raw_solid((480, 360))
+
+    # 1) Full frame (UB, 13-byte header) across the real BA wire transport
+    screen, fake, transport = connect()
+    screen.show_jpeg(raw_small)
+    assert len(fake.shown) == 1
+    ba = [r for r in transport.written if r[0] == c.BA]
+    sent_ub = b"".join(r[2:2 + r[1]] for r in ba[1:])
+    assert sent_ub[:2] == b"UB"
+    _assert_no_single_dc(sent_ub[13:], len(raw_small))
+
+    # 2) Region frame (UR, 14-byte header) and Page cache (UC, 8-byte header)
+    screen._hello = replace(screen._hello, flags=screen._hello.flags | 0x18)
+    captured: list[bytes] = []
+    monkeypatch.setattr(screen, "_show_stream", lambda _kind, stream: captured.append(stream))
+    screen.show_region(raw_small, 0, 0)
+    assert captured[-1][:2] == b"UR"
+    _assert_no_single_dc(captured[-1][14:], len(raw_small))
+
+    screen.cache_page(0, raw_full)
+    assert captured[-1][:2] == b"UC"
+    _assert_no_single_dc(captured[-1][8:], len(raw_full))
 
 
 def test_not_in_realtime_mode_status(connect: Connect) -> None:

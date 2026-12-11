@@ -75,7 +75,7 @@ class _Sender(threading.Thread):
         self.frame: Image.Image | None = None
         self.force = False
         self.page: int | None = None                         # the host page the waiting frame shows
-        self.jobs: OrderedDict[int, bytes] = OrderedDict()   # page -> cache JPEG (newest per page)
+        self.jobs: OrderedDict[int, tuple[bytes, int | None, int | None]] = OrderedDict()  # page -> (JPEG, epoch, gen)
         self.stopping = False
         self.shown: Image.Image | None = None
         self.failures = 0
@@ -87,11 +87,15 @@ class _Sender(threading.Thread):
             self.page = page
             self.cv.notify()
 
-    def cache(self, page: int, jpeg: bytes) -> None:
+    def cache(self, page: int, jpeg: bytes, gen: int | None = None, epoch: int | None = None) -> None:
         with self.cv:
             self.jobs.pop(page, None)
-            self.jobs[page] = jpeg
+            self.jobs[page] = (jpeg, epoch, gen)
             self.cv.notify()
+
+    def clear_cache_jobs(self) -> None:
+        with self.cv:
+            self.jobs.clear()
 
     def stop(self) -> None:
         with self.cv:
@@ -128,13 +132,31 @@ class _Sender(threading.Thread):
                         shown = False
                     self.shown = frame if shown else None
                 else:
-                    r._upload_cache(*job)
+                    cache_page, (cache_jpeg, cache_epoch, cache_gen) = job
+                    lock = getattr(r, "_cache_op_lock", None)
+                    with (lock if lock is not None else contextlib.nullcontext()):
+                        if cache_epoch is not None and getattr(r, "_cache_epoch", cache_epoch) != cache_epoch:
+                            continue
+                        try:
+                            r._upload_cache(cache_page, cache_jpeg)
+                        except DeviceLost:
+                            raise
+                        except (Neos75Error, ValueError, OSError) as exc:
+                            # A failed background cache upload leaves the shown canvas intact and keeps
+                            # the page in cooldown so a persistently failing page cannot starve others.
+                            epoch_ok = cache_epoch is None or getattr(r, "_cache_epoch", cache_epoch) == cache_epoch
+                            gens = getattr(r, "_cache_gen", None)
+                            gen_ok = cache_gen is None or gens is None or gens.get(cache_page) == cache_gen
+                            if epoch_ok and gen_ok and hasattr(r, "_cache_jpeg"):
+                                r._cache_jpeg.pop(cache_page, None)
+                            r.log(f"page cache {library.page_label(cache_page)}: {exc}")
+                            continue
                 self.failures = 0
             except DeviceLost:
                 r._wake.set()   # the render loop sees `screen.lost` and ends the run
                 return
-            except (Neos75Error, OSError) as exc:
-                # A rejected or timed-out frame: show the next one in full. Keep going; back off if it repeats.
+            except (Neos75Error, ValueError, OSError) as exc:
+                # A rejected, oversized, or timed-out frame: show the next one in full. Keep going; back off if it repeats.
                 self.failures += 1
                 self.shown = None
                 r.log(f"send failed ({self.failures}): {exc}")
@@ -183,8 +205,11 @@ class WidgetRunner:
         self.late_frames = 0                           # frames that crossed a knob step (see _Sender)
         self._sending_page: int | None = None          # the host page of the frame being sent
         self._sender: _Sender | None = None
-        self._cached: dict[int, float] = {}            # page cache: page index -> upload time
+        self._cached: dict[int, float] = {}            # page cache: page index -> last attempt/upload time
         self._cache_jpeg: dict[int, tuple[bytes, bytes]] = {}  # page index -> (capture_key, encoded_jpeg)
+        self._cache_gen: dict[int, int] = {}           # page index -> monotonic upload generation within epoch
+        self._cache_epoch = 0                          # monotonic across _register(); never reset
+        self._cache_op_lock = threading.Lock()         # serializes _register() with in-flight UC uploads
         self._cache_at = float("-inf")
         self._warm = True                              # upload every page's picture on the next pass
         self._config_stamp = self._stamp()
@@ -285,13 +310,20 @@ class WidgetRunner:
 
     def _register(self) -> None:
         """Tell the firmware how many pages there are; it answers with the page it shows."""
-        self._cached.clear()   # a new count forgets the device's cache; a new order makes it wrong
-        self._cache_jpeg.clear()
-        self._warm = True
-        if self.paged:
-            self.index = min(self.screen.set_pages(len(self.pages)), len(self.pages) - 1)
-            self.log(f"{len(self.pages)} page(s) in the knob cycle: "
-                     + ", ".join(f"{library.page_label(i)} {p.name}" for i, p in enumerate(self.pages)))
+        # Bump epoch and flush queued stale UC jobs before waiting on an in-flight upload so the
+        # sender thread cannot dequeue another stale job ahead of set_pages().
+        self._cache_epoch += 1
+        if self._sender is not None:
+            self._sender.clear_cache_jobs()
+        with self._cache_op_lock:
+            self._cached.clear()   # a new count forgets the device's cache; a new order makes it wrong
+            self._cache_jpeg.clear()
+            self._cache_gen.clear()
+            self._warm = True
+            if self.paged:
+                self.index = min(self.screen.set_pages(len(self.pages)), len(self.pages) - 1)
+                self.log(f"{len(self.pages)} page(s) in the knob cycle: "
+                         + ", ".join(f"{library.page_label(i)} {p.name}" for i, p in enumerate(self.pages)))
 
     # --- main loop ---------------------------------------------------------------------------------
 
@@ -461,10 +493,12 @@ class WidgetRunner:
 
     def _upload_cache(self, page: int, jpeg: bytes) -> None:
         result = self.screen.cache_page(page, jpeg)
-        if result.hidden:
-            self._cached.pop(page, None)   # not stored: try again later
-        else:
+        confirmed = getattr(result, "shown", not getattr(result, "hidden", False))
+        if confirmed:
             self.bytes += len(jpeg)
+        # Unconfirmed uploads (hidden, superseded, or timed out) leave both the memoized JPEG
+        # encoding and the cooldown timestamp intact so the next due cycle retries cleanly without
+        # clobbering a newer generation or starving other pages.
 
     def _refresh_cache(self, tabs: dict, data: dict, period: float,
                        upload: Callable[[int, bytes], None] | None = None,
@@ -480,10 +514,25 @@ class WidgetRunner:
         if not self._warm and now - self._cache_at < spacing:
             return
         if upload is None:
-            upload = self._sender.cache if self._sender is not None else self._upload_cache
+            sender = self._sender
+            epoch = self._cache_epoch
+            def _queue_cache(page: int, jpeg: bytes) -> None:
+                gen = self._cache_gen.get(page, 0) + 1
+                self._cache_gen[page] = gen
+                if sender is not None:
+                    sender.cache(page, jpeg, gen, epoch)
+                else:
+                    self._upload_cache(page, jpeg)
+            upload = _queue_cache
         n = len(self.pages)
         due = [i for i in range(n) if now - self._cached.get(i, float("-inf")) >= CACHE_REFRESH_S]
-        due.sort(key=lambda i: min((i - self.index) % n, (self.index - i) % n))
+        if self._warm:
+            due.sort(key=lambda i: min((i - self.index) % n, (self.index - i) % n))
+        else:
+            # Stalest page first so fast pages (spacing == CACHE_REFRESH_S) rotate through every
+            # page instead of endlessly re-uploading the currently visible page; ties go to nearest.
+            due.sort(key=lambda i: (self._cached.get(i, float("-inf")),
+                                    min((i - self.index) % n, (self.index - i) % n)))
         shown_live = not (self._hidden and screen is not None)
         sources = sources or {}
         for i in due if self._warm else due[:1]:
@@ -509,7 +558,7 @@ class WidgetRunner:
                 self._cached[i] = now
                 upload(i, jpeg)
             except (ValueError, FrameRejected) as exc:
-                self._cached.pop(i, None)
+                self._cached[i] = now
                 self._cache_jpeg.pop(i, None)
                 self.log(f"page cache {library.page_label(i)}: {exc}")
         self._warm = False
@@ -668,6 +717,10 @@ class WidgetRunner:
         curr_key = frame.info.get("neos_media_key")
         prev_key = shown.info.get("neos_media_key") if shown is not None else None
         cache_key = (prev_key, curr_key, quality, region_ok) if curr_key is not None and (shown is None or prev_key is not None) else None
+        cap_bytes = (getattr(getattr(self.screen, "capabilities", None), "max_frame_bytes", None)
+                     if self.screen is not None else None)
+        full_max = (cap_bytes - 13) if (cap_bytes and cap_bytes > 13) else None
+        region_max = (cap_bytes - 14) if (cap_bytes and cap_bytes > 14) else None
         if cache_key is not None:
             with self._media_encode_lock:
                 cached = self._media_encode_cache.get(cache_key)
@@ -681,7 +734,7 @@ class WidgetRunner:
                             if not self._still_on(self._sending_page):
                                 return False
                             result = self.screen.show_region(jpeg, x, y)
-                            if result.hidden or result.status == c.FRAME_SUPERSEDED:
+                            if not result.shown:
                                 return False
                             self.regions += 1
                             self.bytes += len(jpeg)
@@ -706,10 +759,10 @@ class WidgetRunner:
                 for x, y, w, h in rects:
                     if not self._still_on(self._sending_page):
                         return False
-                    jpeg = encode_jpeg(frame.crop((x, y, x + w, y + h)), quality, optimize=True)
+                    jpeg = encode_jpeg(frame.crop((x, y, x + w, y + h)), quality, optimize=True, max_bytes=region_max)
                     encoded_regions.append(jpeg)
                     result = self.screen.show_region(jpeg, x, y)
-                    if result.hidden or result.status == c.FRAME_SUPERSEDED:
+                    if not result.shown:
                         return False
                     self.regions += 1
                     self.bytes += len(jpeg)
@@ -719,7 +772,7 @@ class WidgetRunner:
             except FrameRejected as exc:
                 if exc.status != c.FRAME_NO_CANVAS:
                     raise
-        full_jpeg = encode_jpeg(frame, quality, optimize=True)
+        full_jpeg = encode_jpeg(frame, quality, optimize=True, max_bytes=full_max)
         if cache_key is not None:
             self._cache_media_encode(cache_key, None, [full_jpeg])
         return self._send(full_jpeg)

@@ -150,6 +150,9 @@ function createFlasher(deps) {
     if (!SUPPORTED_OS || !fs.existsSync(paths.script) || SHOTS || FAKE) {
       return Promise.resolve({
         ...makeBase(),
+        supports_cloud_fallback: true,
+        latest_patch_version: 4,
+        latest_flags: 127,
         prebuilt_ready: false,
         patch_engine: "toolchain",
         zadig_bundled: false,

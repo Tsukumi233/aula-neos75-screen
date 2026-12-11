@@ -144,6 +144,9 @@ interface FlasherPromptDetails {
   mode?: "patch" | "restore";
   target?: string;
   build_string?: string;
+  source_kind?: string;
+  device_build_string?: string;
+  patch_version?: number;
   restore_source_label?: string;
   device_state?: string;
   backup_dir?: string;
@@ -222,6 +225,9 @@ interface FirmwareTargetInfo {
 interface FirmwareProbe {
   supported: boolean;
   supports_backup_free_restore?: boolean;
+  supports_cloud_fallback?: boolean;
+  latest_patch_version?: number;
+  latest_flags?: number;
   fake?: boolean;
   platform?: string;
   scriptFound?: boolean;

@@ -4,13 +4,14 @@ import json
 from pathlib import Path
 import struct
 import zlib
-from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3
 from unicorn.arm_const import UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC
 
 BUILD=Path(__file__).resolve().parents[1]/'build'
 RGB_BASE=0x800fe604
 REGION_RGB=RGB_BASE+480*360*2
+REG_JPEG_CR=0x4000b004
 
 class Image(c.LittleEndianStructure):
     _fields_=[('header',c.c_uint32),('size',c.c_uint32),('data',c.c_uint32)]
@@ -40,9 +41,13 @@ class Machine:
         if cpu_model is not None: self.uc.ctl_set_cpu_model(cpu_model)
         self.uc.mem_map(0,0x80000)
         self.uc.mem_map(0x20000000,0x10000)
+        self.uc.mem_map(0x4000b000,0x1000)
         self.uc.mem_map(0x80000000,0x200000)
         self.uc.mem_write(0x8000,(build_dir/f'neos75_rt_{variant}.bin').read_bytes())
         self.sent=[]; self.calls=[]; self.call_args=[]; self.decode_success=True
+        self.decode_return_zero=False; self.decode_done_byte=None
+        self.wedge_on_fail=False; self.jpeg_wedged=False
+        self.jpeg_resets=0; self.jpeg_cr_writes=[]
         self.decode_pattern='fixed'   # 'input': pixels derived from the JPEG bytes (which image was decoded)
         self.pending_knobs=[]; self.pending_codes=[]; self.current_screen=0x80003000
         self.objects={}; self.decode_calls=[]; self.invalidated=[]
@@ -80,6 +85,7 @@ class Machine:
         self.stubs.update({addr:lambda:0 for n,addr in self.symbols.items() if n.startswith('stock_')})
         self.allowed_exec=set()
         self.uc.hook_add(UC_HOOK_CODE,self.hook)
+        self.uc.hook_add(UC_HOOK_MEM_WRITE,self.jpeg_cr_write,begin=REG_JPEG_CR,end=REG_JPEG_CR+3)
         self.call('rt_init')
         self.uc.mem_write(a.get('ADDR_PAGE_GATE',0x2000bf77),b'\x01')
 
@@ -127,13 +133,29 @@ class Machine:
         self.uc.mem_write(0x20003b78,bytes(4)); return 0
     def send(self):
         self.sent.append(bytes(self.uc.mem_read(self.uc.reg_read(UC_ARM_REG_R0),64))); return 0
+    def jpeg_cr_write(self,uc,access,address,size,value,_):
+        if address==REG_JPEG_CR:
+            self.jpeg_cr_writes.append((size,value))
+            if value&8:
+                self.jpeg_resets+=1
+                self.jpeg_wedged=False
     def decode(self):
+        # Model hardware self-clearing bit 3 of JPEG->CR before starting a new decode.
+        cr=struct.unpack('<I',self.uc.mem_read(REG_JPEG_CR,4))[0]
+        if cr&8:
+            self.uc.mem_write(REG_JPEG_CR,struct.pack('<I',cr&~8))
         args=tuple(self.uc.reg_read(r) for r in
                    (UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3))
         args+=struct.unpack('<II',self.uc.mem_read(self.uc.reg_read(UC_ARM_REG_SP),8))
         self.decode_calls.append(args)
+        if self.jpeg_wedged:
+            self.uc.mem_write(self.addrs.get('ADDR_JPEG_DONE',0x20003662),b'\x00')
+            return 0
+        ret_ok=self.decode_success and not self.decode_return_zero
+        done_byte=(1 if self.decode_success else 0) if self.decode_done_byte is None else (self.decode_done_byte&0xff)
+        ok=ret_ok and bool(done_byte)
         # Deterministic peripheral output, not a simulation of JPEG hardware.
-        if self.decode_success:
+        if ok:
             state=self.state()
             if args[3]==REGION_RGB:
                 # region: a distinct word per pixel pair (u32 index + 0xA0000000), to check placement
@@ -150,8 +172,10 @@ class Machine:
                     self.uc.mem_write(args[3],word*(size//2))
                 else:
                     self.uc.mem_write(args[3],bytes.fromhex('34 12')*(size//2))
-        self.uc.mem_write(self.addrs.get('ADDR_JPEG_DONE',0x20003662),bytes([self.decode_success]))
-        return self.uc.reg_read(UC_ARM_REG_R3) if self.decode_success else 0
+        elif self.wedge_on_fail:
+            self.jpeg_wedged=True
+        self.uc.mem_write(self.addrs.get('ADDR_JPEG_DONE',0x20003662),bytes([done_byte]))
+        return self.uc.reg_read(UC_ARM_REG_R3) if ret_ok else 0
 
     def invalidate_area(self):
         obj=self.uc.reg_read(UC_ARM_REG_R0)

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent
 # The stock-firmware backup of this keyboard: the folder in NEOS75_BACKUP, else ~/Tools/aula_neos75_backup.
 BACKUP = Path(os.environ.get('NEOS75_BACKUP') or Path.home() / 'Tools' / 'aula_neos75_backup') / 'app_8000_7F000.bin'
 BASE, APP_SIZE, CODE = 0x8000, 0x77000, 0x4ab00
+PATCH_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -45,8 +46,11 @@ TARGETS: tuple[Target, ...] = (
         sha256='66679ff2cb06ab5a5e47673f679e14e68bf2082fb6401b3808ca58d7f2e1a40c',
         raw_sha256=None,
         content_end=0x4aacc,
-        approved_release_sha256='209be02c12840aca1c424a83148292fb93a21b305d17b9787bc5c4137d836f73',
+        approved_release_sha256='a568158e861650bee8a53133ca2d0edef513837d7e81bc08eb4b5bb6856a3b3d',
         known_patch_images=(
+            (279912, 'a568158e861650bee8a53133ca2d0edef513837d7e81bc08eb4b5bb6856a3b3d'),  # v4 release
+            (279864, '92e50c5fc86697659f3d1b993e9ec6c88e48a54c26038d9e289b8c4c6fcf8c2f'),  # v4 dev
+            (279912, '5b3a193ccf52c86757600d93e9f4163bbcc6138e48c6c027fbbb5f976dc8155c'),  # v3m candidate release (hw-verified)
             (278856, '209be02c12840aca1c424a83148292fb93a21b305d17b9787bc5c4137d836f73'),  # v3l release
             (278808, '9603501245dae82325018407487ba7f2741c3a9d10952a4f285c68e082a3ca09'),  # v3l dev
             (278712, '2710bdd4c309d2a28f9f80023c8ffe3301336656e379b418259a069de60caabd'),  # v3k release
@@ -121,8 +125,10 @@ TARGETS: tuple[Target, ...] = (
         sha256='74f2fa47a76206526ade19dc66c398fa18dbfecf779c008b4470cf63706a726b',
         raw_sha256='0deb0afce2e5846e2b90336d331361eb70c089a4ea95ca783be70b17c82f8cc0',
         content_end=0x4a7d0,
-        approved_release_sha256='f3a6b3825c9b4254918a604ba888a429eaf88a40dda3ee994e2c194c0d28c86f',
+        approved_release_sha256='603491195d19e307179f1196436b3b866d3653d2b0afffb4fca534f648612955',
         known_patch_images=(
+            (279912, '603491195d19e307179f1196436b3b866d3653d2b0afffb4fca534f648612955'),  # v4 cloud 420 release
+            (279864, 'bec874e5d38454a1953996ec2e09123d2e35725a4ca6b45d06c17fc34ef31e16'),  # v4 cloud 420 dev
             (278856, 'f3a6b3825c9b4254918a604ba888a429eaf88a40dda3ee994e2c194c0d28c86f'),  # v3l cloud 420 release
             (278808, '6e069851a49dc14cc7e06fa4e55bac8f179902bff4d317ed8796b5b339c66bb7'),  # v3l cloud 420 dev
         ),
@@ -196,6 +202,13 @@ SHA256 = TARGETS[0].sha256
 CONTENT_END = TARGETS[0].content_end
 HOOKS = TARGETS[0].hooks
 SUPPORTED_SHAS = {t.sha256: t for t in TARGETS}
+
+
+def target_by_name(name: str) -> Target:
+    for t in TARGETS:
+        if t.name == name:
+            return t
+    raise ValueError(f'Unknown target: {name}')
 
 
 def digest(data):
@@ -391,7 +404,7 @@ def compile_runtime(target: Target, variant: str = 'release', outdir: Path | Non
         'target': target.name,
         'build_string': target.build_string,
         'proto_version': 2,
-        'patch_version': 3,
+        'patch_version': PATCH_VERSION,
         'input_sha256': target.sha256,
         'approved_release_sha256': target.approved_release_sha256,
         'code_addr': f'0x{CODE:08x}',
@@ -504,7 +517,7 @@ def _publish_patch_outputs(outdir: Path, target: Target, variant: str, padded: b
             diff_lines.append(f'{BASE+offset:08X}\t{offset:06X}\t{padded[offset]:02X}\t{new:02X}\n')
     _atomic_write(outdir / f'neos75_rt_{variant}.diff.tsv', ''.join(diff_lines).encode('ascii'))
     metadata = dict(variant=variant, target=target.name, build_string=target.build_string,
-                    proto_version=2, patch_version=3, source=source,
+                    proto_version=2, patch_version=PATCH_VERSION, source=source,
                     sha256=digest(image), input_sha256=target.sha256, bytes=len(image),
                     appended_start=f'0x{CODE:08x}', appended_bytes=len(code), hooks=changes,
                     addrs={k: f'0x{v:08x}' for k, v in target.addrs.items()},
@@ -540,7 +553,7 @@ def apply_prebuilt(data: bytes, outdir: Path | None = None, *, base_dir: Path | 
                                           code, patches, symbols, source='prebuilt')
     else:
         metadata = dict(variant='release', target=target.name, build_string=target.build_string,
-                        proto_version=2, patch_version=3, source='prebuilt',
+                        proto_version=2, patch_version=PATCH_VERSION, source='prebuilt',
                         sha256=actual_sha, input_sha256=target.sha256, bytes=len(product_bytes),
                         appended_start=f'0x{CODE:08x}', appended_bytes=len(code), hooks=patches,
                         addrs={k: f'0x{v:08x}' for k, v in target.addrs.items()},

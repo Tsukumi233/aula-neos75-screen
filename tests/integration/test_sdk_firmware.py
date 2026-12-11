@@ -197,3 +197,24 @@ def test_region_frames_from_the_sdk() -> None:
         screen.show_region(encode_jpeg(Image.new("RGB", (40, 32)), 85), 0, 0)
     with pytest.raises(ValueError):
         screen.show_region(patch, 440, 0)                    # past the right edge
+
+
+def test_single_symbol_dc_jpeg_sanitized_accepted_by_rt_jpeg() -> None:
+    import io
+    from neos75screen.imaging import encode_jpeg
+    screen, machine = connect("dev")
+    assert screen.show(Image.new("RGB", (480, 360), "black")).shown
+    # Verify firmware rt_jpeg() directly rejects raw un-sanitized 1-symbol DC JPEG from Pillow optimize=True.
+    raw_buf = io.BytesIO()
+    Image.new("RGB", (16, 16), (0, 255, 0)).save(raw_buf, "JPEG", quality=80, subsampling="4:2:0", optimize=True)
+    raw_1dc = raw_buf.getvalue()
+    machine.uc.mem_write(0x800D4200, raw_1dc)
+    assert machine.call("rt_jpeg", 0x800D4200, len(raw_1dc), 16, 16) == 0
+    # Solid green 16x16 emits a 1-symbol chroma DC table under optimize=True; ensure_min_dc_huffman pads it
+    # to 2 symbols and the real Thumb-2 rt_jpeg() validator in firmware accepts both UR and UC.
+    patch = encode_jpeg(Image.new("RGB", (16, 16), (0, 255, 0)), 80, optimize=True)
+    result = screen.show_region(patch, 16, 16)
+    assert result.shown and machine.state().errors == 0
+    screen.set_pages(2)
+    full_gray = encode_jpeg(Image.new("RGB", (480, 360), (128, 128, 128)), 80, optimize=True)
+    assert screen.cache_page(1, full_gray).shown and machine.state().errors == 0

@@ -436,7 +436,7 @@ def test_factory_hook_entry_execution_in_unicorn(tmp_path: Path):
     m.sent.clear()
     _call_addr(m, usb_hook, 0, 0x2000e000, 64)
     _call_addr(m, gui_hook, 0)
-    assert len(m.sent) == 1 and m.sent[0][5:10] == bytes([1, ord('N'), ord('S'), 2, 3]) and m.sent[0][25] == 127
+    assert len(m.sent) == 1 and m.sent[0][5:10] == bytes([1, ord('N'), ord('S'), 2, patch.PATCH_VERSION]) and m.sent[0][25] == 127
     # 3. Verify init_table slot points directly to rt_init | 1.
     assert struct.unpack_from('<I', image, 0x48248 - patch.BASE)[0] == (m.symbols['rt_init'] | 1)
 
@@ -446,7 +446,7 @@ def test_cloud_target_independent_metadata_and_call_decoding():
     targets = {t.name: t for t in patch.TARGETS}
     assert set(targets) == {'factory_20260906_2318', 'cloud_20260906_2047'}
     cloud = targets['cloud_20260906_2047']
-    assert cloud.approved_release_sha256 == 'f3a6b3825c9b4254918a604ba888a429eaf88a40dda3ee994e2c194c0d28c86f'
+    assert cloud.approved_release_sha256 == '603491195d19e307179f1196436b3b866d3653d2b0afffb4fca534f648612955'
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
 
     assert struct.unpack('<I', bytes.fromhex(cloud.init_table[1]))[0] == (0x2df34 | 1)
@@ -491,7 +491,7 @@ def test_cloud_target_build_and_hook_entry_execution_if_present(tmp_path: Path):
     _call_addr(m, usb_hook, 0, 0x2000e000, 64)
     _call_addr(m, gui_hook, 0)
     hello = m.sent.pop()
-    assert hello[5:10] == bytes([1, ord('N'), ord('S'), 2, 3]) and hello[25] == 127
+    assert hello[5:10] == bytes([1, ord('N'), ord('S'), 2, patch.PATCH_VERSION]) and hello[25] == 127
     m.control(2)
     assert m.state().active == 1 and 0x2b068 in m.calls
     m.calls.clear()
@@ -707,7 +707,7 @@ def run_firmware_job(tmp_path, monkeypatch):
             assert lock.exists() and now >= 20
             probes.append(now)
             return dict(model='Neos75', build=target.build_string, realtime='--restore' not in args,
-                        flags=127, proto_version=2, patch_version=3)
+                        flags=127, proto_version=2, patch_version=patch.PATCH_VERSION)
 
         def resume(client, was_running):
             assert was_running and not lock.exists()
@@ -873,7 +873,7 @@ const fs = { existsSync: () => true, mkdirSync() {}, statSync(p) {
   if (p === path.resolve('missing')) throw Error('missing');
   return { isDirectory: () => p === path.resolve('backup') };
 } };
-const modules = { electron: { app, ipcMain: { handle: (k, f) => handlers.set(k, f) } },
+const modules = { electron: { app, ipcMain: { handle: (k, f) => handlers.set(k, f) }, powerSaveBlocker: { start: () => 1, stop() {}, isStarted: () => false } },
                   fs, child_process: { spawn } };
 const ctx = vm.createContext({ require: k => modules[k] || require(k), __dirname: path.resolve('app'),
                                winStub, process: { platform: 'win32', argv: [], env: { NEOS75_HOME: 'home' } } });
@@ -1235,6 +1235,344 @@ def test_open_dfu_bundled_zadig_prompt_and_pnp_retry(tmp_path: Path, monkeypatch
     assert kind == 'zadig' and details['bundled'] is True
     assert '离线 Zadig' in msg
     assert any('打开内置驱动工具（Zadig）' in s for s in details['steps'])
+
+
+def test_patch_version_upgrade_gate_distinguishes_v3_and_v4(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """v3 (flags=127, patch_version=3) proceeds into upgrade without --force; v4 skips as already_latest."""
+    monkeypatch.setenv('NEOS75_HOME', str(tmp_path / 'home'))
+    monkeypatch.setattr(patch_screen, 'DEFAULT_BACKUP_DIR', tmp_path / 'bak')
+    monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
+    monkeypatch.setattr(patch_screen, 'ensure_toolchain_ready', lambda: None)
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, False))
+    monkeypatch.setattr(patch_screen, 'resume_service', lambda *_: None)
+    monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, None))
+    monkeypatch.setattr(patch_screen.GuiBridge, '_read_loop', lambda self: None)
+    entered: list[str] = []
+
+    def fake_enter(expected_path=None):
+        entered.append('dfu')
+        raise RuntimeError('reached_dfu_upgrade')
+
+    monkeypatch.setattr(patch_screen, 'enter_dfu_via_hid', fake_enter)
+
+    # Already on latest v4 -> clean already_latest without entering DFU.
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
+        model='Neos75', build='V1.0.3 Sep  6 2026 23:18:16', realtime=True,
+        flags=127, proto_version=2, patch_version=patch.PATCH_VERSION, path='p0',
+    ))
+    out_v4 = io.StringIO()
+    monkeypatch.setattr(sys, 'stdout', out_v4)
+    assert patch_screen.main(['--gui-json']) == 0
+    events_v4 = [json.loads(line) for line in out_v4.getvalue().splitlines()]
+    assert events_v4[-1]['mode'] == 'already_latest' and entered == []
+
+    # On older v3 (patch_version=3, flags=127) -> proceeds to DFU upgrade WITHOUT --force!
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
+        model='Neos75', build='V1.0.3 Sep  6 2026 23:18:16', realtime=True,
+        flags=127, proto_version=2, patch_version=3, path='p0',
+    ))
+    out_v3 = io.StringIO()
+    monkeypatch.setattr(sys, 'stdout', out_v3)
+    assert patch_screen.main(['--gui-json']) == 1
+    assert entered == ['dfu']
+
+
+def test_backup_free_registered_patch_upgrade_and_corrupted_rejection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A genuine registered v3/v4 patch upgrades in place without a prior backup; corrupted code/backup aborts."""
+    monkeypatch.setenv('NEOS75_HOME', str(tmp_path / 'home'))
+    bl, factory_bytes, cfg = _factory_boot_and_app()
+    patched_img, _ = patch.build(factory_bytes, 'release', tmp_path / 'built')
+    patched_full = patched_img + b'\xff' * (patch.APP_SIZE - len(patched_img))
+
+    # 1. Real v3 -> v4 upgrade: when the shipped v3l binary exists locally, verify it upgrades backup-free;
+    #    also verify a distinct registered prior build upgrades backup-free on clean checkouts.
+    shipped_v3l = patch.ROOT / 'build' / 'auto_dryrun' / 'neos75_rt_release.bin'
+    if shipped_v3l.is_file() and patch.digest(shipped_v3l.read_bytes()) == '209be02c12840aca1c424a83148292fb93a21b305d17b9787bc5c4137d836f73':
+        v3l_full = shipped_v3l.read_bytes().ljust(patch.APP_SIZE, b'\xff')
+        src_v3l = patch_screen.resolve_patch_source(
+            v3l_full, bl, cfg, tmp_path / 'v3l_fresh_bak', dev_serial='SN1',
+            allow_cloud_fallback=True, hid_was_realtime=True,
+        )
+        assert src_v3l.source_kind == 'device_patch' and src_v3l.build_stock_app == factory_bytes
+
+    v3_img = bytearray(patched_img)
+    v3_img[-4:] = b'V3RL'
+    v3_bytes = bytes(v3_img)
+    v3_full = v3_bytes + b'\xff' * (patch.APP_SIZE - len(v3_bytes))
+    orig_target = patch.TARGETS[0]
+    from dataclasses import replace as dc_replace
+    monkeypatch.setattr(patch, 'TARGETS', (
+        dc_replace(orig_target, known_patch_images=(*orig_target.known_patch_images, (len(v3_bytes), patch.digest(v3_bytes)))),
+        *patch.TARGETS[1:],
+    ))
+    fresh_bak = tmp_path / 'fresh_bak'
+    src = patch_screen.resolve_patch_source(
+        v3_full, bl, cfg, fresh_bak, dev_serial='SN1', allow_cloud_fallback=True, hid_was_realtime=True,
+    )
+    assert src.source_kind == 'device_patch' and src.target.name == 'factory_20260906_2318'
+    assert src.build_stock_app == factory_bytes and src.rollback_stock_app == factory_bytes
+    assert src.backup_saved_new is True and (fresh_bak / 'app_8000_7F000.bin').read_bytes() == factory_bytes
+
+    # 2. Corrupted runtime bytes on a known target MUST be rejected and NEVER trigger Option C fallback.
+    corrupted_rt = bytearray(patched_full)
+    corrupted_rt[patch.CODE - patch.BASE + 20] ^= 0xFF
+    with pytest.raises(ValueError, match='官方补丁镜像'):
+        patch_screen.resolve_patch_source(
+            bytes(corrupted_rt), bl, cfg, tmp_path / 'corrupt_rt_bak', dev_serial='SN1', allow_cloud_fallback=True,
+        )
+
+    # 3. Corrupted STOCK code region inside a patched image (carries runtime magic at CODE+) MUST NOT trigger Option C!
+    corrupted_stock = bytearray(patched_full)
+    corrupted_stock[0x1200] ^= 0xFF
+    with pytest.raises(ValueError, match='实时补丁运行库特征|DFU 模式'):
+        patch_screen.resolve_patch_source(
+            bytes(corrupted_stock), bl, cfg, tmp_path / 'corrupt_st_bak', dev_serial='SN1',
+            allow_cloud_fallback=True,
+            hid_stock_info={'realtime': False, 'model': 'ZG06_2.31_V2.0', 'build': 'V1.0.3 Sep  6 2026 23:18:16'},
+        )
+
+    # 4. Healthy registered v3 patch + corrupted local backup manifest MUST abort (NEVER fall back to Option C!).
+    bad_bak = tmp_path / 'bad_manifest_bak'
+    patch_screen.ensure_verified_backup(bad_bak, bl, factory_bytes, cfg, orig_target, device_serial='SN1')
+    (bad_bak / 'sha256.json').write_text('{corrupt', encoding='utf-8')
+    with pytest.raises(ValueError, match='损坏'):
+        patch_screen.resolve_patch_source(
+            v3_full, bl, cfg, bad_bak, dev_serial='SN1', allow_cloud_fallback=True, hid_was_realtime=True,
+        )
+
+    # 5. Post-flash boot verification MUST reject v3 when expecting v4, and accept v4 and future v5+ flags.
+    monkeypatch.setattr(patch_screen, 'wait_for_reboot_silence', lambda _: None)
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
+        model='Neos75', build='V1.0.3', realtime=True, flags=127, proto_version=2, patch_version=3,
+    ))
+    with pytest.raises(RuntimeError, match='patch_version >= 4'):
+        patch_screen.wait_and_verify_boot(0.0, True, fresh_bak, min_patch_version=4)
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
+        model='Neos75', build='V1.0.3', realtime=True, flags=255, proto_version=2, patch_version=5,
+    ))
+    assert patch_screen.wait_and_verify_boot(0.0, True, fresh_bak, min_patch_version=4)['patch_version'] == 5
+
+
+def _make_synthetic_aula_stock(factory_bytes: bytes, build_banner: bytes, *, extend_past_4cfff: bool = False) -> bytes:
+    """Create a realistic unknown AULA stock App image with a valid USB DFU 1.1 suffix & inverted CRC-32."""
+    import zlib
+    orig_end = patch.TARGETS[0].content_end - patch.BASE
+    body = bytearray(factory_bytes[:orig_end - 16].replace(b'V1.0.3 Sep  6 2026 23:18:16', build_banner))
+    if extend_past_4cfff:
+        # Grow past 0x4CFFF (offset 0x45000+) to test trailing-sector FF cleanup and full custom restore.
+        body.extend(b'\xaa' * (0x45120 - len(body)))
+    prefix = bytes.fromhex('ffff00104255000155464410')
+    payload = bytes(body) + prefix
+    crc = (~zlib.crc32(payload)) & 0xFFFFFFFF
+    full = payload + struct.pack('<I', crc)
+    return full.ljust(patch.APP_SIZE, b'\xff')
+
+
+def test_option_c_cdn_verify_tamper_and_full_custom_stock_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Unknown AULA stock on compatible Bootloader passes DFU CRC + HID checks, archives own backup + registry, patches via CDN & restores."""
+    monkeypatch.setenv('NEOS75_HOME', str(tmp_path / 'home'))
+    bl, factory_bytes, cfg = _factory_boot_and_app()
+    factory_target = patch.TARGETS[0]
+
+    custom_build = 'V1.0.5 Oct 12 2026 10:00:00'
+    custom_bytes = _make_synthetic_aula_stock(factory_bytes, custom_build.encode('ascii'), extend_past_4cfff=True)
+    hid_ok = {'realtime': False, 'model': 'ZG06_2.31_V2.0', 'build': custom_build}
+
+    # 1. Tampered CDN payload MUST be rejected strictly before any write.
+    class FakeResp(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.headers = {'Content-Length': str(len(data))}
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    monkeypatch.setattr(patch_screen.urllib.request, 'urlopen', lambda req, timeout=30: FakeResp(b'BAD_FIRMWARE'))
+    with pytest.raises(ValueError, match='SHA-256'):
+        patch_screen.download_official_cloud_stock(cache_path=tmp_path / 'cache' / 'cloud.bin')
+
+    local_cloud = patch.ROOT / '.tmp' / 'cloud420.bin'
+    if local_cloud.is_file():
+        raw_cloud = local_cloud.read_bytes()
+        monkeypatch.setattr(patch_screen.urllib.request, 'urlopen', lambda req, timeout=30: FakeResp(raw_cloud))
+        c_tgt, c_pad = patch_screen.download_official_cloud_stock(cache_path=tmp_path / 'cache' / 'cloud.bin')
+        assert c_tgt.name == 'cloud_20260906_2047' and patch.digest(c_pad) == c_tgt.sha256
+
+    # 2. Security guards before Option C can ever touch network or archive:
+    cdn_calls = []
+    monkeypatch.setattr(patch_screen, 'download_official_cloud_stock',
+                        lambda *a, **kw: (cdn_calls.append(1), (factory_target, factory_bytes))[1])
+
+    # 2a. Unknown Bootloader MUST block Option C with ZERO network calls — even when allow_unknown_bootloader=True!
+    bad_bl = bytearray(bl)
+    bad_bl[0x200] ^= 0xFF
+    with pytest.raises(ValueError, match='已验证列表'):
+        patch_screen.resolve_patch_source(
+            custom_bytes, bytes(bad_bl), cfg, tmp_path / 'bad_bl_bak',
+            dev_serial='SN2', allow_unknown_bootloader=True, hid_stock_info=hid_ok,
+        )
+
+    # 2b. Device already in DFU (no live HID stock verification) MUST block Option C!
+    with pytest.raises(ValueError, match='已在 DFU 模式'):
+        patch_screen.resolve_patch_source(
+            custom_bytes, bl, cfg, tmp_path / 'already_dfu_bak', dev_serial='SN2', hid_stock_info=None,
+        )
+
+    # 2c. 1-bit corruption in stock code (vectors/ZG06/banner intact) MUST fail DFU CRC-32 and block Option C!
+    corrupt_1bit = bytearray(custom_bytes)
+    corrupt_1bit[0x2000] ^= 0x01
+    with pytest.raises(ValueError, match='DFU CRC-32'):
+        patch_screen.resolve_patch_source(
+            bytes(corrupt_1bit), bl, cfg, tmp_path / 'corrupt_1bit_bak', dev_serial='SN2', hid_stock_info=hid_ok,
+        )
+
+    # 2d. Empty/missing/whitespace HID build string MUST block Option C!
+    for bad_build in ('', '   ', None):
+        with pytest.raises(ValueError, match='HID 构建串'):
+            patch_screen.resolve_patch_source(
+                custom_bytes, bl, cfg, tmp_path / 'empty_hid_bak', dev_serial='SN2',
+                hid_stock_info={'realtime': False, 'model': 'ZG06_2.31_V2.0', 'build': bad_build},
+            )
+
+    # 2e. If HID reported realtime before DFU, unrecognized flash MUST NOT enter Option C.
+    with pytest.raises(ValueError, match='已报告运行实时补丁'):
+        patch_screen.resolve_patch_source(
+            custom_bytes, bl, cfg, tmp_path / 'rt_unk_bak', dev_serial='SN2', hid_was_realtime=True,
+        )
+    assert cdn_calls == []
+
+    # 3. Compatible Bootloader + intact DFU CRC-32 + live HID match activates Option C!
+    bak_dir = tmp_path / 'opt_c_bak'
+    src = patch_screen.resolve_patch_source(custom_bytes, bl, cfg, bak_dir, dev_serial='SN2', hid_stock_info=hid_ok)
+    assert src.source_kind == 'official_cloud_cdn' and src.rollback_is_custom is True
+    assert src.rollback_stock_app == custom_bytes and src.build_stock_app == factory_bytes
+    assert src.device_build_string == custom_build
+    assert (bak_dir / 'app_8000_7F000.bin').read_bytes() == custom_bytes
+    discovered = patch_screen.discover_backups(bak_dir)
+    assert discovered and discovered[0]['valid'] is True and discovered[0]['target'] == 'custom_stock'
+
+    # Offline --dry-run --restore --restore-source backup accepts the verified custom_stock backup.
+    assert patch_screen.run_dry(bak_dir / 'app_8000_7F000.bin', bak_dir, restore=True, restore_source='backup') == 0
+
+    # Trailing sector past 0x4CFFF gets padded with 0xFF so resulting flash matches a clean registered patch!
+    patched_img, _ = patch.build(src.build_stock_app, 'release', tmp_path / 'opt_c_build')
+    write_img = patch_screen._pad_patch_write_image(patched_img, custom_bytes)
+    assert len(write_img) > len(patched_img) and len(write_img) % dfu_flash.SECTOR == 0
+    flashed_app = write_img + b'\xff' * (patch.APP_SIZE - len(write_img))
+
+    # 4. Subsequent in-place patch upgrade leaves user's custom_stock backup untouched and stages transient rollback!
+    src_upg = patch_screen.resolve_patch_source(
+        flashed_app, bl, cfg, bak_dir, dev_serial='SN2', hid_was_realtime=True,
+        transient_rollback_dir=tmp_path / 'opt_c_bak_runs' / 'rollback_stock',
+    )
+    assert src_upg.source_kind == 'device_patch' and src_upg.rollback_is_custom is False
+    assert src_upg.rollback_stock_app == factory_bytes and src_upg.build_stock_app == factory_bytes
+    assert src_upg.backup_dir != bak_dir and (bak_dir / 'app_8000_7F000.bin').read_bytes() == custom_bytes
+
+    # 5. Subsequent --restore:
+    #    - `auto` mode (BOTH default dir AND non-default `--backup <dir>`) MUST NEVER silently pick
+    #      `custom_stock` — even when only 1 backup exists on disk and live Config is identical (since DFU
+    #      bootloaders share generic serials like UB32 and fresh keyboards share identical factory Config!).
+    with pytest.raises(ValueError, match='自动模式不会静默选择自定义原厂备份'):
+        patch_screen.resolve_restore_source(
+            flashed_app, bl, bak_dir, source_mode='auto', default_backup_dir=bak_dir,
+            dev_serial='SN2', allow_unknown_bootloader=False, config=cfg,
+        )
+    with pytest.raises(ValueError, match='无法在自动模式中唯一确认'):
+        patch_screen.resolve_restore_source(
+            flashed_app, bl, bak_dir, source_mode='auto', default_backup_dir=tmp_path / 'other_default_bak',
+            dev_serial='SN2', allow_unknown_bootloader=False, config=cfg,
+        )
+    #    - Explicit `source_mode='backup'` restores the user's OWN original custom_stock byte-for-byte
+    #      (even if the user changed screen settings / Config since backing up!).
+    cfg_changed = bytearray(cfg)
+    cfg_changed[0x428] ^= 0x55
+    rest = patch_screen.resolve_restore_source(
+        flashed_app, bl, bak_dir, source_mode='backup', default_backup_dir=bak_dir,
+        dev_serial='SN2', allow_unknown_bootloader=False, config=bytes(cfg_changed),
+    )
+    assert rest.target is None and rest.source_kind == 'local_backup' and rest.stock_app == custom_bytes
+    restore_img = patch_screen._build_restore_image(rest.stock_app, flashed_app, rest.target)
+    assert restore_img + b'\xff' * (patch.APP_SIZE - len(restore_img)) == custom_bytes
+    #    - Explicit `source_mode='unpatch'` restores the official baseline cleanly.
+    rest_unpatch = patch_screen.resolve_restore_source(
+        flashed_app, bl, tmp_path / 'unpatch_out', source_mode='unpatch', default_backup_dir=bak_dir,
+        dev_serial='SN2', allow_unknown_bootloader=False, config=bytes(cfg_changed),
+    )
+    assert rest_unpatch.source_kind == 'flash_unpatch' and rest_unpatch.stock_app == factory_bytes
+
+    # 6. Simultaneous tampering of BOTH app.bin AND backup_meta.json/sha256.json (or swapping with official factory!)
+    #    MUST fail against the independent trusted registry!
+    tampered_dir = tmp_path / 'tampered_custom'
+    shutil.copytree(bak_dir, tampered_dir)
+    bad_custom = _make_synthetic_aula_stock(factory_bytes, b'V1.0.9 Dec 01 2026 09:00:00')
+    (tampered_dir / 'app_8000_7F000.bin').write_bytes(bad_custom)
+    new_hash = patch.digest(bad_custom)
+    for mf in ('sha256.json', 'backup_meta.json'):
+        doc = json.loads((tampered_dir / mf).read_text(encoding='utf-8'))
+        (doc['sha256'] if mf == 'backup_meta.json' else doc)['app_8000_7F000.bin'] = new_hash
+        (tampered_dir / mf).write_text(json.dumps(doc), encoding='utf-8')
+    with pytest.raises(ValueError, match='可信登记簿'):
+        patch_screen.verify_backup_dir_any(tampered_dir, expected_bootloader=bl, expected_serial='SN2', allow_custom_stock=True)
+
+    # Replacing a registered custom_stock backup directory with an official factory image is ALSO caught!
+    swap_dir = tmp_path / 'opt_c_bak_swap'
+    swap_dir, _ = patch_screen.ensure_verified_backup(swap_dir, bl, custom_bytes, cfg, None, device_serial='SN2')
+    (swap_dir / 'app_8000_7F000.bin').write_bytes(factory_bytes)
+    fac_hash = patch.digest(factory_bytes)
+    for mf in ('sha256.json', 'backup_meta.json'):
+        doc = json.loads((swap_dir / mf).read_text(encoding='utf-8'))
+        (doc['sha256'] if mf == 'backup_meta.json' else doc)['app_8000_7F000.bin'] = fac_hash
+        (swap_dir / mf).write_text(json.dumps(doc), encoding='utf-8')
+    with pytest.raises(ValueError, match='首次可信登记记录不一致'):
+        patch_screen.verify_backup_dir_any(swap_dir, expected_bootloader=bl, allow_custom_stock=True)
+
+    # 7. Corrupted or structurally invalid custom_stock_registry.json MUST fail closed (never overwrite history)!
+    reg_path = patch_screen._custom_stock_registry_path()
+    saved_reg = reg_path.read_text(encoding='utf-8')
+    for bad_payload in (
+        '{broken_json',
+        json.dumps({'format': 2, 'entries': []}),
+        json.dumps({'format': 1, 'entries': [{'backup_dir': str(bak_dir), 'app_sha256': 'not_a_sha', 'config_sha256': ''}]}),
+    ):
+        reg_path.write_text(bad_payload, encoding='utf-8')
+        with pytest.raises(ValueError, match='可信登记簿'):
+            patch_screen._record_custom_stock_registry(tmp_path / 'x', bl, custom_bytes, cfg, custom_build, 'SN3')
+        assert reg_path.read_text(encoding='utf-8') == bad_payload
+    reg_path.write_text(saved_reg, encoding='utf-8')
+
+    # 8. Shared UB32 serial (both single-backup identical/different Config AND multi-backup) MUST refuse auto-restore!
+    multi_root = tmp_path / 'multi'
+    default_dir = multi_root / 'bak'
+    custom_a = custom_bytes
+    custom_b = _make_synthetic_aula_stock(factory_bytes, b'V1.0.6 Nov 01 2026 11:00:00')
+    dir_a, _ = patch_screen.ensure_verified_backup(default_dir, bl, custom_a, cfg, None, device_serial='UB32')
+    assert dir_a == default_dir
+    # Single UB32 custom_stock backup on disk + Keyboard B with IDENTICAL Config OR different Config: BOTH refused!
+    for kb_cfg in (cfg, bytes(cfg_changed)):
+        with pytest.raises(ValueError, match='自动模式不会静默选择自定义原厂备份'):
+            patch_screen.resolve_restore_source(
+                flashed_app, bl, default_dir, source_mode='auto', default_backup_dir=default_dir,
+                dev_serial='UB32', allow_unknown_bootloader=False, config=kb_cfg,
+            )
+        # Non-default `--backup` in `auto` mode ALSO refused for custom_stock!
+        with pytest.raises(ValueError, match='无法在自动模式中唯一确认'):
+            patch_screen.resolve_restore_source(
+                flashed_app, bl, default_dir, source_mode='auto', default_backup_dir=multi_root / 'other_default',
+                dev_serial='UB32', allow_unknown_bootloader=False, config=kb_cfg,
+            )
+    # Two distinct custom_stock backups sharing UB32: still refused in auto, explicit backup works for each!
+    dir_b, _ = patch_screen.ensure_verified_backup(multi_root / 'bak_kb_b', bl, custom_b, cfg, None, device_serial='UB32')
+    assert dir_b.is_dir()
+    with pytest.raises(ValueError, match='自动模式不会静默选择自定义原厂备份'):
+        patch_screen.resolve_restore_source(
+            flashed_app, bl, default_dir, source_mode='auto', default_backup_dir=default_dir,
+            dev_serial='UB32', allow_unknown_bootloader=False, config=cfg,
+        )
+    rest_b = patch_screen.resolve_restore_source(
+        flashed_app, bl, dir_b, source_mode='backup', default_backup_dir=default_dir,
+        dev_serial='UB32', allow_unknown_bootloader=False, config=bytes(cfg_changed),
+    )
+    assert rest_b.stock_app == custom_b
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='requires Node for Electron IPC contract')

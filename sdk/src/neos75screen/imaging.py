@@ -177,11 +177,82 @@ def strip_app_segments(data: bytes) -> bytes:
     return b"".join(data[start:end] for start, end in kept)
 
 
+def ensure_min_dc_huffman(data: bytes) -> bytes:
+    """Ensure every DC Huffman table (DHT 0x00/0x01) has at least 2 symbols.
+
+    Synwit SWM341's stock `JPEG_Decode` (0x9450) fills unused DC code slots with 0xFFFF from
+    index 11 down to 2, skipping index 1. A 1-symbol DC table (often emitted by `optimize=True`
+    on small uniform/gradient region crops) leaves `code[1] = 0x0000` colliding with `code[0]`,
+    desyncing the hardware Huffman decoder (garbled pixels, 10 ms decode timeout 0x02 that jams
+    the following frame, or ISR UART hangs). Adding one unused dummy symbol at code length L+1
+    (or length 16 slot 2 when L == 16) leaves code[0] and the entropy scan bit-identical (+1 byte
+    per affected DC table).
+    """
+    parts: list[bytes] | None = None
+    cursor = 0
+    for marker, start, end in _segments(data):
+        if marker != 0xC4:
+            continue
+        body = data[start + 4:end]
+        if not body:
+            raise ValueError("empty DHT segment")
+        new_body: bytearray | None = None
+        seg_cursor = 0
+        k = 0
+        while k < len(body):
+            if k + 17 > len(body):
+                raise ValueError("truncated DHT table header")
+            tid = body[k]
+            counts = body[k + 1:k + 17]
+            total = sum(counts)
+            entry_end = k + 17 + total
+            if entry_end > len(body):
+                raise ValueError("truncated DHT symbol list")
+            if tid in (0x00, 0x01):
+                if total == 0:
+                    raise ValueError(f"empty DC Huffman table 0x{tid:02x}")
+                if total == 1:
+                    if new_body is None:
+                        new_body = bytearray(body[:k])
+                    elif k > seg_cursor:
+                        new_body.extend(body[seg_cursor:k])
+                    patched_counts = bytearray(counts)
+                    idx = next(i for i, count in enumerate(patched_counts) if count)
+                    if idx < 15:
+                        patched_counts[idx + 1] += 1
+                    else:
+                        patched_counts[15] += 1
+                    sym0 = body[k + 17]
+                    dummy = 0 if sym0 != 0 else 1
+                    new_body.append(tid)
+                    new_body.extend(patched_counts)
+                    new_body.append(sym0)
+                    new_body.append(dummy)
+                    seg_cursor = entry_end
+            k = entry_end
+        if new_body is not None:
+            if seg_cursor < len(body):
+                new_body.extend(body[seg_cursor:])
+            if len(new_body) + 2 > 0xFFFF:
+                raise ValueError("patched DHT segment exceeds 65535 bytes")
+            if parts is None:
+                parts = []
+            if start > cursor:
+                parts.append(data[cursor:start])
+            parts.append(b"\xff\xc4" + struct.pack(">H", len(new_body) + 2) + bytes(new_body))
+            cursor = end
+    if parts is None:
+        return data
+    if cursor < len(data):
+        parts.append(data[cursor:])
+    return b"".join(parts)
+
+
 def _encode(img: Image.Image, quality: int, subsampling: Subsampling, optimize: bool = False) -> bytes:
     buf = io.BytesIO()
     # optimize: Huffman tables fitted to the image (~7% smaller UI frames); still baseline, tables 0/1
     img.save(buf, "JPEG", quality=quality, subsampling=subsampling, progressive=False, optimize=optimize)
-    return strip_app_segments(buf.getvalue())
+    return ensure_min_dc_huffman(strip_app_segments(buf.getvalue()))
 
 
 def encode_jpeg(img: Image.Image, quality: int = 85, subsampling: Subsampling = "4:2:0",

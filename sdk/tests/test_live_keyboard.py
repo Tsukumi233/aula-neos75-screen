@@ -137,11 +137,15 @@ def test_runner_sends_regions_full_frames_or_nothing() -> None:
     assert runner._show(meter, base) and old.sent == [("full",)]            # older firmware: full frames
 
 
-def test_page_cache_warmup_then_one_stale_page_at_a_time() -> None:
+def test_page_cache_warmup_then_one_stale_page_at_a_time(monkeypatch) -> None:  # noqa: ANN001
     from types import SimpleNamespace
     from PIL import Image
     import io
+    from neos75screen import FrameRejected
     from neos75screen.live import runner as runner_module
+
+    now = [100.0]
+    monkeypatch.setattr(runner_module.time, "monotonic", lambda: now[0])
 
     class Tab:
         def evaluate(self, *_): pass  # noqa: ANN001, ANN201
@@ -151,10 +155,17 @@ def test_page_cache_warmup_then_one_stale_page_at_a_time() -> None:
     class Cache:
         capabilities = SimpleNamespace(page_cache=True, host_pages=True, region=True, telemetry=False)
         cache_slot_bytes = 11360
-        def __init__(self): self.ack_window = 1; self.uploads = []
+        def __init__(self):
+            self.ack_window = 1
+            self.uploads: list[int] = []
+            self.fail_pages: set[int] = set()
+            self.result_shown = True
         def cache_page(self, page, jpeg):  # noqa: ANN001, ANN201
             assert len(jpeg) <= self.cache_slot_bytes
-            self.uploads.append(page); return SimpleNamespace(hidden=False)
+            self.uploads.append(page)
+            if page in self.fail_pages:
+                raise FrameRejected(2, decode_ms=10)
+            return SimpleNamespace(hidden=not self.result_shown, shown=self.result_shown)
 
     screen = Cache()
     r = WidgetRunner(["a.html", "b.html", "c.html", "d.html"], screen=screen, log=lambda *_: None)
@@ -165,10 +176,222 @@ def test_page_cache_warmup_then_one_stale_page_at_a_time() -> None:
     r._refresh_cache(tabs, {}, 1.0)
     assert len(screen.uploads) == 4                                               # all fresh, spacing
     r._cached[0] -= runner_module.CACHE_REFRESH_S; r._cached[1] -= runner_module.CACHE_REFRESH_S
-    r._cache_at -= runner_module.CACHE_SPACING_S
+    now[0] += runner_module.CACHE_SPACING_S
     r._refresh_cache(tabs, {}, 1.0)
     assert screen.uploads[4:] == [1]                                              # one, nearest stale page
+
+    # Fast animated pages (period < 0.5, spacing == CACHE_REFRESH_S) must rotate through stale pages
+    # instead of re-uploading only the currently visible page every cycle.
+    r.index = 0
+    for i in range(4):
+        r._cached[i] = now[0]
+    r._cache_at = now[0]
+    seen: list[int] = []
+    for _ in range(4):
+        now[0] += runner_module.CACHE_REFRESH_S
+        r._refresh_cache(tabs, {}, 0.08)
+        seen.append(screen.uploads[-1])
+    assert seen == [0, 1, 3, 2]
+
+    # A persistently failing page stays in cooldown and must NOT starve healthy pages.
+    screen.fail_pages = {0}
+    failed_cycle: list[int] = []
+    for _ in range(4):
+        now[0] += runner_module.CACHE_REFRESH_S
+        r._refresh_cache(tabs, {}, 0.08)
+        failed_cycle.append(screen.uploads[-1])
+    assert failed_cycle == [0, 1, 3, 2]
+    assert 0 not in r._cache_jpeg and 1 in r._cache_jpeg
+
+    # Unconfirmed cache result (e.g. timed-out status=None -> shown=False) preserves both
+    # memoized JPEG encoding and cooldown timestamp while not counting unconfirmed bytes.
+    screen.fail_pages.clear()
+    screen.result_shown = False
+    r._cache_jpeg[1] = (b"k", b"v")
+    bytes_before = r.bytes
+    r._upload_cache(1, b"v")
+    assert r._cache_jpeg[1] == (b"k", b"v") and 1 in r._cached and r.bytes == bytes_before
     r._register  # re-registering (new pages) warms all again
+
+
+def test_sender_cache_error_preserves_shown_canvas(monkeypatch) -> None:  # noqa: ANN001
+    import threading
+    from PIL import Image
+    from neos75screen import FrameRejected
+    from neos75screen.live import runner as runner_module
+    from neos75screen.live.runner import _Sender
+
+    monkeypatch.setattr(runner_module.time, "sleep", lambda _s: None)
+    shown: list[tuple[int, bool]] = []
+    cache_failed = threading.Event()
+    logs: list[str] = []
+
+    class Runner:
+        log = staticmethod(logs.append)
+        _still_on = staticmethod(lambda page: True)
+        _cached = {1: 123.0, 2: 123.0}
+        _cache_jpeg = {1: (b"k1", b"x"), 2: (b"k2", b"new")}
+        _cache_gen = {1: 1, 2: 2}
+        def _show(self, frame, previous):  # noqa: ANN001, ANN201
+            shown.append((frame.getpixel((0, 0))[0], previous is None))
+            return True
+        def _upload_cache(self, page, jpeg):  # noqa: ANN001, ANN201
+            cache_failed.set()
+            if page == 1:
+                raise FrameRejected(2, decode_ms=10)
+            raise ValueError("bad jpeg")
+
+    sender = _Sender(Runner()); sender.start()
+    f1 = Image.new("RGB", (4, 4), (10, 10, 10))
+    f2 = Image.new("RGB", (4, 4), (20, 20, 20))
+    sender.post(f1, True)
+    _wait_until(lambda: len(shown) == 1)
+    sender.cache(1, b"x", gen=1)
+    assert cache_failed.wait(2)
+    _wait_until(lambda: len(logs) == 1)
+    # Cooldown in _cached is preserved so failing page 1 cannot starve others; stale JPEG is dropped.
+    assert Runner._cached[1] == 123.0 and 1 not in Runner._cache_jpeg and sender.shown is f1
+    assert "decode 10 ms" in logs[0]
+
+    # A stale-generation ValueError also keeps _Sender alive, keeps shown intact, and does NOT
+    # clobber a newer generation's _cache_jpeg entry.
+    cache_failed.clear()
+    sender.cache(2, b"old", gen=1)
+    assert cache_failed.wait(2)
+    _wait_until(lambda: len(logs) == 2)
+    assert Runner._cache_jpeg[2] == (b"k2", b"new") and sender.shown is f1
+    assert "bad jpeg" in logs[1]
+
+    sender.post(f2, False)
+    _wait_until(lambda: len(shown) == 2)
+    assert shown[-1] == (20, False)  # canvas stayed intact: incremental update, no black-flash full redraw
+    sender.stop()
+
+
+def test_sender_reregister_interleaving_drops_stale_uc_and_preserves_new_epoch() -> None:
+    import threading
+    from types import SimpleNamespace
+    from neos75screen import FrameRejected
+    from neos75screen.live.runner import _Sender
+
+    in_flight = threading.Event()
+    release_old = threading.Event()
+    uploads: list[tuple[int, bytes]] = []
+    set_pages_calls: list[int] = []
+
+    class FakeCacheScreen:
+        capabilities = SimpleNamespace(page_cache=True, host_pages=True, region=True, telemetry=False, max_frame_bytes=172804)
+        cache_slot_bytes = 20000
+        ack_window = 2
+        def set_pages(self, count: int) -> int:
+            set_pages_calls.append(count)
+            return 0
+        def cache_page(self, page: int, jpeg: bytes):  # noqa: ANN201
+            uploads.append((page, jpeg))
+            if jpeg == b"old0":
+                in_flight.set()
+                release_old.wait(2)
+                raise FrameRejected(2)
+            return SimpleNamespace(hidden=False, shown=True)
+
+    r = WidgetRunner(["a.html", "b.html"], screen=FakeCacheScreen(), log=lambda *_: None)
+    sender = _Sender(r)
+    r._sender = sender
+    sender.start()
+    try:
+        r._cache_jpeg[0] = (b"k0", b"old0")
+        r._cache_gen[0] = 1
+        old_epoch = r._cache_epoch
+        # Enqueue page 0 (starts immediately and blocks inside cache_page) + page 1 (stays queued).
+        sender.cache(0, b"old0", gen=1, epoch=old_epoch)
+        assert in_flight.wait(2)
+        sender.cache(1, b"old1", gen=1, epoch=old_epoch)
+
+        # Trigger _register() on another thread: it blocks on _cache_op_lock until old0 completes,
+        # then increments _cache_epoch, flushes old1 from sender.jobs, and calls set_pages().
+        reg_done = threading.Event()
+        def _do_reg() -> None:
+            r._register()
+            reg_done.set()
+        t = threading.Thread(target=_do_reg, daemon=True)
+        t.start()
+        _wait_until(lambda: r._cache_epoch == old_epoch + 1)
+        release_old.set()
+        assert reg_done.wait(2)
+        t.join(2)
+
+        assert r._cache_epoch == old_epoch + 1 and set_pages_calls == [2]
+        # Stale queued old1 must never be uploaded after re-registration.
+        assert all(jpg != b"old1" for _, jpg in uploads)
+        # New epoch upload succeeds cleanly and leaves _cache_jpeg intact.
+        r._cache_jpeg[0] = (b"k_new", b"new0")
+        r._cache_gen[0] = 1
+        sender.cache(0, b"new0", gen=1, epoch=r._cache_epoch)
+        _wait_until(lambda: (0, b"new0") in uploads)
+        assert r._cache_jpeg[0] == (b"k_new", b"new0")
+    finally:
+        sender.stop()
+
+
+def test_full_frame_respects_max_frame_bytes_and_sender_survives_value_error(connect: Connect, monkeypatch) -> None:  # noqa: ANN001
+    import random
+    from PIL import Image
+    from neos75screen.live import runner as runner_module
+    from neos75screen.live.runner import _Sender
+
+    monkeypatch.setattr(runner_module.time, "sleep", lambda _s: None)
+    screen, fake, _ = connect()
+    r = WidgetRunner(["x.html"], screen=screen, quality=95, log=lambda *_: None)
+    sender = _Sender(r)
+    sender.start()
+    try:
+        # High-detail 480x360 noise at quality=95 would exceed 172804 B without max_bytes budgeting.
+        rng = random.Random(7)
+        noisy = Image.frombytes("RGB", (480, 360), rng.randbytes(480 * 360 * 3))
+        sender.post(noisy, True)
+        _wait_until(lambda: len(fake.shown) == 1)
+        assert sender.is_alive() and sender.failures == 0
+
+        # Foreground ValueError (e.g. odd image dimensions) must be caught without killing _Sender.
+        sender.post(Image.new("RGB", (17, 17), (5, 5, 5)), True)
+        _wait_until(lambda: sender.failures == 1)
+        assert sender.is_alive() and sender.shown is None
+        sender.post(Image.new("RGB", (480, 360), (40, 40, 40)), False)
+        _wait_until(lambda: len(fake.shown) == 2 and sender.failures == 0)
+        assert sender.is_alive() and sender.failures == 0
+    finally:
+        sender.stop()
+
+
+def test_region_unconfirmed_timeout_returns_false_for_both_ur_paths() -> None:
+    from types import SimpleNamespace
+    from PIL import Image, ImageDraw
+
+    class TimeoutRegionScreen(_RegionScreen):
+        def __init__(self) -> None:
+            super().__init__(region=True)
+            self.region_shown = True
+        def show_region(self, jpeg, x, y):  # noqa: ANN001, ANN201
+            self.sent.append(("region", x, y))
+            return SimpleNamespace(hidden=False, shown=self.region_shown, status=1 if self.region_shown else None)
+
+    screen = TimeoutRegionScreen()
+    r = WidgetRunner(["x.html"], screen=screen, log=lambda *_: None)
+    base = Image.new("RGB", (480, 360), (5, 5, 5))
+    meter = base.copy(); ImageDraw.Draw(meter).rectangle((150, 150, 300, 160), fill="white")
+    base.info["neos_media_key"] = ("k", 0)
+    meter.info["neos_media_key"] = ("k", 1)
+
+    assert r._show(base, None) is True
+    # 1) Normal UR path: unconfirmed timeout (shown=False, hidden=False, status=None) must return False.
+    screen.region_shown = False
+    assert r._show(meter, base) is False
+
+    # 2) Populate cached-media UR entry on a confirmed pass, then verify cached UR also returns False on shown=False.
+    screen.region_shown = True
+    assert r._show(meter, base) is True
+    screen.region_shown = False
+    assert r._show(meter, base) is False
 
 
 

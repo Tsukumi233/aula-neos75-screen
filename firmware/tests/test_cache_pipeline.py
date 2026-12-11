@@ -225,3 +225,49 @@ def test_cache_uploads_ignore_the_tag():
     m = Machine(); full_canvas(m); set_pages(m, 3)
     send(m, tagged(cache_stream(2), 1))
     assert done_statuses(m)[-1] == 1 and m.state().cache_len[2]
+
+
+@pytest.mark.parametrize('mode', ['ret_zero', 'done_zero'])
+def test_show_cached_decode_failure_resets_jpeg_and_drops_entry(mode):
+    from emulator import REG_JPEG_CR
+    m = Machine(); full_canvas(m); m.decode_pattern = 'input'
+    set_pages(m, 2)
+    j = variant_jpeg(b'failpage')
+    upload(m, cache_stream(1, j), 0x5a); m.gui()
+    assert m.state().cache_len[1] == len(j) and m.jpeg_resets == 0
+    m.uc.mem_write(REG_JPEG_CR, struct.pack('<I', 0x15))
+    m.wedge_on_fail = True
+    if mode == 'ret_zero':
+        m.decode_return_zero = True; m.decode_done_byte = 1
+    else:
+        m.decode_return_zero = False; m.decode_done_byte = 0
+    m.sent.clear()
+    knob(m, 1)
+    assert m.state().page == 1 and m.state().cache_len[1] == 0
+    assert m.jpeg_resets == 1 and m.jpeg_cr_writes[-1] == (4, 0x15 | 8) and not m.jpeg_wedged
+    assert m.objects[m.state().image]['hidden'] and not done_statuses(m)
+    # Subsequent turn to page 1 skips the cleared cache entry without re-decoding, and next UB succeeds.
+    m.decode_return_zero = False; m.decode_done_byte = None
+    calls = len(m.decode_calls)
+    knob(m, -1); knob(m, 1)
+    assert len(m.decode_calls) == calls and m.jpeg_resets == 1
+    upload(m, jpeg_stream(480, 360), 0x5a)
+    for _ in range(3): m.gui()
+    assert frame_done(m)[6] == 1 and m.state().canvas == 1
+
+
+def test_cache_aligned_copy_preserves_exact_bytes_across_mod4_lengths():
+    m = Machine(); full_canvas(m); m.decode_pattern = 'input'
+    slot = struct.unpack_from('<I', set_pages(m, 4), 9)[0]
+    pages = {p: variant_jpeg(bytes(range(1, 2 + p))) for p in range(4)}
+    assert {len(j) % 4 for j in pages.values()} == {0, 1, 2, 3}
+    for p, j in pages.items():
+        upload(m, cache_stream(p, j), 0x5a); m.gui()
+        assert frame_done(m)[6] == 1
+        assert bytes(m.uc.mem_read(CACHE_BASE + p * slot, len(j))) == j
+        assert m.state().cache_crc[p] == (zlib.crc32(j) & 0xffffffff)
+    for p in (1, 2, 3):
+        knob(m, 1)
+        assert m.state().page == p
+        assert bytes(m.uc.mem_read(0x800d4200, len(pages[p]))) == pages[p]
+        assert bytes(m.uc.mem_read(RGB_BASE, 8)) == pattern(pages[p])

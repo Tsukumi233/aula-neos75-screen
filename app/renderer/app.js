@@ -2359,6 +2359,9 @@ function pathBaseName(p) {
 
 function describeRestoreSelection(val, validBackups) {
   if (!val || val === "auto") {
+    if (validBackups.some(b => b.target === "custom_stock")) {
+      return "自动模式：优先匹配官方原厂备份或从闪存剥离；如需还原自定义原厂备份，请在上方明确选择对应「本机备份」。";
+    }
     return validBackups.length > 0
       ? "自动模式：优先匹配与当前键盘型号一致的本机原厂备份；若换机或无匹配备份，自动从键盘闪存无损剥离补丁并核验官方完整 SHA-256 后还原。"
       : "自动无损模式：本机暂无原厂备份时，直接从键盘闪存无损剥离 12 处补丁并核验官方完整 SHA-256，归档备份后仅擦写必要扇区（约 69 扇区）还原。";
@@ -2422,7 +2425,16 @@ function renderFirmwareView() {
   const validBackups = ((probe && probe.backups) || []).filter(b => b.valid);
   const supported = !!(probe && probe.supported);
   const canBackupFreeRestore = !!(probe && probe.supports_backup_free_restore);
-  const isPatchedLatest = !sim && dev.state === "connected" && dev.realtime === true && caps.flags === 127;
+  const latestPatchVer = Number((probe && probe.latest_patch_version) || 4);
+  const latestFlags = Number((probe && probe.latest_flags) || 127);
+  const hasFlags = typeof caps.flags === "number";
+  const hasPatchVer = typeof caps.patch_version === "number" && caps.patch_version > 0;
+  const curPatchVer = hasPatchVer ? caps.patch_version : 0;
+  const isPatchedLatest = !sim && dev.state === "connected" && dev.realtime === true
+    && hasPatchVer && curPatchVer >= latestPatchVer
+    && (!hasFlags || (caps.flags & latestFlags) === latestFlags);
+  const isPatchUpgradeable = !sim && dev.state === "connected" && dev.realtime === true
+    && hasPatchVer && curPatchVer < latestPatchVer;
   const isStock = !sim && isStockScreenStatus(st);
   const inDfu = !sim && !!(probe && probe.dfu_present);
 
@@ -2436,7 +2448,7 @@ function renderFirmwareView() {
   } else if (sim) {
     badgeText = "模拟设备模式";
     badgeCls = "warn";
-    descText = "当前运行在模拟设备模式（--fake），不会访问真实键盘或刷写闪存。正常启动应用并 USB 有线连接键盘后即可一键刷写或还原原厂。";
+    descText = "当前运行在模拟设备模式，不会访问真实键盘或刷写闪存。";
   } else if (running) {
     badgeText = job.mode === "restore" ? "正在还原原厂…" : "正在刷写固件…";
     badgeCls = "warn";
@@ -2444,23 +2456,27 @@ function renderFirmwareView() {
   } else if (inDfu) {
     badgeText = "已处于 DFU 刷机模式";
     badgeCls = "warn";
-    descText = "检测到键盘屏幕已处于 DFU 刷机模式（5542:1000），可直接点击一键刷入实时固件或一键还原原厂固件。";
+    descText = "检测到键盘屏幕已处于 DFU 模式，可直接点击一键刷入或还原原厂。";
   } else if (isPatchedLatest) {
-    badgeText = "已解锁实时屏幕（最新版）";
+    badgeText = `已解锁实时屏幕（第 ${curPatchVer} 版 · 最新）`;
     badgeCls = "ok";
-    descText = `屏幕已运行实时补丁（第 ${caps.patch_version || 3} 版，flags=127），所有自定义页面与旋钮功能均已解锁。如需恢复出厂屏幕，随时可点击「一键还原原厂固件」（无本机备份亦可无损还原）。`;
+    descText = "屏幕已运行最新实时补丁，随时可一键覆盖重刷或无损还原原厂固件。";
+  } else if (isPatchUpgradeable) {
+    badgeText = `实时固件第 ${curPatchVer || 3} 版 · 可升级至第 ${latestPatchVer} 版`;
+    badgeCls = "accent";
+    descText = `检测到新版实时屏幕固件（防花屏优化与硬件超时自动恢复），点击即可原地平滑升级，暂不升级也可正常使用。`;
   } else if (isStock) {
     badgeText = "原厂固件 · 可一键升级";
     badgeCls = "accent";
-    descText = "检测到键盘屏幕运行原厂固件。点击「一键刷入实时屏幕固件」，软件会自动备份原厂、识别版本、编译校验并安全写入。";
+    descText = "检测到原厂固件，点击按钮即可自动备份原厂并安全写入实时屏幕固件。";
   } else if (dev.state === "connected") {
     badgeText = "屏幕已连接";
     badgeCls = "ok";
-    descText = "点击「一键刷入实时屏幕固件」会自动检测屏幕状态、保存原厂备份并刷入最新补丁；随时也可点击「一键还原原厂固件」恢复出厂状态。";
+    descText = "点击按钮即可自动备份原厂并安全刷入最新实时屏幕固件，随时可一键还原。";
   } else {
     badgeText = "未检测到有线屏幕";
     badgeCls = "";
-    descText = "请使用 USB 数据线将 Neos75 直连电脑（2.4G 接收器和蓝牙模式无法访问屏幕），并确保已退出官方 Aula Hub。";
+    descText = "请使用 USB 数据线直连电脑，并确保已退出官方 Aula Hub。";
   }
 
   badge.textContent = badgeText;
@@ -2468,7 +2484,11 @@ function renderFirmwareView() {
   buildTxt.textContent = buildInfoText;
   desc.textContent = descText;
 
-  btnPatch.textContent = isPatchedLatest ? "重新校验 / 升级固件" : "一键刷入实时屏幕固件";
+  btnPatch.textContent = isPatchedLatest
+    ? "重新校验 / 覆盖刷写"
+    : isPatchUpgradeable
+      ? `一键升级至第 ${latestPatchVer} 版固件`
+      : "一键刷入实时屏幕固件";
   btnPatch.disabled = !supported || sim || running;
   btnRestore.disabled = !supported || sim || running || (!canBackupFreeRestore && validBackups.length === 0);
   btnCancel.classList.toggle("hidden", !running);
@@ -2485,7 +2505,8 @@ function renderFirmwareView() {
       ? "自动选择（优先本机原厂备份，无匹配时从闪存无损还原）"
       : "自动无损还原（从设备闪存剥离补丁并校验官方 SHA-256）");
     for (const b of validBackups) {
-      addOpt(`backup:${b.path}`, `本机备份：${b.name}（${b.build_string || b.target}）`);
+      const label = b.target === "custom_stock" ? `自定义原厂 · ${b.build_string || b.target}` : (b.build_string || b.target);
+      addOpt(`backup:${b.path}`, `本机备份：${b.name}（${label}）`);
     }
     if (S.fwCustomBackupDir && !validBackups.some(b => b.path === S.fwCustomBackupDir)) {
       addOpt(`custom:${S.fwCustomBackupDir}`, `自定义备份目录：${pathBaseName(S.fwCustomBackupDir)}`);
@@ -2555,7 +2576,12 @@ function renderFirmwareView() {
       } else if (pr.kind === "confirm_write") {
         const dl = el("dl", "facts wide fw-confirm-facts");
         const addF = (k, v) => dl.append(el("dt", null, k), el("dd", null, v));
-        if (det.build_string) addF("识别固件", `${det.target}（${det.build_string}）`);
+        if (det.source_kind === "official_cloud_cdn") {
+          if (det.device_build_string) addF("设备原厂", `${det.device_build_string}（已完整备份）`);
+          if (det.build_string) addF("兼容基线", `狼蛛官方云端 ${det.build_string}（SHA-256 已核验）`);
+        } else if (det.build_string) {
+          addF("识别固件", `${det.target}（${det.build_string}）`);
+        }
         if (det.restore_source_label) addF("还原来源", det.restore_source_label);
         if (det.device_state === "stock_with_tail") addF("闪存状态", "已运行原厂代码，尾部存在残留扇区，本次将彻底清零");
         if (det.backup_dir) addF("原厂备份", det.backup_dir);

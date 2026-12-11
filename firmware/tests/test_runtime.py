@@ -58,10 +58,15 @@ def checksum(report):
     assert report[end]==(sum(report[1:end])&255)^255
 
 
-def minimal_jpeg(w=2,h=2):
+def minimal_jpeg(w=2,h=2,dc_counts=(2,2),ac_counts=(1,1)):
     def segment(marker,data): return bytes([255,marker])+struct.pack('>H',len(data)+2)+data
+    def htable(tid,n):
+        if n==1: return bytes([tid])+b'\x01'+b'\0'*15+b'\0'
+        assert n==2
+        return bytes([tid])+b'\x01\x01'+b'\0'*14+b'\x00\x01'
     qt=segment(0xdb,b'\0'+b'\x01'*64+b'\x01'+b'\x01'*64)
-    tables=b''.join(bytes([i])+b'\x01'+b'\0'*15+b'\0' for i in (0,1,0x10,0x11))
+    tables=(htable(0,dc_counts[0])+htable(1,dc_counts[1])
+            +htable(0x10,ac_counts[0])+htable(0x11,ac_counts[1]))
     sof=segment(0xc0,b'\x08'+struct.pack('>HH',h,w)+b'\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01')
     sos=segment(0xda,b'\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00')
     return b'\xff\xd8'+qt+segment(0xc4,tables)+sof+sos+b'\x00\x0f\xff\xd9'
@@ -74,7 +79,7 @@ def test_hello_and_hid_context(variant,flags):
     assert p[:6]==bytes.fromhex('a5 3b 00 18 00 01')
     # flags bit 0: test knob injection, dev builds only; bit 1: keyboard telemetry; bit 2: host pages; bit 3: region frames
     assert struct.unpack_from('<2sBHHHHHBI BBH'.replace(' ',''),p,6)==(
-        b'NS',2,3,480,360,480,360,3,0x2a304,1,flags,10000)
+        b'NS',2,4,480,360,480,360,3,0x2a304,1,flags,10000)
     m.calls.clear(); m.hid(b'\xba\x06\xaa\x5b'+struct.pack('>I',17))
     assert not m.calls
     assert m.state().head-m.state().tail==1
@@ -378,3 +383,98 @@ def test_largest_region_fits_the_pool_tail_and_decode_failure_keeps_the_canvas()
     for _ in range(3): m.gui()
     assert frame_done(m)[6]==2 and m.state().canvas==1
     assert bytes(m.uc.mem_read(0x800fe604,480*360*2))==before
+
+
+def test_rt_jpeg_rejects_single_symbol_dc_and_allows_single_symbol_ac():
+    m=Machine(); full_canvas(m)
+    # 2-symbol DC + 1-symbol AC is valid; 1-symbol DC0 or DC1 is rejected at validator level.
+    good=minimal_jpeg(16,16,dc_counts=(2,2),ac_counts=(1,1))
+    bad_dc0=minimal_jpeg(16,16,dc_counts=(1,2),ac_counts=(1,1))
+    bad_dc1=minimal_jpeg(16,16,dc_counts=(2,1),ac_counts=(1,1))
+    for jpg,expect in ((good,1),(bad_dc0,0),(bad_dc1,0)):
+        m.uc.mem_write(0x800d4200,jpg)
+        assert m.call('rt_jpeg',0x800d4200,len(jpg),16,16)==expect
+    # Wire-level UB, UR, and UC reject 1-symbol DC with status 2, 0 hardware decodes, 0 JPEG resets.
+    # Also verify a rejected UC leaves an already-stored valid cache slot and its CRC untouched.
+    good_full=minimal_jpeg(480,360,dc_counts=(2,2),ac_counts=(1,1))
+    uc_good=b'UC\x00\x00'+struct.pack('>I',len(good_full))+good_full
+    upload(m,uc_good,0x5a); m.gui()
+    assert frame_done(m)[6]==1 and m.state().cache_len[0]==len(good_full)
+    cache_base=0x800fe604+480*360*2+81920
+    saved_crc=m.state().cache_crc[0]
+    saved_slot=bytes(m.uc.mem_read(cache_base,len(good_full)))
+    decodes_before=len(m.decode_calls)
+    for bad in (bad_dc0,bad_dc1):
+        upload(m,region_stream(0,0,16,16,bad),0x5a); m.gui()
+        assert frame_done(m)[6]==2 and m.state().canvas==1
+        ub=b'UB'+struct.pack('>HHH',16,16,1)+b'\0'+struct.pack('>I',len(bad))+bad
+        upload(m,ub,0x5a); m.gui()
+        assert frame_done(m)[6]==2 and m.state().canvas==1
+    bad_full=minimal_jpeg(480,360,dc_counts=(2,1),ac_counts=(1,1))
+    uc=b'UC\x00\x00'+struct.pack('>I',len(bad_full))+bad_full
+    upload(m,uc,0x5a); m.gui()
+    assert frame_done(m)[6]==2
+    assert m.state().cache_len[0]==len(good_full) and m.state().cache_crc[0]==saved_crc
+    assert bytes(m.uc.mem_read(cache_base,len(good_full)))==saved_slot
+    assert len(m.decode_calls)==decodes_before and m.jpeg_resets==0
+
+
+@pytest.mark.parametrize('mode',['ret_zero','done_zero'])
+@pytest.mark.parametrize('path',['ub','ur'])
+def test_jpeg_reset_recovery_on_decode_failure_modes(mode,path):
+    from emulator import REG_JPEG_CR
+    m=Machine(); full_canvas(m)
+    assert m.jpeg_resets==0
+    # Pre-seed unrelated control bits in JPEG->CR to verify read-modify-write preserves them.
+    m.uc.mem_write(REG_JPEG_CR,struct.pack('<I',0x15))
+    m.wedge_on_fail=True
+    # Syntax/geometry rejection must never touch JPEG->CR.
+    upload(m,region_stream(1,0,16,16),0x5a); m.gui()
+    assert frame_done(m)[6]==3 and m.jpeg_resets==0
+    before=bytes(m.uc.mem_read(0x800fe604,480*360*2))
+    if mode=='ret_zero':
+        m.decode_return_zero=True; m.decode_done_byte=1
+    else:
+        m.decode_return_zero=False; m.decode_done_byte=0
+    if path=='ur':
+        upload(m,region_stream(16,16,32,32),0x5a)
+    else:
+        upload(m,jpeg_stream(480,360),0x5a)
+    for _ in range(3): m.gui()
+    assert frame_done(m)[6]==2
+    assert m.jpeg_resets==1 and m.jpeg_cr_writes[-1]==(4,0x15|8) and not m.jpeg_wedged
+    if path=='ur':
+        assert m.state().canvas==1 and bytes(m.uc.mem_read(0x800fe604,480*360*2))==before
+    else:
+        assert m.state().canvas==0 and m.objects[m.state().image]['hidden']
+    # A second consecutive failure (after bit 3 self-clears) triggers a second clean reset pulse.
+    if path=='ur':
+        upload(m,region_stream(16,16,32,32),0x5a)
+    else:
+        upload(m,jpeg_stream(480,360),0x5a)
+    for _ in range(3): m.gui()
+    assert frame_done(m)[6]==2
+    assert m.jpeg_resets==2 and m.jpeg_cr_writes[-1]==(4,0x15|8) and not m.jpeg_wedged
+    # Immediate next valid full UB must succeed cleanly (proving reset unwedged the hardware).
+    m.decode_return_zero=False; m.decode_done_byte=None
+    upload(m,jpeg_stream(480,360),0x5a)
+    for _ in range(3): m.gui()
+    assert frame_done(m)[6]==1 and m.state().canvas==1 and m.jpeg_resets==2
+
+
+@pytest.mark.parametrize('payload_len',[4095,4096,4097])
+def test_table_crc32_matches_zlib_across_block_boundaries(payload_len):
+    m=Machine(); m.control(2)
+    # Build a valid WQ RGB565 stream whose total length hits 4095/4096/4097 or exact 4096 boundary.
+    # For UB/WQ headers we use 9-byte WQ header + even pixel bytes; also test exact 4095/4096/4097 via JPEG COM.
+    base=minimal_jpeg(16,16)
+    need=payload_len-(13+len(base)+4)
+    assert need>=0
+    com=b'\xff\xfe'+struct.pack('>H',need+2)+bytes((i*29+7)&255 for i in range(need))
+    jpg=base[:2]+com+base[2:]
+    data=b'UB'+struct.pack('>HHH',16,16,1)+b'\0'+struct.pack('>I',len(jpg))+jpg
+    assert len(data)==payload_len
+    upload(m,data,0x5a)
+    for _ in range(3): m.gui()
+    assert frame_done(m)[6]==1 and m.state().errors==0
+    assert bytes(m.uc.mem_read(0x800d4200,len(jpg)))==jpg

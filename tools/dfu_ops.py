@@ -189,7 +189,7 @@ def classify_dfu_open_error(exc, platform=sys.platform):
 def restore_command(backup_dir):
     command = ('powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1'
                if sys.platform == 'win32' else 'python3 -B tools/patch_screen.py')
-    return f'{command} --restore --backup "{backup_dir}"'
+    return f'{command} --restore --restore-source backup --backup "{backup_dir}"'
 
 
 def dfu_identity(dev) -> dict[str, object]:  # noqa: ANN001
