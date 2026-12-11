@@ -11,7 +11,7 @@
 Open-source desktop control app for the **AULA Neos75** mechanical keyboard: live 480×360 web pages on the built-in screen and complete 1:1 physical keyboard configuration.
 
 - **Live Custom Screen**: Clocks, system monitors, 24-band audio spectrum, cassette deck, nixie tubes, and image/GIF/video pages inside the screen knob's **Page 7–14** cycle—running purely in RAM with zero daily flash wear.
-- **Open-Source Aula Hub Replacement**: 1:1 physical keymap editor, dual knobs (keyboard + PC gestures), 16 macros, 4 tap-dance keys, 44 RGB effects, automatic backup, and all 4 official hardware colorway themes.
+- **Full Keyboard Control**: 1:1 physical keymap editor, dual knobs (keyboard + PC gestures), 16 macros, 4 tap-dance keys, 44 RGB effects, automatic backup, and all 4 official hardware colorway themes.
 - **Built for AI Agents**: Local HTTP/SSE API, one-click Skill prompt, and `neos75ctl --json` CLI so Claude Code, Codex, or Cursor can author, check, and hot-reload custom screen pages.
 
 ---
