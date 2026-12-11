@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "default_workers": [
+    "mac-arm64",
+    "win-x64"
+  ],
+  "workers": {
+    "mac-arm64": {
+      "os": "darwin",
+      "arch": "arm64",
+      "transport": "auto",
+      "ssh_host": "my-mac",
+      "repo_dir": "/path/to/aula-neos75-screen",
+      "python": "sdk/.venv/bin/python",
+      "capabilities": [
+        "ci",
+        "ci-fast",
+        "typecheck",
+        "sdk",
+        "node",
+        "build-mac",
+        "build-mac-arm64",
+        "build-mac-x64"
+      ]
+    },
+    "win-x64": {
+      "os": "windows",
+      "arch": "x64",
+      "transport": "auto",
+      "ssh_host": "my-windows",
+      "repo_dir": "D:\\workspace\\aula-neos75-screen",
+      "python": "sdk\\.venv\\Scripts\\python.exe",
+      "firmware_python": "firmware\\.venv\\Scripts\\python.exe",
+      "capabilities": [
+        "ci",
+        "ci-fast",
+        "typecheck",
+        "sdk",
+        "node",
+        "nsis-smoke",
+        "firmware",
+        "build-win",
+        "build-win-x64",
+        "build-win-arm64"
+      ]
+    }
+  }
+}

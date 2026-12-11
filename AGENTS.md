@@ -65,6 +65,29 @@ Packaging uses uv and produces arm64 + x64 DMG and ZIP on macOS (pass `--arch` f
 `firmware/make_patch.py` needs the stock-firmware backup (`NEOS75_BACKUP`, default `~/Tools/aula_neos75_backup`)
 and the Arm GCC in `firmware/toolchain/`. See `firmware/README.md`. There is no linter configured.
 
+## Multi-Machine CI Workers (Symmetric Local + SSH)
+
+Every machine (including the local Mac or Windows workstation) is modeled as a peer worker in `tools/ci_workers.py`.
+Personal machine inventory lives outside the repo at `~/.config/neos75screen/ci_workers.json` (mode `0600` on POSIX;
+never commit personal hostnames, usernames, or local paths). See `tools/ci_workers.example.json` for the schema.
+
+```sh
+# Discover configured workers, resolved transport (local/ssh), git HEAD and capabilities (always --json for agents)
+sdk/.venv/bin/python tools/ci_workers.py status --json     # Windows: sdk/.venv/Scripts/python
+
+# Run standard jobs across all matching workers in parallel (remote SSH workers sync uncommitted changes into an isolated temp git worktree)
+sdk/.venv/bin/python tools/ci_workers.py run ci            # full CI across all default workers (e.g. local macOS + remote Windows)
+sdk/.venv/bin/python tools/ci_workers.py run ci --local    # local worker only
+sdk/.venv/bin/python tools/ci_workers.py run ci-fast       # fast static/hygiene/syntax across all default workers
+sdk/.venv/bin/python tools/ci_workers.py run nsis-smoke    # auto-routed to workers with `nsis-smoke` capability (Windows NSIS build + x64 guard test)
+sdk/.venv/bin/python tools/ci_workers.py run ci --worker win-x64
+sdk/.venv/bin/python tools/ci_workers.py exec --worker win-x64 -- node -v
+sdk/.venv/bin/python tools/ci_workers.py config --check
+```
+
+- When changes touch cross-platform logic, Windows packaging/NSIS (`app/installer.nsh`), or before a release, proactively run `tools/ci_workers.py status --json` and dispatch the relevant jobs (`ci`, `nsis-smoke`, etc.) via `tools/ci_workers.py` without waiting for the user to remind you to SSH.
+- Remote verification jobs always sync the delta from the worker's `HEAD` to the local working tree into a disposable `git worktree` (reusing the worker's `.venv` and `node_modules` via junctions/symlinks) and clean up afterward, leaving the remote repo and any running desktop app untouched. Release build jobs (`build-mac*`, `build-win*`) require synced commits (or `--allow-dirty`) and write artifacts in place to `<repo_dir>/app/dist/`.
+
 ## Architecture
 
 Two chips, two protocols:
