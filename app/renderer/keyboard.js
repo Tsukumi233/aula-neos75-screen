@@ -1213,7 +1213,7 @@ function renderDevice() {
     const c = d.capabilities;
     const patchNode = el("span", null, c.patch_version ? `第 ${c.patch_version} 版 · 协议 ${c.proto_version}` : d.realtime === false ? "原厂固件（未解锁实时显示）" : "—");
     if (fwUpgrade) {
-      patchNode.append(el("span", "fw-inline-chip", `可升级至第 ${fwUpgrade.latestVersion} 版`));
+      patchNode.append(el("span", "fw-inline-chip", `第 ${fwUpgrade.latestVersion} 版可用`));
     }
     sf.append(el("dt", null, "我们的补丁"), el("dd", null, ""));
     sf.lastElementChild.append(patchNode);
@@ -1225,8 +1225,8 @@ function renderDevice() {
   scBtns.style.marginTop = "12px";
   const fwBtn = el(
     "button",
-    fwUpgrade ? "pill fw-banner-cta" : "pill",
-    fwUpgrade ? `一键升级至第 ${fwUpgrade.latestVersion} 版固件 →` : "屏幕固件刷写 / 恢复 →"
+    fwUpgrade ? "pill fw-cta" : "pill",
+    fwUpgrade ? `升级至第 ${fwUpgrade.latestVersion} 版` : "屏幕固件 →"
   );
   fwBtn.type = "button";
   fwBtn.onclick = () => (typeof jumpToFirmwareUpgrade === "function" ? jumpToFirmwareUpgrade() : showView("firmware"));

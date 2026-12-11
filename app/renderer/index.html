@@ -19,9 +19,9 @@
     <div class="sim-badge hidden" id="sim-badge" title="界面连着模拟设备（npm run fake / neos75d --fake）：画面、电量、按键都不是你键盘的真实数据">模拟设备 · 不是你的键盘</div>
   </div>
   <div class="art aula" data-art="page2_bg.jpg" data-crop="173,316,290,28"></div>
-  <button type="button" class="tb-fw-update hidden" id="tb-fw-update" title="检测到新版屏幕固件，点击立即前往升级">
-    <span class="tb-fw-dot" aria-hidden="true"></span>
-    <span class="tb-fw-text" id="tb-fw-update-text">固件可升级</span>
+  <button type="button" class="tb-fw-update hidden" id="tb-fw-update" title="检测到新版屏幕固件，点击前往升级">
+    <svg class="tb-fw-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.8"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></svg>
+    <span class="tb-fw-text" id="tb-fw-update-text">屏幕固件更新</span>
   </button>
   <button type="button" class="tb-update hidden" id="tb-update" title="检测到新版本，点击前往应用设置查看并更新">
     <span class="tb-update-dot" aria-hidden="true"></span>
@@ -58,12 +58,16 @@
   <main class="views" id="views">
     <div class="fw-global-banner hidden" id="fw-global-banner" role="status" aria-live="polite">
       <div class="fw-global-main">
-        <span class="fw-global-tag" id="fw-banner-tag">重要更新</span>
-        <strong class="fw-global-title" id="fw-banner-title">屏幕固件第 4 版已就绪</strong>
-        <span class="fw-global-desc" id="fw-banner-desc">当前第 3 版，新增防花屏与硬件超时自愈，约 1 分钟原地升级。</span>
+        <span class="fw-global-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.8"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></svg>
+        </span>
+        <div class="fw-global-copy">
+          <strong class="fw-global-title" id="fw-banner-title">屏幕固件第 4 版可用</strong>
+          <span class="fw-global-desc" id="fw-banner-desc">修复动态花屏并提升切页流畅度，约 1 分钟原地升级。</span>
+        </div>
       </div>
       <div class="fw-global-actions">
-        <button type="button" class="pill fw-banner-cta" id="fw-banner-cta">立即升级固件 →</button>
+        <button type="button" class="pill fw-cta" id="fw-banner-cta">前往升级</button>
         <button type="button" class="pill ghost" id="fw-banner-dismiss" aria-label="稍后提醒升级屏幕固件">稍后</button>
       </div>
     </div>
@@ -199,82 +203,98 @@
       </div>
     </section>
 
-    <!-- screen firmware one-click flasher & restorer -->
+    <!-- screen firmware update & recovery -->
     <section class="view" data-view="firmware">
-      <div class="view-head">
+      <div class="view-head fw-view-head">
         <div>
           <h2>屏幕固件</h2>
-          <p class="dim">一键刷入实时屏幕补丁，随时支持无损还原原厂固件。</p>
+          <p class="dim">管理键盘屏幕固件更新与出厂恢复。</p>
         </div>
         <div class="view-tools">
-          <button type="button" class="pill" id="fw-btn-refresh">刷新状态</button>
+          <button type="button" class="pill ghost" id="fw-btn-refresh">检查状态</button>
         </div>
       </div>
 
       <div class="fw-layout">
         <div class="panel fw-hero" id="fw-hero">
-          <div class="fw-hero-top">
-            <div>
-              <div class="fw-state-line">
-                <span class="fw-badge" id="fw-state-badge">检测中…</span>
-                <span class="fw-build dim" id="fw-build-text"></span>
+          <div class="fw-hero-main">
+            <div class="fw-emblem" id="fw-emblem" aria-hidden="true"></div>
+            <div class="fw-hero-copy">
+              <div class="fw-title-row">
+                <h3 class="fw-hero-title" id="fw-hero-title">正在检查固件状态…</h3>
+                <span class="fw-ver-pill hidden" id="fw-ver-pill"></span>
               </div>
-              <p class="fw-desc dim" id="fw-state-desc">正在检查屏幕与本地备份状态…</p>
+              <p class="fw-hero-sub dim" id="fw-state-desc">正在读取当前键盘屏幕信息…</p>
             </div>
             <div class="fw-hero-actions">
-              <button type="button" class="pill primary" id="fw-btn-patch">一键刷入实时屏幕固件</button>
-              <button type="button" class="pill" id="fw-btn-restore" disabled>一键还原原厂固件</button>
+              <button type="button" class="pill fw-cta hidden" id="fw-btn-patch">立即升级</button>
               <button type="button" class="pill ghost hidden" id="fw-btn-cancel">取消</button>
             </div>
           </div>
-          <div class="fw-opts-row" id="fw-opts-row">
-            <label class="check hidden" id="fw-force-wrap"><input type="checkbox" id="fw-force"> 强制重新刷写</label>
-            <div class="fw-backup-pick hidden" id="fw-backup-pick">
-              <label for="fw-backup-select" class="dim">还原来源：</label>
-              <select class="field fw-restore-select" id="fw-backup-select" aria-describedby="fw-restore-hint"></select>
-              <button type="button" class="pill ghost" id="fw-btn-pick-backup">选择备份目录…</button>
-            </div>
+
+          <div class="fw-whatsnew hidden" id="fw-whatsnew">
+            <div class="fw-whatsnew-label" id="fw-whatsnew-label">更新内容</div>
+            <ul class="fw-whatsnew-list" id="fw-whatsnew-list"></ul>
           </div>
-          <p class="dim fw-restore-hint hidden" id="fw-restore-hint"></p>
-          <div class="fw-guards">
-            <span>自动全量备份</span>
-            <span>仅写 App 区，不动引导区</span>
-            <span>逐字节校验 · 无备份亦可无损还原</span>
+
+          <div class="fw-job hidden" id="fw-job">
+            <div class="fw-job-head">
+              <span class="fw-job-title" id="fw-job-title">正在准备…</span>
+              <span class="dim fw-job-step" id="fw-job-step"></span>
+            </div>
+            <div class="fw-progress hidden" id="fw-progress">
+              <div class="fw-progress-bar" id="fw-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="fw-progress-fill"></i></div>
+              <div class="fw-progress-meta">
+                <span id="fw-progress-text"></span>
+                <span class="dim" id="fw-progress-pct">0%</span>
+              </div>
+            </div>
+            <div class="fw-prompt hidden" id="fw-prompt" role="alert"></div>
+            <div class="fw-result hidden" id="fw-result" role="status" aria-live="polite"></div>
+            <details class="fw-log-details hidden" id="fw-log-details">
+              <summary class="dim">查看运行日志</summary>
+              <pre class="fw-log" id="fw-log"></pre>
+            </details>
           </div>
         </div>
 
-        <div class="panel fw-job hidden" id="fw-job">
-          <div class="fw-job-head">
-            <h3 id="fw-job-title">正在准备…</h3>
-            <span class="chip" id="fw-job-step">0 / 6</span>
-          </div>
-          <ol class="fw-stepper" id="fw-stepper" aria-label="固件操作步骤"></ol>
-          <div class="fw-progress hidden" id="fw-progress">
-            <div class="fw-progress-bar" id="fw-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="fw-progress-fill"></i></div>
-            <div class="fw-progress-meta">
-              <span id="fw-progress-text"></span>
-              <span class="dim" id="fw-progress-pct">0%</span>
+        <details class="panel fw-details" id="fw-restore-panel">
+          <summary>恢复出厂固件与重新安装</summary>
+          <div class="fw-maint-list">
+            <div class="setting">
+              <div>
+                <div class="fw-maint-title">恢复出厂屏幕固件</div>
+                <div class="dim">随时无损还原为狼蛛原厂状态，换电脑或无本地备份也可自动还原。</div>
+              </div>
+              <button type="button" class="pill" id="fw-btn-restore" disabled>恢复原厂</button>
+            </div>
+            <div class="setting fw-backup-setting hidden" id="fw-backup-pick">
+              <div>
+                <label for="fw-backup-select" class="fw-maint-title setting-label">恢复来源</label>
+                <div class="dim" id="fw-restore-hint">默认自动选择；如有多把键盘或自定义原厂备份，可在此指定。</div>
+              </div>
+              <div class="fw-backup-controls">
+                <select class="field fw-restore-select" id="fw-backup-select" aria-describedby="fw-restore-hint"></select>
+                <button type="button" class="pill ghost" id="fw-btn-pick-backup">浏览…</button>
+              </div>
+            </div>
+            <div class="setting hidden" id="fw-reinstall-row">
+              <div>
+                <div class="fw-maint-title">重新安装当前版本</div>
+                <div class="dim">覆盖重刷当前实时固件，仅在屏幕显示异常时使用。</div>
+              </div>
+              <button type="button" class="pill" id="fw-btn-reinstall">重新安装</button>
             </div>
           </div>
-          <div class="fw-prompt hidden" id="fw-prompt" role="alert"></div>
-          <div class="fw-result hidden" id="fw-result" role="status" aria-live="polite"></div>
-          <details class="fw-log-details" id="fw-log-details">
-            <summary class="dim">查看详细日志</summary>
-            <pre class="fw-log" id="fw-log"></pre>
-          </details>
-        </div>
+        </details>
 
-        <details class="panel fw-details">
-          <summary>本机备份、刷写环境与支持固件详情</summary>
-          <div class="info-grid fw-details-grid">
-            <div class="info-card">
-              <h3>本机原厂备份与环境</h3>
-              <dl class="facts wide" id="fw-env-facts"></dl>
-              <div class="fw-backups" id="fw-backups"></div>
-            </div>
-            <div class="info-card">
-              <h3>支持的原厂固件</h3>
-              <p class="dim">写入前自动核对官方构建 SHA-256，未适配版本会在备份后安全中止。需使用 USB 有线直连并先退出 Aula Hub。</p>
+        <details class="panel fw-details" id="fw-info-panel">
+          <summary>本机备份与设备详情</summary>
+          <div class="fw-details-body">
+            <dl class="facts wide" id="fw-env-facts"></dl>
+            <div class="fw-backups" id="fw-backups"></div>
+            <div class="fw-targets-wrap">
+              <div class="fw-subhead dim">内置直接校验的官方原厂版本（其他原厂批次自动通过官方云端基线兼容）</div>
               <div class="fw-targets" id="fw-targets"></div>
             </div>
           </div>
