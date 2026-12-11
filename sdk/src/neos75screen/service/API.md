@@ -22,7 +22,7 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 |---|---|---|
 | `GET /api/health` | | `{ok, api, pid, fake}` (no token) |
 | `GET /api/status` | | `{api, render_backend, service, device, keyboard, runner, providers, pages, settings, paths}` (below) |
-| `POST /api/media/now-playing` | `{title, artist, album, playing, pos, dur, app, source}` | 上报当前曲目，返回 `{ok}` |
+| `POST /api/media/now-playing` | `{title, artist, album, playing, pos, dur, rate?, app, source}` | 上报当前曲目，返回 `{ok}` |
 | `DELETE /api/media/now-playing` | | 清除外部曲目，立即恢复原生媒体源，返回 `{ok}` |
 | `GET /api/media/system` | | macOS 系统媒体信息（可选，读取所有播放器）：`{supported, available, installed, healthy, version, installed_at, checked_at, path}` |
 | `POST /api/media/system` | `{source?}` | 把内置适配器装到用户数据目录并自检，返回同一状态；缺少组件或系统拒绝时 409 |
@@ -85,8 +85,8 @@ Entries: a widget name plus options as a query string, `neos_photo?src=D:/a.jpg&
 Labels: index 0 is "Page 7" (the stock pages are 1-6).
 
 外部播放器或浏览器扩展应在切歌、暂停、拖动进度时上报，并在活跃期间至少每 15 秒内刷新一次。
-`title`、`artist` 至少提供一个，其余字段可省略。`pos` 和 `dur` 为非负秒数，时长未知时使用 0。
-`playing` 为布尔值，默认暂停。播放时服务按单调时钟推进进度。上报仅保存在内存里，
+`title`、`artist` 至少提供一个，其余字段可省略。`pos` 和 `dur` 为非负秒数，时长未知时使用 0；`rate` 为可选播放倍速（默认 1）。
+`playing` 为布尔值，默认暂停。播放时服务按单调时钟与倍速推进进度。上报仅保存在内存里，
 15 秒到期或主动删除后，小组件恢复显示 Windows SMTC 或 macOS Apple Music / Spotify 的最新状态。
 macOS 服务凭据位于 `~/Library/Application Support/neos75screen/service.json`。
 

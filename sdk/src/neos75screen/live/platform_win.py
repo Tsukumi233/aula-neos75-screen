@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+from datetime import datetime, timezone
+import math
 import shutil
 import subprocess
 import sys
@@ -119,7 +121,70 @@ class WindowsSystemSensors:
             return self._last
 
 
+_SMTC_OPENED = 1
+_SMTC_CHANGING = 2
+_SMTC_STOPPED = 3
+_SMTC_PLAYING = 4
+_SMTC_PAUSED = 5
+_SMTC_MAX_OPEN_EXTRAPOLATION_S = 86400.0
+_SMTC_PROPS_TIMEOUT_S = 1.0
+
+
+def _td_seconds(value) -> float | None:
+    if value is None:
+        return None
+    try:
+        sec = float(value.total_seconds())
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return sec if math.isfinite(sec) else None
+
+
+def _utc_timestamp(dt: datetime | None) -> float | None:
+    if dt is None:
+        return None
+    try:
+        if getattr(dt, "year", 0) < 2000:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        ts = dt.timestamp()
+    except (AttributeError, OSError, OverflowError, TypeError, ValueError):
+        return None
+    return ts if math.isfinite(ts) else None
+
+
+def _valid_rate(value) -> float:
+    if type(value) in (int, float) and 0 < value <= 16 and math.isfinite(value):
+        return float(value)
+    return 1.0
+
+
+def _is_netease_app(app_id: str) -> bool:
+    name = (app_id or "").strip().lower().replace("/", "\\").rsplit("\\", 1)[-1]
+    return name == "cloudmusic.exe" or "netease.cloudmusic" in (app_id or "").lower()
+
+
 class WindowsMediaSource:
+    """Windows GSMTC media source with LastUpdatedTime extrapolation, multi-session selection,
+    and optional read-only NetEase Cloud Music elog timeline enrichment when SMTC omits timeline."""
+
+    def __init__(self, *, utc_now=None, netease_elog=None) -> None:
+        self._utc_now = utc_now or (lambda: datetime.now(timezone.utc))
+        self._netease_elog = netease_elog
+        self._netease_elog_initialized = netease_elog is not None
+        self._preferred_app: str = ""
+        # (app, track_key, playing, rate, pos_raw, stamp_ts, stale_anchor)
+        self._last_anchor: tuple[str, tuple[str, str, str], bool, float, float | None, float | None, bool] | None = None
+
+    def _get_netease_elog(self):
+        if not self._netease_elog_initialized:
+            self._netease_elog_initialized = True
+            if sys.platform == "win32":
+                from .netease_elog import NetEaseElogReader
+                self._netease_elog = NetEaseElogReader()
+        return self._netease_elog
+
     def run(self, stop, interval, publish):
         asyncio.run(self._run(stop, interval, publish))
 
@@ -135,14 +200,164 @@ class WindowsMediaSource:
             if stop.wait(interval):
                 break
 
-    async def sample(self, manager):
-        session = manager.get_current_session()
-        if session is None:
+    async def _read_session(self, entry: dict) -> dict | None:
+        session = entry["session"]
+        try:
+            props = await asyncio.wait_for(session.try_get_media_properties_async(), timeout=_SMTC_PROPS_TIMEOUT_S)
+            timeline = session.get_timeline_properties()
+        except Exception:  # noqa: BLE001 - session disappeared or hung mid-read
             return None
-        props = await session.try_get_media_properties_async()
-        timeline = session.get_timeline_properties()
-        dur = timeline.end_time.total_seconds() if timeline.end_time else 0.0
-        return {"title": props.title or "", "artist": props.artist or "", "album": props.album_title or "",
-                "playing": session.get_playback_info().playback_status == 4, "dur": dur,
-                "pos": timeline.position.total_seconds() if dur else None,
-                "app": session.source_app_user_model_id or "", "source": "smtc"}
+        title = getattr(props, "title", None) or ""
+        artist = getattr(props, "artist", None) or ""
+        album = getattr(props, "album_title", None) or ""
+        if not title and not artist:
+            return None
+        return {**entry, "title": title, "artist": artist, "album": album, "timeline": timeline}
+
+    async def _pick_session(self, manager) -> dict | None:
+        current = None
+        try:
+            current = manager.get_current_session()
+        except Exception:  # noqa: BLE001
+            current = None
+        sessions = []
+        get_sessions = getattr(manager, "get_sessions", None)
+        if callable(get_sessions):
+            try:
+                sessions = list(get_sessions() or ())
+            except Exception:  # noqa: BLE001
+                sessions = []
+        if not sessions:
+            if current is None:
+                return None
+            sessions = [current]
+
+        current_app = (getattr(current, "source_app_user_model_id", None) or "") if current is not None else ""
+
+        def current_match(session, app: str) -> int:
+            if current is None:
+                return 0
+            if session is current:
+                return 2
+            try:
+                if session == current:
+                    return 2
+            except Exception:  # noqa: BLE001
+                pass
+            return 1 if (bool(current_app) and app == current_app) else 0
+
+        # Pre-rank sessions synchronously by playback status & current-session match before awaiting
+        # any async media-property calls, so a slow/hung background tab cannot stall the active player.
+        ranked: list[tuple[tuple[int, int, int], int, dict]] = []
+        for idx, s in enumerate(sessions):
+            if s is None:
+                continue
+            try:
+                info = s.get_playback_info()
+                status = getattr(info, "playback_status", 0)
+                rate = _valid_rate(getattr(info, "playback_rate", None))
+                app = s.source_app_user_model_id or ""
+            except Exception:  # noqa: BLE001
+                continue
+            if status == _SMTC_PLAYING:
+                tier = 3
+            elif status in (_SMTC_PAUSED, _SMTC_CHANGING, _SMTC_OPENED):
+                tier = 2
+            else:
+                tier = 1
+            cur_bonus = current_match(s, app)
+            pref_bonus = 1 if (self._preferred_app and app == self._preferred_app) else 0
+            ranked.append(((tier, cur_bonus, pref_bonus), -idx, {"session": s, "app": app, "status": status, "rate": rate}))
+
+        ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        for _, _, entry in ranked:
+            chosen = await self._read_session(entry)
+            if chosen is not None:
+                self._preferred_app = chosen["app"]
+                return chosen
+        return None
+
+    def _compute_timeline(self, app: str, track_key: tuple[str, str, str], playing: bool,
+                          rate: float, timeline) -> tuple[float | None, float, bool]:
+        start_raw = _td_seconds(getattr(timeline, "start_time", None))
+        end_raw = _td_seconds(getattr(timeline, "end_time", None))
+        pos_raw = _td_seconds(getattr(timeline, "position", None))
+        stamp_ts = _utc_timestamp(getattr(timeline, "last_updated_time", None))
+
+        start = max(0.0, start_raw or 0.0)
+        end = max(0.0, end_raw or 0.0)
+        dur = max(0.0, end - start) if end > start else 0.0
+        has_valid_stamp = stamp_ts is not None
+        has_timeline = dur > 0.0 or (pos_raw is not None and pos_raw > 0.0) or has_valid_stamp
+
+        prev = self._last_anchor
+        same_track = prev is not None and prev[0] == app and prev[1] == track_key
+        same_raw = same_track and prev[4] == pos_raw and prev[5] == stamp_ts
+        prev_playing = prev[2] if prev is not None else False
+        prev_rate = prev[3] if prev is not None else rate
+        prev_stale = prev[6] if prev is not None else False
+
+        if not has_timeline:
+            self._last_anchor = (app, track_key, playing, rate, pos_raw, stamp_ts, False)
+            return None, 0.0, False
+
+        base_pos = max(0.0, (pos_raw or 0.0) - start)
+        if has_valid_stamp:
+            # If play/pause state or playback rate changed while the timeline anchor (pos, LastUpdatedTime)
+            # stayed identical, keep MediaClock's accumulated position rather than extrapolating the old
+            # timestamp across pause intervals or retroactively applying the new speed.
+            if same_raw and (prev_stale or playing != prev_playing or rate != prev_rate):
+                self._last_anchor = (app, track_key, playing, rate, pos_raw, stamp_ts, True)
+                return None, dur, True
+            pos = base_pos
+            if playing:
+                now_dt = self._utc_now()
+                if now_dt.tzinfo is None:
+                    now_dt = now_dt.replace(tzinfo=timezone.utc)
+                delta = now_dt.timestamp() - stamp_ts
+                if delta > 0.0:
+                    if dur == 0.0 and delta > _SMTC_MAX_OPEN_EXTRAPOLATION_S:
+                        # Already tracking this open-ended stream: keep MediaClock running instead of
+                        # snapping back to base_pos. For a brand-new stale timestamp, seed base_pos once.
+                        self._last_anchor = (app, track_key, playing, rate, pos_raw, stamp_ts, True)
+                        return (None if same_raw else max(0.0, base_pos)), 0.0, True
+                    pos += delta * rate
+            if dur > 0.0:
+                pos = min(pos, dur)
+            self._last_anchor = (app, track_key, playing, rate, pos_raw, stamp_ts, False)
+            return max(0.0, pos), dur, True
+
+        # Timeline exists (e.g. dur > 0 or pos_raw > 0) but LastUpdatedTime is uninitialized.
+        # Avoid resetting MediaClock back to a static pos_raw on every poll while playing or pausing.
+        if same_raw and (playing or prev_playing or prev_stale):
+            self._last_anchor = (app, track_key, playing, rate, pos_raw, stamp_ts, True)
+            return None, dur, True
+
+        pos = min(base_pos, dur) if dur > 0.0 else base_pos
+        self._last_anchor = (app, track_key, playing, rate, pos_raw, stamp_ts, False)
+        return max(0.0, pos), dur, True
+
+    async def sample(self, manager):
+        chosen = await self._pick_session(manager)
+        if chosen is None:
+            self._last_anchor = None
+            return None
+        app = chosen["app"]
+        title = chosen["title"]
+        artist = chosen["artist"]
+        album = chosen["album"]
+        playing = chosen["status"] == _SMTC_PLAYING
+        rate = chosen["rate"]
+        track_key = (title, artist, album)
+
+        pos, dur, has_timeline = self._compute_timeline(app, track_key, playing, rate, chosen["timeline"])
+        if not has_timeline and _is_netease_app(app):
+            elog = self._get_netease_elog()
+            if elog is not None:
+                enriched = elog.timeline_for(title, playing)
+                if enriched is not None:
+                    pos, dur = enriched
+
+        return {"title": title, "artist": artist, "album": album,
+                "playing": playing, "dur": dur, "pos": pos, "rate": rate,
+                "app": app, "source": "smtc"}

@@ -49,8 +49,8 @@ window.render = () => {
   widgetDOM.text(title, DATA.has_media ? DATA.title : "—");
   widgetDOM.text(artist, DATA.has_media ? [DATA.artist, DATA.album].filter(Boolean).join(" · ") : "Nothing playing");
   widgetDOM.text(state, !DATA.has_media ? "STOP" : DATA.playing ? "PLAY" : "PAUSE");
-  widgetDOM.text(pos, mmss(DATA.pos)); widgetDOM.text(dur, DATA.dur ? mmss(DATA.dur) : DATA.has_media ? "LIVE" : "--:--");
-  widgetDOM.style(track, "display", DATA.has_media && !DATA.dur ? "none" : "");   // a stream has no ratio to draw
+  widgetDOM.text(pos, mmss(DATA.pos)); widgetDOM.text(dur, DATA.dur ? mmss(DATA.dur) : "--:--");
+  widgetDOM.style(track, "display", DATA.has_media && !DATA.dur ? "none" : "");   // no duration: hide progress track
   widgetDOM.style(prog, "width", `${DATA.dur ? Math.min(100, DATA.pos / DATA.dur * 100) : 0}%`);
   // Winamp's marquee: ASCII only in the skin font, so give it the artist/title when they are ASCII
   if (!player) return;

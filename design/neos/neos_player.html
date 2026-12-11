@@ -19,14 +19,14 @@
 <script src="../widgets/data.js"></script>
 <script>
 window.render = () => {
-  const live = DATA.has_media && !DATA.dur;   // streams and radios report no length: no ratio to draw
+  const unknownDur = DATA.has_media && !DATA.dur;   // no duration reported: hide progress track instead of drawing 0%
   widgetDOM.text(state, !DATA.has_media ? "Idle" : DATA.playing ? "Now Playing" : "Paused");
   widgetDOM.text(title, DATA.has_media ? DATA.title : "Nothing playing");
   widgetDOM.text(artist, DATA.has_media ? [DATA.artist, DATA.album].filter(Boolean).join("  ·  ") : "");
   const p = DATA.dur ? Math.min(1, DATA.pos / DATA.dur) : 0;
-  widgetDOM.style(track, "display", live ? "none" : "");
+  widgetDOM.style(track, "display", unknownDur ? "none" : "");
   widgetDOM.style(bar, "width", `${p * 100}%`); widgetDOM.style(dot, "left", `${p * 100}%`); widgetDOM.style(dot, "display", DATA.dur ? "" : "none");
-  widgetDOM.text(pos, mmss(DATA.pos)); widgetDOM.text(dur, DATA.dur ? mmss(DATA.dur) : live ? "LIVE" : "--:--");
+  widgetDOM.text(pos, mmss(DATA.pos)); widgetDOM.text(dur, DATA.dur ? mmss(DATA.dur) : "--:--");
 };
 render();
 </script>

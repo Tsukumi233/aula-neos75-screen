@@ -106,14 +106,16 @@ class MediaClock:
         self._lock = threading.Lock()
         self._data = {}
         self._at = 0.0
+        self._rate = 1.0
 
     def _snapshot(self, now):
         if not self._data or (self._ttl is not None and now - self._at >= self._ttl):
             self._data = {}
+            self._rate = 1.0
             return self.EMPTY.copy()
         row = self._data.copy()
         if row["playing"]:
-            row["pos"] += now - self._at
+            row["pos"] += max(0.0, now - self._at) * self._rate
         if row["dur"]:
             row["pos"] = min(row["pos"], row["dur"])
         return row
@@ -126,15 +128,23 @@ class MediaClock:
         with self._lock:
             if row is None:
                 self._data = {}
+                self._rate = 1.0
                 return
             now = self._now()
             previous = self._snapshot(now)
             data = {k: row.get(k, "") for k in ("title", "artist", "album", "app", "source")}
             same = all(data[k] == previous.get(k) for k in ("app", "source", "title", "artist", "album"))
+            dur = row.get("dur", 0) or 0.0
             pos = row.get("pos")
-            data.update(has_media=True, playing=row.get("playing", False), dur=row.get("dur", 0),
-                        pos=(previous["pos"] if same else 0.0) if pos is None else pos)
-            self._data, self._at = data, now
+            resolved_pos = (previous["pos"] if same else 0.0) if pos is None else max(0.0, float(pos))
+            if dur:
+                resolved_pos = min(resolved_pos, dur)
+            raw_rate = row.get("rate")
+            rate = (float(raw_rate)
+                    if type(raw_rate) in (int, float) and 0 < raw_rate <= 16 and math.isfinite(raw_rate)
+                    else 1.0)
+            data.update(has_media=True, playing=bool(row.get("playing", False)), dur=dur, pos=resolved_pos)
+            self._data, self._at, self._rate = data, now, rate
 
 
 class ExternalMedia(MediaClock):
@@ -154,6 +164,9 @@ class ExternalMedia(MediaClock):
         for key in ("pos", "dur"):
             if key in row and (type(row[key]) not in (int, float) or not 0 <= row[key] < math.inf):
                 raise ValueError(f"{key} 必须是非负有限秒数")
+        if "rate" in row and (type(row["rate"]) not in (int, float) or not (0 < row["rate"] <= 16)
+                              or not math.isfinite(row["rate"])):
+            raise ValueError("rate 必须是 (0, 16] 内的有限倍速")
         self.update({"source": "external", **row})
 
 
