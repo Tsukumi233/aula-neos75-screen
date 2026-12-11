@@ -291,8 +291,10 @@ test("cf-mirror renders official website with interactive LCD, 4 themes, favicon
       published_at: "2026-12-10T09:00:00Z",
       body: "### 更新亮点\n- 支持 **Apple Silicon** macOS",
       assets: [
-        { name: "Neos75Screen-Setup-1.7.5.exe", size: 147 * 1024 * 1024 },
-        { name: "Neos75Screen-1.7.5-arm64.dmg", size: 185 * 1024 * 1024 },
+        { name: "Neos75Screen-Setup-1.7.5-x64.exe", size: 147 * 1024 * 1024 },
+        { name: "Neos75Screen-Setup-1.7.5-arm64.exe", size: 138 * 1024 * 1024 },
+        { name: "Neos75Screen-1.7.5-arm64.dmg", size: 164 * 1024 * 1024 },
+        { name: "Neos75Screen-1.7.5-x64.dmg", size: 171 * 1024 * 1024 },
       ],
     },
     {
@@ -327,8 +329,13 @@ test("cf-mirror renders official website with interactive LCD, 4 themes, favicon
   assert.match(html, /id="kb-stage"/);
   assert.match(html, /最新正式版/);
   assert.match(html, /v1\.7\.5/);
-  assert.match(html, /\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.7\.5\/Neos75Screen-Setup-1\.7\.5\.exe/);
+  assert.match(html, /\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.7\.5\/Neos75Screen-Setup-1\.7\.5-x64\.exe/);
+  assert.match(html, /\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.7\.5\/Neos75Screen-Setup-1\.7\.5-arm64\.exe/);
   assert.match(html, /\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.7\.5\/Neos75Screen-1\.7\.5-arm64\.dmg/);
+  assert.match(html, /\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.7\.5\/Neos75Screen-1\.7\.5-x64\.dmg/);
+  assert.match(html, /getHighEntropyValues/);
+  assert.match(html, /"win-arm64":/);
+  assert.match(html, /"mac-x64":/);
   assert.match(html, /\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.8\.0-beta\.1\/Neos75Screen-Setup-1\.8\.0-beta\.1-x64\.exe/);
   assert.match(html, /\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.8\.0-beta\.1\/Neos75Screen-Setup-1\.8\.0-beta\.1-arm64\.exe/);
   assert.match(html, /\/Tsukumi233\/aula-neos75-screen\/releases\/download\/v1\.8\.0-beta\.1\/Neos75Screen-1\.8\.0-beta\.1-x64\.dmg/);

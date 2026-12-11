@@ -406,6 +406,28 @@ export function renderOfficialSite({
   const macHref = heroInfo && heroInfo.macAsset
     ? mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.macAsset.name, downloadOrigin)
     : "#download";
+  const heroAssets = heroInfo ? {
+    "win-x64": heroInfo.winX64 ? {
+      href: mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.winX64.name, downloadOrigin),
+      file: heroInfo.winX64.name,
+      btn: heroInfo.winArm64 ? "下载 Windows 版 (x64)" : "下载 Windows 版",
+    } : null,
+    "win-arm64": heroInfo.winArm64 ? {
+      href: mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.winArm64.name, downloadOrigin),
+      file: heroInfo.winArm64.name,
+      btn: "下载 Windows 版 (ARM64)",
+    } : null,
+    "mac-arm64": heroInfo.macArm64 ? {
+      href: mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.macArm64.name, downloadOrigin),
+      file: heroInfo.macArm64.name,
+      btn: heroInfo.macX64 ? "下载 macOS 版 (Apple Silicon)" : "下载 macOS 版",
+    } : null,
+    "mac-x64": heroInfo.macX64 ? {
+      href: mirrorDownloadPath(repoSlug, heroInfo.tag, heroInfo.macX64.name, downloadOrigin),
+      file: heroInfo.macX64.name,
+      btn: "下载 macOS 版 (Intel)",
+    } : null,
+  } : {};
 
   let downloadCardsHtml = "";
   if (error || !releases) {
@@ -939,6 +961,12 @@ export function renderOfficialSite({
       font-size: 12px; border: 1px solid var(--special-border); color: var(--special-text);
     }
     .tag.is-beta { border-color: var(--accent-border); color: var(--accent-text); }
+    .rec-badge {
+      display: inline-flex; align-items: center; margin-left: 8px; height: 20px; padding: 0 8px;
+      border-radius: 999px; font-size: 11.5px; font-weight: 400; vertical-align: 1px;
+      border: 1px solid var(--accent-border); color: var(--accent-text); background: var(--accent-soft);
+    }
+    .dl-row.is-recommended { border-color: var(--hair); }
 
     .dl-rows { display: grid; gap: 10px; }
     .dl-row {
@@ -1043,7 +1071,7 @@ export function renderOfficialSite({
       <h1>AULA Neos75 桌面端</h1>
       <p class="hero-sub">480×360 实时网页上屏，与 1:1 实物键盘控制。</p>
       <div class="cta-row">${heroCtaHtml}</div>
-      <div class="hero-meta">${heroVerLabel ? `${escapeHtml(heroVerLabel)} · ` : ""}GPL-3.0 开源免费 · 国内直连</div>
+      <div class="hero-meta" id="hero-meta">${heroVerLabel ? `${escapeHtml(heroVerLabel)} · ` : ""}GPL-3.0 开源免费 · 国内直连</div>
 
       <div class="screen-stage">
         <div class="bezel">
@@ -1131,6 +1159,8 @@ export function renderOfficialSite({
   <script>
   (function () {
     var PAGES = ${JSON.stringify(DEMO_PAGES)};
+    var HERO_ASSETS = ${JSON.stringify(heroAssets).replace(/</g, "\\u003c")};
+    var PREFER_PAN = ${preferPan ? "true" : "false"};
 
     // 1. Official 4 colorway switcher (synced across top dots and finish picker)
     var root = document.documentElement;
@@ -1149,15 +1179,109 @@ export function renderOfficialSite({
       el.addEventListener("click", function () { setTheme(el.getAttribute("data-t")); });
     });
 
-    // 2. Highlight macOS CTA on macOS & auto-scroll to #download when opened with ?tag=
-    if (/Mac/i.test(navigator.platform || navigator.userAgent || "")) {
+    // 2. Detect OS + CPU architecture (Client Hints -> UA -> WebGL GPU fallback)
+    function detectOs() {
+      var uad = navigator.userAgentData;
+      var plat = (uad && uad.platform) || navigator.platform || "";
+      var ua = navigator.userAgent || "";
+      if (/Mac|Macintosh/i.test(plat) || /Macintosh|Mac OS X/i.test(ua)) return "mac";
+      if (/Win/i.test(plat) || /Windows/i.test(ua)) return "win";
+      return null;
+    }
+
+    function detectArchSync(os) {
+      var ua = navigator.userAgent || "";
+      if (/arm64|aarch64|Windows NT.*ARM/i.test(ua)) return { arch: "arm64", exact: true };
+      if (os === "mac") {
+        try {
+          var c = document.createElement("canvas");
+          var gl = c.getContext("webgl") || c.getContext("experimental-webgl");
+          if (gl) {
+            var ext = gl.getExtension("WEBGL_debug_renderer_info");
+            var r = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || "") : String(gl.getParameter(gl.RENDERER) || "");
+            if (/Apple M\\d/i.test(r)) return { arch: "arm64", exact: true };
+            if (/Intel|AMD|Radeon|NVIDIA/i.test(r)) return { arch: "x64", exact: true };
+          }
+        } catch (_) {}
+        return { arch: "arm64", exact: false };
+      }
+      if (os === "win") return { arch: "x64", exact: false };
+      return { arch: null, exact: false };
+    }
+
+    function applyDetectedPlatform(os, arch, exact) {
+      if (!os || !arch) return;
+      var key = os + "-" + arch;
+      var asset = HERO_ASSETS[key] || HERO_ASSETS[os + "-" + (os === "mac" ? "arm64" : "x64")];
       var wBtn = document.getElementById("hero-dl-win");
       var mBtn = document.getElementById("hero-dl-mac");
-      if (wBtn && mBtn) {
-        mBtn.classList.add("primary");
-        wBtn.classList.remove("primary");
+      if (wBtn && mBtn && asset) {
+        var primaryBtn = os === "mac" ? mBtn : wBtn;
+        var otherBtn = os === "mac" ? wBtn : mBtn;
+        primaryBtn.href = asset.href;
+        primaryBtn.textContent = exact ? asset.btn : (os === "mac" ? "下载 macOS 版" : "下载 Windows 版");
+        primaryBtn.classList.add("primary");
+        otherBtn.classList.remove("primary");
+        var ctaRow = primaryBtn.parentElement;
+        if (ctaRow && ctaRow.firstElementChild !== primaryBtn) {
+          ctaRow.insertBefore(primaryBtn, ctaRow.firstElementChild);
+        }
+      }
+      var meta = document.getElementById("hero-meta");
+      if (meta && PREFER_PAN && asset && asset.file) {
+        if (!meta.getAttribute("data-base")) meta.setAttribute("data-base", meta.textContent || "");
+        meta.textContent = (meta.getAttribute("data-base") || "") + " · 推荐 " + asset.file;
+      }
+      var primaryCard = document.querySelector("#download .dl-card");
+      if (primaryCard) {
+        var matchRow = primaryCard.querySelector('.dl-row[data-os="' + os + '"][data-arch="' + arch + '"]')
+          || primaryCard.querySelector('.dl-row[data-os="' + os + '"]');
+        if (matchRow) {
+          primaryCard.querySelectorAll(".dl-row").forEach(function (r) {
+            r.classList.remove("is-recommended");
+            var old = r.querySelector(".rec-badge");
+            if (old) old.remove();
+            var pill = r.querySelector(".pill");
+            if (pill && !PREFER_PAN) pill.classList.remove("primary");
+          });
+          matchRow.classList.add("is-recommended");
+          var strong = matchRow.querySelector(".dl-info strong");
+          if (strong) {
+            var b = document.createElement("span");
+            b.className = "rec-badge";
+            b.textContent = exact ? "当前设备" : "推荐";
+            strong.appendChild(b);
+          }
+          var matchPill = matchRow.querySelector(".pill");
+          if (matchPill && !PREFER_PAN) matchPill.classList.add("primary");
+          var rowsWrap = matchRow.parentElement;
+          if (rowsWrap && rowsWrap.firstElementChild !== matchRow) {
+            rowsWrap.insertBefore(matchRow, rowsWrap.firstElementChild);
+          }
+        }
       }
     }
+
+    (function initPlatformDetect() {
+      var os = detectOs();
+      if (!os) return;
+      var fallback = detectArchSync(os);
+      applyDetectedPlatform(os, fallback.arch, fallback.exact);
+      var uad = navigator.userAgentData;
+      if (uad && typeof uad.getHighEntropyValues === "function") {
+        uad.getHighEntropyValues(["architecture", "platform"]).then(function (hints) {
+          var hPlat = String((hints && hints.platform) || "").toLowerCase();
+          var hOs = hPlat.indexOf("mac") >= 0 ? "mac" : (hPlat.indexOf("win") >= 0 ? "win" : os);
+          var rawArch = String((hints && hints.architecture) || "").toLowerCase();
+          if (rawArch === "arm" || rawArch === "arm64") {
+            applyDetectedPlatform(hOs, "arm64", true);
+          } else if (rawArch === "x86" || rawArch === "x86_64" || rawArch === "x64") {
+            applyDetectedPlatform(hOs, "x64", true);
+          }
+        }).catch(function () {});
+      }
+    })();
+
     try {
       if (new URLSearchParams(location.search).has("tag") && !location.hash) {
         var dlSec = document.getElementById("download");

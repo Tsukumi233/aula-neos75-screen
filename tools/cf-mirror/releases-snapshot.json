@@ -1,5 +1,38 @@
 [
   {
+    "tag_name": "v1.8.0",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-10T19:27:43Z",
+    "body": "## v1.8.0：macOS 全平台原生适配、四架构多端分发与自动更新全面升级\n\n> 本版本正式完成 macOS（Apple Silicon + Intel）全平台原生适配，新增 Windows ARM64 原生安装包，全量覆盖 Windows / macOS 四大架构；同步重构自动更新通道（正式版 / 测试版 SemVer 判高、严格架构匹配与国内镜像兜底），并增强 Page 5 离线取景、流媒体 `LIVE` 显示与多核并行构建管线。\n\n### 核心改动\n\n- **macOS 原生桌面端完整适配（Apple Silicon `arm64` + Intel `x64`）**：\n  - 提供 `.dmg` 与 `.zip` 安装包，内置原生 `Neos75Helper`、Core Audio Tap 实时音频频谱（macOS 14.2+）、Apple Silicon GPU / 温度传感读取，以及免驱动（无需 Zadig）的原生 USB DFU 刷机与无备份还原。\n  - 新增 **macOS 权限引导窗与状态面板**（辅助功能、输入监控、系统音频采集、自动化），升级后自动提示清理失效的旧 TCC 授权条目并在重新授权后热恢复后台服务。\n  - 新增可选 **「系统媒体信息」**（固定位于权限面板首位，随包分发、一键启用/自检/失败自动回滚/一键卸载），可读取网易云等任意播放器的曲目、状态与播放进度；修复约 1 分钟进度归零卡顿并支持适配器断流即时重连，未启用时自动回退 Apple Music / Spotify。\n- **四架构多端分发与严格区分架构的自动更新**：\n  - 新增 **Windows ARM64**（内嵌官方签名 ARM64 `libusb-1.0.dll` 与 ARM64 `qmk-via-api` 扩展）与 **macOS Intel (`x64`)** 原生安装包，完整覆盖 Windows `x64`/`arm64` 与 macOS `arm64`/`x64`。\n  - 自动更新新增 **正式版 / 测试版** 通道切换与严格 SemVer 跨版本判高规则（测试版在正式版版本号 ≥ 测试版时自动平滑升级回正式版），严格按当前系统与 CPU 架构匹配安装包（拒绝跨架构误装，同时兼容旧版 Windows `x64` 客户端）。\n  - 自动更新与官方站点（`keyboard.hotaron.top` / `maozi.io`）新增国内镜像加速兜底与多架构下载展示。\n- **屏幕页面与 Page 5 离线取景增强**：\n  - Page 5 离线上传图片、动图与视频支持缩放（`zoom`）与焦点位置（`cx`/`cy`）自由取景，SDK 与服务接口同步透传。\n  - 直播、电台等未知总时长的流媒体不再显示空进度条，Pages 4 / 7 与 Hi-Fi 播放器组件改为右侧显示 `LIVE` 标识，左侧已播时间持续累加；默认屏幕页面组更新为 Hi-Fi 播放器与卡带套装。\n- **构建与本地 CI 多核并行提速**：\n  - 打包链支持多架构并发构建、macOS `dmg`/`zip`/冒烟三路并行、原生代码与固件多核编译，以及本地 CI 分片并行校验。\n\n### 下载与安装\n\n- **Windows 10 / 11 (x64)**：\n  - 已安装 `v1.7.0 – v1.7.5` 的用户打开软件后将收到顶栏新版本提示，可直接通过 `electron-updater` + `.blockmap` 应用内一键差量更新并自动重启。\n  - 首次安装或手动升级请下载运行 `Neos75Screen-Setup-1.8.0-x64.exe`（`140.7 MiB / 147.5 MB`，无需管理员权限，覆盖安装自动保留全部设置与自定义页面，无需重刷已升级的屏幕固件）。\n- **Windows 11 (ARM64)**：\n  - 下载运行 `Neos75Screen-Setup-1.8.0-arm64.exe`（`132.4 MiB / 138.9 MB`，原生 ARM64，无需管理员权限）。\n- **macOS (Apple Silicon M1–M4 / arm64)**：\n  - 下载 `Neos75Screen-1.8.0-arm64.dmg`（`156.4 MiB / 163.9 MB`，拖入「应用程序」）或便携包 `Neos75Screen-1.8.0-arm64.zip`（`152.4 MiB / 159.8 MB`）。\n- **macOS (Intel / x64)**：\n  - 下载 `Neos75Screen-1.8.0-x64.dmg`（`163.9 MiB / 171.9 MB`）或便携包 `Neos75Screen-1.8.0-x64.zip`（`159.9 MiB / 167.7 MB`）。\n\n### SHA-256 校验和\n\n```text\n91cb14d5160bdcef6f038ef43f11cab13bcedea11036ba8546d6ff6f62d13dbc  Neos75Screen-Setup-1.8.0-x64.exe\na59bd2766bdde6b9ea770d9d3ba2355059f1c6430a3df89a42554eb1e95220e8  Neos75Screen-Setup-1.8.0-arm64.exe\n4b07e838650eae9bde1a582b12781c6265387ddce00c6f25b9903907fe607838  Neos75Screen-1.8.0-arm64.dmg\na6a45364a3bc52dfddeec43a767969bd8442e7e09e56895daa89e3f8fa3133f2  Neos75Screen-1.8.0-arm64.zip\ndfc44a1242e0286cb8f479b66bf33d49b4e7442173c3670e24bf119136f1af40  Neos75Screen-1.8.0-x64.dmg\ne0dfb1a42bcdbfc708c2b3174565609125efba67e0ce3479505af009f01b19bd  Neos75Screen-1.8.0-x64.zip\n```\n",
+    "assets": [
+      {
+        "name": "Neos75Screen-1.8.0-arm64.dmg",
+        "size": 163949458
+      },
+      {
+        "name": "Neos75Screen-1.8.0-arm64.zip",
+        "size": 159789817
+      },
+      {
+        "name": "Neos75Screen-1.8.0-x64.dmg",
+        "size": 171870969
+      },
+      {
+        "name": "Neos75Screen-1.8.0-x64.zip",
+        "size": 167697950
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.0-arm64.exe",
+        "size": 138882498
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.0-x64.exe",
+        "size": 147526946
+      }
+    ]
+  },
+  {
     "tag_name": "v1.7.5",
     "draft": false,
     "prerelease": false,
@@ -87,19 +120,6 @@
       {
         "name": "Neos75Screen-Setup-1.6.1.exe",
         "size": 216702163
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.6.0",
-    "draft": false,
-    "prerelease": false,
-    "published_at": "2026-12-09T06:58:53Z",
-    "body": "## v1.6.0：刷机全程离线一站式整合（零额外下载）与第 1 步占用报错修复\n\n### 核心新功能与修复\n\n- **刷机彻底告别 250 MB 工具链下载（内置纯开源预编译实时补丁）**：\n  - 安装包内嵌出厂预装版（`V1.0.3 Sep  6 2026 23:18:16`）与 Aula Hub 云端最新版（`V1.0.3 Sep  6 2026 20:47:09`）两套纯开源预编译运行时补丁（各 5,704 字节，合计约 18 KB，**0 厂商原厂固件代码**）。\n  - 刷机时直接从设备读取原厂固件，本机纯 Python 毫秒级生成补丁并逐字节核验官方已验收 Release SHA-256（与现场 Arm GCC 编译逐字节一致），彻底告别 250 MB 外网下载、解压耗时及安全软件扫描拦截。\n- **内置官方 EV 签名离线 Zadig 2.9 + 预配置 `zadig.ini`（首次绑 WinUSB 免下载、自动继续）**：\n  - Windows 安装包内嵌经 SHA-256 校验的官方 EV 代码签名版 `zadig-2.9.exe`（`pbatard/libwdi v1.5.1`）及预配置 `zadig.ini`（默认已勾选 `List All Devices`、预选 `WinUSB`、安装完成后自动退出）。\n  - 首次进入 DFU 缺 WinUSB 时，点击 **「打开内置驱动工具（Zadig）」** 即可本地启动；安装完成 Zadig 自动关闭后，软件自动重试短暂 PnP 切换并自动继续刷写（取消 UAC 不会误继续）。\n- **修复刷机第 1 步 `WinError 32` 假性“C 盘文件被占用”与服务恢复边界**：\n  - 修复降级在线下载工具链在建连阶段失败时，临时 `.part` 文件句柄尚未关闭就被清理导致 Windows 报 `[WinError 32] 另一个程序正在使用此文件` 并掩盖原始网络错误的 Bug；同时为工具链目录替换和回滚补充 Windows 文件占用短暂退避重试。\n  - 将 `flashing.lock` 获取纳入 `pause_service()` 之后的 `try/finally` 保护，异常中止时确保桌面服务 `neos75d` 自动恢复显示。\n- **发版前「干净离线环境」自动化冒烟验收**：\n  - 打包流程自动在隔离的空用户目录 + 断网代理 + 无编译工具链沙盒里，对打包产物逐项验收 `neos75d` 冷启动/API/优雅退出、内置补丁与 Zadig 探测、刷机第 1 步离线通过及断网降级回归。\n\n### 下载与安装\n- **Windows 10 / 11 (x64)**：\n  - 已安装 `v1.5.0` 的用户可直接在软件内 **「应用设置 → 软件版本与更新 → 一键更新并重启」** 自动完成下载、SHA-256 校验与静默升级。\n  - 全新安装或手动升级请下载运行 `Neos75Screen-Setup-1.6.0.exe`（206.7 MB，无需管理员权限，内嵌 Python、服务、14 套实时页面、全量离线字体、AI Agent 技能、预编译屏幕固件补丁与离线 Zadig 2.9；无需重刷已升级的屏幕固件，直接覆盖安装即可）。\n\n### SHA-256 校验和\n```text\na3587b8a459746b5700e4e7275e137f19efa2978b034bb030ee432625d72b3e1  Neos75Screen-Setup-1.6.0.exe\n```\n",
-    "assets": [
-      {
-        "name": "Neos75Screen-Setup-1.6.0.exe",
-        "size": 216701669
       }
     ]
   }
