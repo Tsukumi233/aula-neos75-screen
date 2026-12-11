@@ -10,7 +10,22 @@ readme = "README.md"
 license = "GPL-3.0-only"
 authors = [{ name = "Tsukumi" }]
 requires-python = ">=3.10"
-keywords = ["aula", "neos75", "keyboard", "hid", "screen", "via", "vial", "qmk"]
+keywords = [
+    "aula",
+    "neos75",
+    "aula-neos75",
+    "mechanical-keyboard",
+    "keyboard",
+    "hid",
+    "screen",
+    "lcd",
+    "via",
+    "vial",
+    "qmk",
+    "audio-visualizer",
+    "system-monitor",
+    "custom-firmware",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Win32 (MS Windows)",
@@ -43,8 +58,10 @@ check = []  # `neos75ctl check` now uses built-in live/cdp.py (no Playwright nee
 test = ["pytest>=7", "numpy>=1.24", "psutil>=5.9"]
 
 [project.urls]
-Homepage = "https://github.com/Tsukumi233/aula-neos75-screen"
+Homepage = "https://keyboard.hotaron.top/"
 Repository = "https://github.com/Tsukumi233/aula-neos75-screen"
+Documentation = "https://github.com/Tsukumi233/aula-neos75-screen#readme"
+Changelog = "https://github.com/Tsukumi233/aula-neos75-screen/blob/main/CHANGELOG.md"
 Issues = "https://github.com/Tsukumi233/aula-neos75-screen/issues"
 
 [project.scripts]

@@ -2,6 +2,10 @@
 // Strictly scoped to a single public GitHub repository:
 //   - GET /                         : Official product website & live mirror download center
 //   - GET /favicon.svg              : Inline SVG chrome-ring favicon
+//   - GET /og-image.jpg             : Open Graph / Twitter Card social preview image
+//   - GET /robots.txt               : Search crawler directives & sitemap pointer
+//   - GET /sitemap.xml              : XML sitemap with dynamic release lastmod
+//   - GET /llms.txt                 : Concise Markdown overview for AI search engines (GEO)
 //   - GET /health                   : Lightweight health check
 //   - GET /api/v3/repos/<repo>/...  : Edge-cached GitHub Releases API proxy (macOS & electron-updater)
 //   - GET /<repo>/releases.atom     : Edge-cached GitHub Releases Atom feed (electron-updater)
@@ -9,12 +13,16 @@
 
 import { PLACEHOLDER_ART } from "./demo-art.mjs";
 import { DEMO_BINARY_ASSETS, DEMO_TEXT_ASSETS } from "./demo-bundle.mjs";
+import { OG_IMAGE_BASE64, OG_IMAGE_CONTENT_TYPE } from "./og-image.mjs";
 import {
   FAVICON_SVG,
   compareSemver,
   escapeHtml,
   parseSemver,
+  renderLlmsTxt,
   renderOfficialSite,
+  renderRobotsTxt,
+  renderSitemapXml,
 } from "./site.mjs";
 
 export {
@@ -22,8 +30,11 @@ export {
   compareSemver,
   escapeHtml,
   parseSemver,
+  renderLlmsTxt,
   renderOfficialSite,
   renderOfficialSite as renderDownloadPage,
+  renderRobotsTxt,
+  renderSitemapXml,
 };
 
 const DEFAULT_REPO_SLUG = "Tsukumi233/aula-neos75-screen";
@@ -54,6 +65,7 @@ function serveDemoAsset(pathname, method) {
       headers: {
         "Content-Type": asset.contentType,
         "Cache-Control": "public, max-age=3600",
+        "X-Robots-Tag": "noindex, nofollow",
         "X-Neos75-Mirror": "cf-worker",
       },
     });
@@ -65,6 +77,7 @@ function serveDemoAsset(pathname, method) {
       headers: {
         "Content-Type": asset.contentType,
         "Cache-Control": "public, max-age=86400",
+        "X-Robots-Tag": "noindex, nofollow",
         "X-Neos75-Mirror": "cf-worker",
       },
     });
@@ -77,6 +90,7 @@ function serveDemoAsset(pathname, method) {
         headers: {
           "Content-Type": "image/svg+xml; charset=utf-8",
           "Cache-Control": "public, max-age=86400",
+          "X-Robots-Tag": "noindex, nofollow",
           "X-Neos75-Mirror": "cf-worker",
         },
       });
@@ -160,6 +174,7 @@ async function fetchCachedUpstream({
   /** @type {Record<string, string>} */
   const outHeaders = {
     "Content-Type": upstream.headers.get("content-type") || contentTypeFallback,
+    "X-Robots-Tag": "noindex, nofollow",
     "X-Neos75-Mirror": "cf-worker",
     "X-Neos75-Cache": "MISS",
   };
@@ -278,6 +293,7 @@ async function proxyReleaseAsset(request, repoSlug, tag, filename, { fetchFn, ca
   if (!outHeaders["content-disposition"] && !isYml) {
     outHeaders["content-disposition"] = `attachment; filename="${filename}"`;
   }
+  outHeaders["X-Robots-Tag"] = "noindex, nofollow";
   outHeaders["X-Neos75-Mirror"] = "cf-worker";
 
   if (cacheableYml && upstream.status === 200) {
@@ -340,13 +356,14 @@ export async function handleRequest(request, env = {}, ctx = null, deps = {}) {
   const url = new URL(request.url);
   const pathname = url.pathname;
 
-  // 1) Health check & SVG favicon
+  // 1) Health check, static icons/OG image, and SEO/GEO endpoints
   if (pathname === "/health") {
     return new Response(JSON.stringify({ ok: true, repo: repoSlug, worker: "neos75-cf-mirror" }), {
       status: 200,
       headers: {
         "Content-Type": "application/json; charset=utf-8",
         "Cache-Control": "no-store",
+        "X-Robots-Tag": "noindex, nofollow",
         "X-Neos75-Mirror": "cf-worker",
       },
     });
@@ -357,6 +374,79 @@ export async function handleRequest(request, env = {}, ctx = null, deps = {}) {
       headers: {
         "Content-Type": "image/svg+xml; charset=utf-8",
         "Cache-Control": "public, max-age=86400",
+        "X-Neos75-Mirror": "cf-worker",
+      },
+    });
+  }
+  if (pathname === "/og-image.jpg") {
+    return new Response(request.method === "HEAD" ? null : decodeBase64(OG_IMAGE_BASE64), {
+      status: 200,
+      headers: {
+        "Content-Type": OG_IMAGE_CONTENT_TYPE,
+        "Cache-Control": "public, max-age=86400",
+        "X-Neos75-Mirror": "cf-worker",
+      },
+    });
+  }
+  if (pathname === "/robots.txt") {
+    return new Response(request.method === "HEAD" ? null : renderRobotsTxt({ siteOrigin: url.origin, repoSlug }), {
+      status: 200,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "public, max-age=3600",
+        "X-Neos75-Mirror": "cf-worker",
+      },
+    });
+  }
+  if (pathname === "/sitemap.xml" || pathname === "/llms.txt") {
+    let latestVersion = null;
+    let publishedAt = null;
+    try {
+      const apiRes = await fetchCachedUpstream({
+        upstreamUrl: `https://api.github.com/repos/${repoSlug}/releases?per_page=20`,
+        cacheKeyUrl: `${url.origin}/api/v3/repos/${repoSlug}/releases?per_page=20`,
+        headers: buildGitHubApiHeaders(env),
+        ttlSeconds: API_CACHE_TTL_SECONDS,
+        contentTypeFallback: "application/json; charset=utf-8",
+        fetchFn,
+        cache,
+        ctx,
+      });
+      if (apiRes.status === 200) {
+        const list = await apiRes.json();
+        if (Array.isArray(list)) {
+          const valid = list.filter(
+            r => r && typeof r === "object" && !r.draft && typeof r.tag_name === "string" && parseSemver(r.tag_name),
+          );
+          valid.sort((a, b) => (compareSemver(b.tag_name, a.tag_name) || 0));
+          const stable = valid.find(r => !r.prerelease && !(parseSemver(r.tag_name)?.pre.length)) || valid[0] || null;
+          if (stable) {
+            latestVersion = String(stable.tag_name).replace(/^v/i, "");
+            publishedAt = typeof stable.published_at === "string" ? stable.published_at : null;
+          }
+        }
+      }
+    } catch {
+      // Serve valid sitemap/llms.txt even when upstream is temporarily unreachable.
+    }
+    if (pathname === "/sitemap.xml") {
+      const xml = renderSitemapXml({ siteOrigin: url.origin, lastmod: publishedAt });
+      return new Response(request.method === "HEAD" ? null : xml, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/xml; charset=utf-8",
+          "Cache-Control": "public, max-age=3600",
+          "X-Neos75-Mirror": "cf-worker",
+        },
+      });
+    }
+    const publishedDate = publishedAt ? (publishedAt.match(/^(\d{4}-\d{2}-\d{2})/)?.[1] || null) : null;
+    const md = renderLlmsTxt({ siteOrigin: url.origin, repoSlug, latestVersion, publishedDate });
+    return new Response(request.method === "HEAD" ? null : md, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Cache-Control": "public, max-age=3600",
         "X-Neos75-Mirror": "cf-worker",
       },
     });
@@ -402,6 +492,7 @@ export async function handleRequest(request, env = {}, ctx = null, deps = {}) {
           headers: {
             "Content-Type": "text/html; charset=utf-8",
             "Cache-Control": "no-store",
+            "X-Robots-Tag": "noindex, nofollow",
             "X-Neos75-Mirror": "cf-worker",
           },
         });
@@ -431,6 +522,7 @@ export async function handleRequest(request, env = {}, ctx = null, deps = {}) {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex, nofollow",
           "X-Neos75-Mirror": "cf-worker",
         },
       });

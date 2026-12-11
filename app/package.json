@@ -3,10 +3,24 @@
   "productName": "Neos75 屏幕",
   "version": "1.8.1",
   "private": true,
-  "description": "AULA Neos75 键盘屏幕实时显示与键盘配置桌面端",
+  "description": "狼蛛 AULA Neos75 机械键盘开源桌面控制软件（Aula Hub 替代）：480×360 实时屏幕显示与 VIA/Vial 键盘配置",
+  "keywords": [
+    "aula",
+    "neos75",
+    "aula-neos75",
+    "aula-hub",
+    "mechanical-keyboard",
+    "keyboard-screen",
+    "via",
+    "vial",
+    "qmk",
+    "audio-visualizer",
+    "system-monitor",
+    "electron"
+  ],
   "author": "Tsukumi",
   "license": "GPL-3.0-only",
-  "homepage": "https://github.com/Tsukumi233/aula-neos75-screen#readme",
+  "homepage": "https://keyboard.hotaron.top/",
   "repository": {
     "type": "git",
     "url": "https://github.com/Tsukumi233/aula-neos75-screen.git"

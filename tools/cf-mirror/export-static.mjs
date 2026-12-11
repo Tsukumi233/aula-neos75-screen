@@ -5,7 +5,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PLACEHOLDER_ART } from "./demo-art.mjs";
 import { DEMO_BINARY_ASSETS, DEMO_TEXT_ASSETS } from "./demo-bundle.mjs";
-import { FAVICON_SVG, renderOfficialSite } from "./site.mjs";
+import { OG_IMAGE_BASE64 } from "./og-image.mjs";
+import {
+  FAVICON_SVG,
+  compareSemver,
+  parseSemver,
+  renderLlmsTxt,
+  renderOfficialSite,
+  renderRobotsTxt,
+  renderSitemapXml,
+} from "./site.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = path.join(HERE, "dist");
@@ -49,9 +58,18 @@ const releases = await loadReleases();
 fs.rmSync(OUT_DIR, { recursive: true, force: true });
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
+const validReleases = (Array.isArray(releases) ? releases : [])
+  .filter(r => r && typeof r === "object" && !r.draft && typeof r.tag_name === "string" && parseSemver(r.tag_name))
+  .sort((a, b) => (compareSemver(b.tag_name, a.tag_name) || 0));
+const latestStable = validReleases.find(r => !r.prerelease && !(parseSemver(r.tag_name)?.pre.length)) || validReleases[0] || null;
+const latestVersion = latestStable ? String(latestStable.tag_name).replace(/^v/i, "") : null;
+const latestPublishedAt = latestStable && typeof latestStable.published_at === "string" ? latestStable.published_at : null;
+const latestDate = latestPublishedAt ? (latestPublishedAt.match(/^(\d{4}-\d{2}-\d{2})/)?.[1] || null) : null;
+
 const html = renderOfficialSite({
   repoSlug: REPO_SLUG,
   origin: MIRROR_ORIGIN,
+  canonicalOrigin: MIRROR_ORIGIN,
   releases,
   panUrl: BAIDU_PAN_URL,
   panCode: BAIDU_PAN_CODE,
@@ -62,6 +80,15 @@ const html = renderOfficialSite({
 writeOut("index.html", html);
 writeOut("download/index.html", html);
 writeOut("favicon.svg", FAVICON_SVG);
+writeOut("og-image.jpg", Buffer.from(OG_IMAGE_BASE64, "base64"));
+writeOut("robots.txt", renderRobotsTxt({ siteOrigin: MIRROR_ORIGIN, repoSlug: REPO_SLUG }));
+writeOut("sitemap.xml", renderSitemapXml({ siteOrigin: MIRROR_ORIGIN, lastmod: latestPublishedAt }));
+writeOut("llms.txt", renderLlmsTxt({
+  siteOrigin: MIRROR_ORIGIN,
+  repoSlug: REPO_SLUG,
+  latestVersion,
+  publishedDate: latestDate,
+}));
 
 for (const [urlPath, asset] of Object.entries(DEMO_TEXT_ASSETS)) {
   writeOut(urlPath, asset.body);

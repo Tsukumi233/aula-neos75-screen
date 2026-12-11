@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: 官方网站与高速下载中心
+    url: https://keyboard.hotaron.top/
+    about: 在线体验 480×360 实时屏幕与 1:1 实物键盘交互，获取 Windows / macOS 安装包
   - name: 文档与协议说明
     url: https://github.com/Tsukumi233/aula-neos75-screen/tree/main/docs
     about: 查看屏幕实时协议、固件架构与 API 文档

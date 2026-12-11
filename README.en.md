@@ -8,10 +8,12 @@
 
 [中文](README.md) | **English**
 
-Open-source desktop control app for the **AULA Neos75** mechanical keyboard: live 480×360 web pages on the built-in screen and complete 1:1 physical keyboard configuration.
+Open-source desktop control software for the **AULA Neos75** mechanical keyboard (open-source **Aula Hub** alternative for Windows & macOS): live 480×360 custom HTML screen pages and complete 1:1 physical VIA / Vial keyboard configuration.
+
+[![AULA Neos75 Screen — Open-source desktop app and live 480×360 custom screen preview](docs/assets/social-preview.jpg)](https://keyboard.hotaron.top/)
 
 - **Live Custom Screen**: Clocks, system monitors, 24-band audio spectrum, cassette deck, nixie tubes, and image/GIF/video pages inside the screen knob's **Page 7–14** cycle—running purely in RAM with zero daily flash wear.
-- **Full Keyboard Control**: 1:1 physical keymap editor, dual knobs (keyboard + PC gestures), 16 macros, 4 tap-dance keys, 44 RGB effects, automatic backup, and all 4 official hardware colorway themes.
+- **Full Keyboard Control**: 1:1 physical VIA / Vial keymap editor, dual knobs (keyboard + PC gestures), 16 macros, 4 tap-dance keys, 44 RGB effects, automatic backup, and all 4 official hardware colorway themes.
 - **Built for AI Agents**: Local HTTP/SSE API, one-click Skill prompt, and `neos75ctl --json` CLI so Claude Code, Codex, or Cursor can author, check, and hot-reload custom screen pages.
 
 ---
@@ -28,8 +30,8 @@ No Python or Node.js required for end users.
 
 Installers:
 
-- **Windows 10 / 11 (x64)**: Run `Neos75Screen-Setup-<version>.exe` (per-user install, no admin required; click **More info → Run anyway** if SmartScreen prompts).
-- **macOS (Apple Silicon arm64)**: Open `Neos75Screen-<version>-arm64.dmg` and drag `Neos75Screen.app` into **Applications**. On first launch (ad-hoc signed), run once:
+- **Windows 10 / 11 (x64 & ARM64)**: Run `Neos75Screen-Setup-<version>-{x64,arm64}.exe` (per-user install, no admin required; click **More info → Run anyway** if SmartScreen prompts).
+- **macOS (Apple Silicon arm64 & Intel x64)**: Open `Neos75Screen-<version>-{arm64,x64}.dmg` and drag `Neos75Screen.app` into **Applications**. On first launch (ad-hoc signed), run once:
   ```bash
   xattr -cr /Applications/Neos75Screen.app
   ```
@@ -87,7 +89,7 @@ By streaming only changed 16×16 tiles with an in-RAM page cache, small animatio
 
 ## Platform Support
 
-| Feature | Windows 10 / 11 (x64) | macOS (Apple Silicon) |
+| Feature | Windows 10 / 11 (x64 & ARM64) | macOS (Apple Silicon & Intel) |
 |---|---|---|
 | Keyboard VIA / Vial Config (Wired & 2.4G) | ✅ | ✅ |
 | Live 480×360 Screen & Custom HTML | ✅ Built-in renderer | ✅ Built-in renderer |
@@ -118,6 +120,31 @@ By streaming only changed 16×16 tiles with an in-RAM page cache, small animatio
 | Aula Hub cloud (ID 420) | `V1.0.3 Sep  6 2026 20:47:09` | `74f2fa47a76206526ade19dc66c398fa18dbfecf779c008b4470cf63706a726b` | ✅ Unicorn-verified |
 
 Technical docs: [`firmware/README.md`](firmware/README.md) · [`docs/PROTOCOL.md`](docs/PROTOCOL.md) · [`docs/DESIGN.md`](docs/DESIGN.md) · [`docs/FIRMWARE.md`](docs/FIRMWARE.md) · [`sdk/README.md`](sdk/README.md) · [`API.md`](sdk/src/neos75screen/service/API.md) · [`SKILL.md`](.claude/skills/neos75-screen/SKILL.md)
+
+</details>
+
+---
+
+## FAQ
+
+<details>
+<summary>Does AULA Neos75 Screen work on macOS and replace Aula Hub?</summary>
+
+Yes. It supports Windows 10 / 11 (x64 & ARM64) and macOS (Apple Silicon & Intel), providing an open-source replacement for Aula Hub covering VIA / Vial keymaps, dual knobs, macros, tap dance, RGB lighting, and live 480×360 screen pages. Close Aula Hub before flashing screen firmware.
+
+</details>
+
+<details>
+<summary>Is the live screen firmware safe? Does it wear out flash memory?</summary>
+
+Live frames stream purely into RAM with zero daily flash writes, and stock Pages 1–6 remain untouched. Before flashing, the app takes a verified full read-only backup and checks the stock build signature; you can restore stock firmware in one click anytime.
+
+</details>
+
+<details>
+<summary>Which features work over USB, 2.4G wireless, and Bluetooth?</summary>
+
+Both USB wired and 2.4G receiver modes support VIA / Vial key remapping, macros, dual knobs, and RGB lighting (Bluetooth does not expose VIA). Live 480×360 screen streaming and firmware flashing require a USB cable connection.
 
 </details>
 

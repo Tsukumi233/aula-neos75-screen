@@ -33,5 +33,6 @@
 部署完成后可直接访问或用 `curl` 验证：
 
 - `https://keyboard.hotaron.top/health` → 返回 `{"ok":true,"repo":"Tsukumi233/aula-neos75-screen","worker":"neos75-cf-mirror"}`
-- `https://keyboard.hotaron.top/` → 打开中文下载页，点击 Windows / macOS 安装包确认下载走自有域名且不跳回 `githubusercontent.com`
+- `https://keyboard.hotaron.top/` → 打开中文下载页（含 Open Graph / Twitter Card / JSON-LD 结构化数据），点击 Windows / macOS 安装包确认下载走自有域名且不跳回 `githubusercontent.com`
+- `https://keyboard.hotaron.top/robots.txt` · `/sitemap.xml` · `/llms.txt` · `/og-image.jpg` → 确认搜索引擎与 AI 检索元数据及社交预览图均返回 `200 OK`
 - `curl -I -H "Range: bytes=0-1023" "https://keyboard.hotaron.top/Tsukumi233/aula-neos75-screen/releases/download/<tag>/Neos75Screen-Setup-<ver>.exe"` → 确认返回 `206 Partial Content` 与 `Content-Range`

@@ -366,11 +366,92 @@ const DEMO_PAGES = [
   { page: 14, file: "neos_player.html", short: "播放", title: "Néos 正在播放" },
 ];
 
+const SITE_FAQS = [
+  {
+    q: "支持 Windows 与 macOS 吗？需要安装原厂 Aula Hub 吗？",
+    a: "完整支持 Windows 10 / 11（x64 与 ARM64）以及 macOS（Apple Silicon 与 Intel），可独立替代原厂 Aula Hub 完成改键、双旋钮、宏、高级键、RGB 灯效与 480×360 实时屏幕控制；刷写屏幕固件时需先退出 Aula Hub。",
+  },
+  {
+    q: "自定义实时屏幕安全吗？会损耗闪存或影响原厂页面吗？",
+    a: "日常实时画面仅在 RAM 内存中运行，不会反复擦写闪存，原厂 Page 1–6 完整保留；刷写前会自动只读备份并校验官方构建签名，随时可一键无损恢复原厂固件。",
+  },
+  {
+    q: "有线、2.4G 无线和蓝牙模式分别支持哪些功能？",
+    a: "USB 有线与 2.4G 接收器均支持 VIA / Vial 改键、宏、双旋钮与 RGB 灯效控制（蓝牙模式不支持 VIA）；480×360 实时屏幕推送与固件刷写需通过 USB 数据线直连。",
+  },
+];
+
+/** @param {{ siteOrigin: string, repoSlug: string }} opts */
+export function renderRobotsTxt({ siteOrigin, repoSlug }) {
+  const base = String(siteOrigin || "https://keyboard.hotaron.top").replace(/\/+$/, "");
+  return [
+    "User-agent: *",
+    "Allow: /",
+    "Disallow: /api/",
+    "Disallow: /health",
+    `Disallow: /${repoSlug}/releases/download/`,
+    "",
+    `Sitemap: ${base}/sitemap.xml`,
+    "",
+  ].join("\n");
+}
+
+/** @param {{ siteOrigin: string, lastmod?: string | null }} opts */
+export function renderSitemapXml({ siteOrigin, lastmod = null }) {
+  const base = String(siteOrigin || "https://keyboard.hotaron.top").replace(/\/+$/, "");
+  const cleanDate = formatDateCn(lastmod);
+  const lastmodTag = cleanDate ? `\n    <lastmod>${escapeHtml(cleanDate)}</lastmod>` : "";
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>${escapeHtml(base)}/</loc>${lastmodTag}
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+  </url>
+</urlset>
+`;
+}
+
+/** @param {{ siteOrigin: string, repoSlug: string, latestVersion?: string | null, publishedDate?: string | null }} opts */
+export function renderLlmsTxt({ siteOrigin, repoSlug, latestVersion = null, publishedDate = null }) {
+  const base = String(siteOrigin || "https://keyboard.hotaron.top").replace(/\/+$/, "");
+  const verLine = latestVersion
+    ? `- Latest release: v${String(latestVersion).replace(/^v/i, "")}${publishedDate ? ` (${publishedDate})` : ""}`
+    : "- Releases: available on GitHub Releases and the official download site";
+  return [
+    "# AULA Neos75 Screen",
+    "",
+    "> Open-source desktop control software (GPL-3.0-only) for the AULA Neos75 (狼蛛 Neos75) mechanical keyboard. Replaces vendor Aula Hub on Windows and macOS with live 480×360 HTML custom screen pages (RAM-only, zero daily flash wear) and 1:1 physical VIA / Vial keyboard configuration.",
+    "",
+    "## Key Features",
+    "- Live 480×360 screen pages (Page 7–14 in the screen knob cycle): 24-band live system audio spectrum, CPU/GPU VU meters, analog clock, cassette deck, nixie tubes, image/GIF/video player, and custom HTML pages.",
+    "- Complete keyboard control over USB or 2.4G receiver (no firmware change required): 1:1 keymap editor, dual-knob PC gestures, 16 macros, 4 tap-dance keys, 44 RGB effects, automatic backup, and all 4 official hardware colorways (Hades, Selene, Venus, Athena).",
+    "- AI-agent ready: local HTTP/SSE API (`neos75d`), JSON CLI (`neos75ctl --json`), and built-in Skill prompt for Claude Code, Codex, and Cursor.",
+    "- Safe, reversible screen firmware patching: read-only backup, build-signature verification, allow-list HID protocol guard, and one-click lossless restore to stock firmware.",
+    "",
+    "## Platforms & Downloads",
+    "- Supported OS: Windows 10/11 (x64 & ARM64) and macOS (Apple Silicon arm64 & Intel x64).",
+    verLine,
+    `- Official Website & Direct Mirror: ${base}/`,
+    `- GitHub Repository: https://github.com/${repoSlug}`,
+    `- GitHub Releases: https://github.com/${repoSlug}/releases/latest`,
+    "",
+    "## Technical Documentation",
+    `- README (中文): https://github.com/${repoSlug}/blob/main/README.md`,
+    `- README (English): https://github.com/${repoSlug}/blob/main/README.en.md`,
+    `- Screen Realtime Protocol: https://github.com/${repoSlug}/blob/main/docs/PROTOCOL.md`,
+    `- Firmware Architecture: https://github.com/${repoSlug}/blob/main/docs/FIRMWARE.md`,
+    `- Local Service API: https://github.com/${repoSlug}/blob/main/sdk/src/neos75screen/service/API.md`,
+    "",
+  ].join("\n");
+}
+
 /**
  * Render the restrained official website for AULA Neos75 Screen.
  * @param {object} params
  * @param {string} params.repoSlug
  * @param {string} params.origin
+ * @param {string | null} [params.canonicalOrigin]
  * @param {any[] | null} params.releases
  * @param {string | null} [params.requestedTag]
  * @param {string | null} [params.error]
@@ -381,6 +462,8 @@ const DEMO_PAGES = [
  */
 export function renderOfficialSite({
   repoSlug,
+  origin = "https://keyboard.hotaron.top",
+  canonicalOrigin = null,
   releases,
   requestedTag = null,
   error = null,
@@ -500,14 +583,114 @@ export function renderOfficialSite({
         <a class="pill lg" id="hero-dl-mac" href="${escapeHtml(macHref)}">下载 macOS 版</a>
         <a class="pill ghost lg" href="https://github.com/${escapeHtml(repoSlug)}" rel="noopener noreferrer">源码 ↗</a>`;
 
+  const cleanCanonical = String(canonicalOrigin || origin || "https://keyboard.hotaron.top").replace(/\/+$/, "");
+  const canonicalUrl = `${cleanCanonical}/`;
+  const ogImageUrl = `${cleanCanonical}/og-image.jpg`;
+  const repoUrl = `https://github.com/${repoSlug}`;
+  const pageTitle = "AULA Neos75 屏幕 · 开源桌面控制软件官网｜狼蛛 Neos75 实时小屏与 VIA 驱动";
+  const pageDesc = "狼蛛 AULA Neos75 机械键盘开源桌面控制软件（Aula Hub 替代），支持 Windows 与 macOS：480×360 实时小屏（音频频谱、系统监控、时钟、GIF/视频）与 1:1 VIA/Vial 改键、双旋钮及 RGB 灯效，国内高速直连下载。";
+  const pageKeywords = "AULA Neos75,狼蛛 Neos75,Neos75 屏幕,Neos75 驱动,Aula Hub 替代,AULA Neos75 macOS,Neos75 VIA,Neos75 Vial,机械键盘小屏,音频频谱,系统监控,开源键盘驱动";
+  const robotsContent = error ? "noindex, nofollow" : "index, follow, max-image-preview:large";
+  const heroDateIso = heroRelease && typeof heroRelease.published_at === "string" ? heroRelease.published_at : undefined;
+
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        name: "AULA Neos75 Screen（狼蛛 Neos75 屏幕控制软件）",
+        alternateName: ["Neos75 屏幕", "AULA Neos75 驱动", "狼蛛 Neos75 驱动", "Aula Hub 开源替代"],
+        description: pageDesc,
+        url: canonicalUrl,
+        downloadUrl: `${canonicalUrl}#download`,
+        image: ogImageUrl,
+        applicationCategory: "UtilitiesApplication",
+        operatingSystem: "Windows 10, Windows 11, macOS",
+        softwareRequirements: "AULA Neos75 mechanical keyboard (USB or 2.4G receiver)",
+        ...(heroInfo ? { softwareVersion: heroInfo.ver } : {}),
+        ...(heroDateIso ? { dateModified: heroDateIso, datePublished: heroDateIso } : {}),
+        license: "https://www.gnu.org/licenses/gpl-3.0.html",
+        isAccessibleForFree: true,
+        offers: {
+          "@type": "Offer",
+          price: "0",
+          priceCurrency: "CNY",
+        },
+        codeRepository: repoUrl,
+        author: {
+          "@type": "Person",
+          name: "Tsukumi",
+          url: "https://github.com/Tsukumi233",
+        },
+        featureList: [
+          "480×360 实时自定义屏幕页面（音频频谱、系统监控、时钟、磁带、辉光管、GIF 与视频）",
+          "1:1 实物键盘 VIA / Vial 改键、双旋钮手势、16 组宏、4 组高级键与 44 种 RGB 灯效",
+          "支持 Windows 10/11（x64 / ARM64）与 macOS（Apple Silicon / Intel）",
+          "纯 RAM 内存运行不损耗闪存，支持一键全量备份与无损恢复原厂固件",
+          "内置本地 HTTP API、neos75ctl CLI 与 AI Skill 提示词扩展",
+        ],
+      },
+      {
+        "@type": "FAQPage",
+        mainEntity: [
+          {
+            "@type": "Question",
+            name: "macOS 首次打开提示「无法验证」？",
+            acceptedAnswer: {
+              "@type": "Answer",
+              text: "开源软件未购买商业签名，将 Neos75Screen.app 拖入「应用程序」后在终端执行一次 xattr -cr /Applications/Neos75Screen.app 即可正常打开。",
+            },
+          },
+          ...SITE_FAQS.map(item => ({
+            "@type": "Question",
+            name: item.q,
+            acceptedAnswer: {
+              "@type": "Answer",
+              text: item.a,
+            },
+          })),
+        ],
+      },
+    ],
+  };
+  const jsonLdScript = JSON.stringify(jsonLd).replace(/</g, "\\u003c");
+  const faqFoldsHtml = SITE_FAQS.map(item => `
+          <details class="quiet-fold">
+            <summary>${escapeHtml(item.q)}</summary>
+            <div class="quiet-fold-body">${escapeHtml(item.a)}</div>
+          </details>`).join("");
+
   return `<!doctype html>
 <html lang="zh-CN" data-theme="hades">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="AULA Neos75 开源桌面控制软件：480×360 实时屏幕页面与 1:1 实物键盘控制，支持国内高速直连下载与自动更新。">
-  <title>AULA Neos75 屏幕 · 开源桌面控制软件官网</title>
+  <title>${escapeHtml(pageTitle)}</title>
+  <meta name="description" content="${escapeHtml(pageDesc)}">
+  <meta name="keywords" content="${escapeHtml(pageKeywords)}">
+  <meta name="author" content="Tsukumi">
+  <meta name="robots" content="${robotsContent}">
+  <meta name="theme-color" content="#08090b">
+  <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="alternate" type="application/atom+xml" title="AULA Neos75 Screen Releases" href="${escapeHtml(cleanCanonical)}/${escapeHtml(repoSlug)}/releases.atom">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="AULA Neos75 Screen">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:url" content="${escapeHtml(canonicalUrl)}">
+  <meta property="og:title" content="${escapeHtml(pageTitle)}">
+  <meta property="og:description" content="${escapeHtml(pageDesc)}">
+  <meta property="og:image" content="${escapeHtml(ogImageUrl)}">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="狼蛛 AULA Neos75 开源桌面控制软件与 480×360 实时自定义屏幕预览">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${escapeHtml(pageTitle)}">
+  <meta name="twitter:description" content="${escapeHtml(pageDesc)}">
+  <meta name="twitter:image" content="${escapeHtml(ogImageUrl)}">
+  <meta name="twitter:image:alt" content="狼蛛 AULA Neos75 开源桌面控制软件与 480×360 实时自定义屏幕预览">
+  <script type="application/ld+json">${jsonLdScript}</script>
   <style>
     /* Four official AULA Neos75 hardware colorways (exact tokens from app/renderer/styles.css) */
     :root, :root[data-theme="hades"] {
@@ -1057,10 +1240,10 @@ export function renderOfficialSite({
         <a href="https://github.com/${escapeHtml(repoSlug)}" rel="noopener noreferrer">GitHub</a>
       </nav>
       <div class="dots" role="group" aria-label="切换配色">
-        <button type="button" class="theme-dot active" data-t="hades" title="哈迪斯"></button>
-        <button type="button" class="theme-dot" data-t="selene" title="塞勒涅"></button>
-        <button type="button" class="theme-dot" data-t="venus" title="维纳斯"></button>
-        <button type="button" class="theme-dot" data-t="athena" title="雅典娜"></button>
+        <button type="button" class="theme-dot active" data-t="hades" title="哈迪斯" aria-label="切换至哈迪斯配色"></button>
+        <button type="button" class="theme-dot" data-t="selene" title="塞勒涅" aria-label="切换至塞勒涅配色"></button>
+        <button type="button" class="theme-dot" data-t="venus" title="维纳斯" aria-label="切换至维纳斯配色"></button>
+        <button type="button" class="theme-dot" data-t="athena" title="雅典娜" aria-label="切换至雅典娜配色"></button>
       </div>
     </div>
   </header>
@@ -1069,7 +1252,7 @@ export function renderOfficialSite({
     <!-- Act 1: Hero + Real 480x360 Live Screen -->
     <section id="screen" class="hero">
       <h1>AULA Neos75 桌面端</h1>
-      <p class="hero-sub">480×360 实时网页上屏，与 1:1 实物键盘控制。</p>
+      <p class="hero-sub">狼蛛 Neos75 480×360 实时网页上屏，与 1:1 实物 VIA 键盘控制。</p>
       <div class="cta-row">${heroCtaHtml}</div>
       <div class="hero-meta" id="hero-meta">${heroVerLabel ? `${escapeHtml(heroVerLabel)} · ` : ""}GPL-3.0 开源免费 · 国内直连</div>
 
@@ -1138,7 +1321,7 @@ export function renderOfficialSite({
                 <button type="button" class="copy-btn" id="copy-mac-cmd">复制</button>
               </div>
             </div>
-          </details>
+          </details>${faqFoldsHtml}
           ${renderHistoryDisclosure(recent, repoSlug, downloadOrigin)}
         </div>
       </div>
@@ -1147,10 +1330,11 @@ export function renderOfficialSite({
 
   <footer>
     <div class="wrap foot">
-      <span>AULA Neos75 屏幕 · 开源社区项目（GPL-3.0），非官方驱动</span>
+      <span>狼蛛 AULA Neos75 屏幕 · 开源社区项目（GPL-3.0），非官方驱动</span>
       <div class="foot-links">
         <a href="https://github.com/${escapeHtml(repoSlug)}" rel="noopener noreferrer">GitHub</a>
         <a href="https://github.com/${escapeHtml(repoSlug)}/releases" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/${escapeHtml(repoSlug)}/blob/main/CHANGELOG.md" rel="noopener noreferrer">更新日志</a>
         <a href="https://github.com/${escapeHtml(repoSlug)}/issues" rel="noopener noreferrer">反馈</a>
       </div>
     </div>

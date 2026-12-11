@@ -8,10 +8,12 @@
 
 **中文** | [English](README.en.md)
 
-开源的 **AULA Neos75** 桌面控制软件：480×360 实时网页上屏，与 1:1 实物键盘控制。
+开源的 **狼蛛 AULA Neos75** 机械键盘桌面控制软件（**Aula Hub** 开源替代，支持 Windows 与 macOS）：480×360 实时自定义屏幕页面，与 1:1 实物 VIA / Vial 键盘控制。
+
+[![狼蛛 AULA Neos75 开源桌面控制软件与 480×360 实时自定义屏幕预览](docs/assets/social-preview.jpg)](https://keyboard.hotaron.top/)
 
 - **实时自定义屏幕**：内置时钟、系统监控、24 段音频频谱、磁带、辉光管与图片/动图/视频，挂入屏幕旋钮 **Page 7–14**，纯 RAM 运行不损耗闪存。
-- **完整键盘功能支持**：1:1 实物改键、双旋钮（键盘端 + 电脑端手势）、16 组宏、4 组高级键、44 种 RGB 灯效、自动备份与四款实机配色主题。
+- **完整键盘功能支持**：1:1 实物 VIA / Vial 改键、双旋钮（键盘端 + 电脑端手势）、16 组宏、4 组高级键、44 种 RGB 灯效、自动备份与四款实机配色主题。
 - **面向 AI 扩展**：内置本地接口、Skill 提示词与 `neos75ctl --json` CLI，一句话即可让 Claude Code / Codex / Cursor 编写并热重载自定义小屏页。
 
 ---
@@ -28,8 +30,8 @@
 
 安装包说明：
 
-- **Windows 10 / 11（64 位）**：运行 `Neos75Screen-Setup-<版本>.exe`（当前用户安装，无需管理员权限；首次遇 SmartScreen 点「更多信息 → 仍要运行」）。
-- **macOS（Apple Silicon arm64）**：打开 `Neos75Screen-<版本>-arm64.dmg` 拖入「应用程序」。首次打开若提示无法验证，终端执行一次：
+- **Windows 10 / 11（x64 / ARM64）**：运行对应架构的 `Neos75Screen-Setup-<版本>-{x64,arm64}.exe`（当前用户安装，无需管理员权限；首次遇 SmartScreen 点「更多信息 → 仍要运行」）。
+- **macOS（Apple Silicon arm64 / Intel x64）**：打开对应架构的 `Neos75Screen-<版本>-{arm64,x64}.dmg` 拖入「应用程序」。首次打开若提示无法验证，终端执行一次：
   ```bash
   xattr -cr /Applications/Neos75Screen.app
   ```
@@ -91,7 +93,7 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 
 ## 平台支持
 
-| 功能 | Windows 10 / 11（64 位） | macOS（Apple Silicon） |
+| 功能 | Windows 10 / 11（x64 / ARM64） | macOS（Apple Silicon / Intel） |
 |---|---|---|
 | 键盘改键 / 宏 / 高级键 / RGB（有线 & 2.4G） | ✅ | ✅ |
 | 480×360 实时屏幕与自定义 HTML | ✅ 内置渲染 | ✅ 内置渲染 |
@@ -122,6 +124,38 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 | Aula Hub 云端版（ID 420） | `V1.0.3 Sep  6 2026 20:47:09` | `74f2fa47a76206526ade19dc66c398fa18dbfecf779c008b4470cf63706a726b` | ✅ 模拟器校验 |
 
 技术文档：[`firmware/README.md`](firmware/README.md) · [`docs/PROTOCOL.md`](docs/PROTOCOL.md) · [`docs/DESIGN.md`](docs/DESIGN.md) · [`docs/FIRMWARE.md`](docs/FIRMWARE.md) · [`sdk/README.md`](sdk/README.md) · [`API.md`](sdk/src/neos75screen/service/API.md) · [`SKILL.md`](.claude/skills/neos75-screen/SKILL.md)
+
+</details>
+
+---
+
+## 常见问题（FAQ）
+
+<details>
+<summary>支持 Windows 和 macOS 吗？需要安装原厂 Aula Hub 吗？</summary>
+
+完整支持 Windows 10 / 11（x64 / ARM64）与 macOS（Apple Silicon / Intel），可独立替代原厂 Aula Hub 完成改键、双旋钮、宏、高级键、RGB 灯效与 480×360 实时屏幕控制；仅在刷写屏幕固件前需先退出 Aula Hub 以避免占用设备。
+
+</details>
+
+<details>
+<summary>自定义实时屏幕安全吗？会影响原厂页面或损耗闪存吗？</summary>
+
+日常实时画面仅在屏幕 MCU 的 RAM 中运行，不会反复写入闪存，原厂 Page 1–6 完整保留；刷写前会自动完成全量只读备份与官方构建签名校验，随时可在「屏幕固件」页面一键无损恢复原厂固件。
+
+</details>
+
+<details>
+<summary>有线、2.4G 无线和蓝牙模式分别支持哪些功能？</summary>
+
+USB 有线与 2.4G 接收器均支持 VIA / Vial 改键、宏、双旋钮和 RGB 灯效配置（蓝牙模式不暴露 VIA 接口）；480×360 实时屏幕推送与固件刷写需通过 USB 数据线直连。
+
+</details>
+
+<details>
+<summary>如何为狼蛛 Neos75 小屏制作自定义页面（歌词、监控、动图/视频）？</summary>
+
+在桌面端「屏幕页面」可直接拖入图片、GIF、WebP、视频或任意 480×360 HTML 页面实时上屏；也可以在「AI 智能体」页一键复制内置 Skill 提示词，交给 Claude Code、Codex 或 Cursor 生成并热重载专属页面。
 
 </details>
 

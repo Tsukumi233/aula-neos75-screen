@@ -400,3 +400,104 @@ test("cf-mirror serves real bundled design/neos 480x360 pages with placeholder S
   });
   assert.equal(missingDemo.status, 404);
 });
+
+test("cf-mirror serves complete SEO metadata, JSON-LD, robots.txt, sitemap.xml, llms.txt, og-image.jpg, and noindex headers", async () => {
+  const { handleRequest } = await import(WORKER_URL);
+  const cache = createMemoryCache();
+  const releases = [
+    {
+      tag_name: "v1.8.1",
+      draft: false,
+      prerelease: false,
+      published_at: "2026-12-11T13:04:19Z",
+      body: "- ARM64 guard",
+      assets: [
+        { name: "Neos75Screen-Setup-1.8.1-x64.exe", size: 150 * 1024 * 1024 },
+        { name: "Neos75Screen-1.8.1-arm64.dmg", size: 170 * 1024 * 1024 },
+      ],
+    },
+  ];
+  const fakeFetch = async () => new Response(JSON.stringify(releases), { status: 200 });
+
+  // 1) Home page includes canonical, OG, Twitter Card, keywords, Atom feed, and valid JSON-LD
+  const home = await handleRequest(new Request("https://keyboard.hotaron.top/"), {}, null, {
+    fetchFn: fakeFetch,
+    cache,
+  });
+  assert.equal(home.status, 200);
+  const html = await home.text();
+  assert.match(html, /<link rel="canonical" href="https:\/\/keyboard\.hotaron\.top\/">/);
+  assert.match(html, /<meta name="keywords" content="[^"]*狼蛛 Neos75[^"]*">/);
+  assert.match(html, /<meta name="robots" content="index, follow, max-image-preview:large">/);
+  assert.match(html, /<meta property="og:image" content="https:\/\/keyboard\.hotaron\.top\/og-image\.jpg">/);
+  assert.match(html, /<meta name="twitter:card" content="summary_large_image">/);
+  assert.match(html, /<link rel="alternate" type="application\/atom\+xml"/);
+
+  const ldMatch = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+  assert.ok(ldMatch, "JSON-LD script block must be present");
+  const ld = JSON.parse(ldMatch[1]);
+  const appNode = ld["@graph"].find(n => n["@type"] === "SoftwareApplication");
+  const faqNode = ld["@graph"].find(n => n["@type"] === "FAQPage");
+  assert.ok(appNode, "SoftwareApplication schema must exist");
+  assert.equal(appNode.softwareVersion, "1.8.1");
+  assert.equal(appNode.isAccessibleForFree, true);
+  assert.ok(faqNode && Array.isArray(faqNode.mainEntity) && faqNode.mainEntity.length >= 4);
+
+  // 2) /robots.txt, /sitemap.xml, /llms.txt, /og-image.jpg
+  const robots = await handleRequest(new Request("https://keyboard.hotaron.top/robots.txt"), {}, null, {
+    fetchFn: async () => new Response("unexpected", { status: 500 }),
+    cache,
+  });
+  assert.equal(robots.status, 200);
+  assert.match(robots.headers.get("content-type") || "", /text\/plain/);
+  const robotsText = await robots.text();
+  assert.match(robotsText, /Disallow: \/Tsukumi233\/aula-neos75-screen\/releases\/download\//);
+  assert.match(robotsText, /Sitemap: https:\/\/keyboard\.hotaron\.top\/sitemap\.xml/);
+
+  const sitemap = await handleRequest(new Request("https://keyboard.hotaron.top/sitemap.xml"), {}, null, {
+    fetchFn: fakeFetch,
+    cache,
+  });
+  assert.equal(sitemap.status, 200);
+  assert.match(sitemap.headers.get("content-type") || "", /application\/xml/);
+  const sitemapXml = await sitemap.text();
+  assert.match(sitemapXml, /<loc>https:\/\/keyboard\.hotaron\.top\/<\/loc>/);
+  assert.match(sitemapXml, /<lastmod>2026-12-11<\/lastmod>/);
+
+  const llms = await handleRequest(new Request("https://keyboard.hotaron.top/llms.txt"), {}, null, {
+    fetchFn: fakeFetch,
+    cache,
+  });
+  assert.equal(llms.status, 200);
+  assert.match(llms.headers.get("content-type") || "", /text\/markdown/);
+  const llmsMd = await llms.text();
+  assert.match(llmsMd, /AULA Neos75/);
+  assert.match(llmsMd, /v1\.8\.1/);
+
+  const ogImg = await handleRequest(new Request("https://keyboard.hotaron.top/og-image.jpg"), {}, null, {
+    fetchFn: async () => new Response("unexpected", { status: 500 }),
+    cache,
+  });
+  assert.equal(ogImg.status, 200);
+  assert.equal(ogImg.headers.get("content-type"), "image/jpeg");
+  const jpgBytes = new Uint8Array(await ogImg.arrayBuffer());
+  assert.equal(jpgBytes[0], 0xff);
+  assert.equal(jpgBytes[1], 0xd8);
+  assert.ok(jpgBytes.byteLength > 20000);
+
+  // 3) Non-content endpoints & error responses carry noindex headers / meta
+  const demoRes = await handleRequest(new Request("https://keyboard.hotaron.top/demo/neos/neos_clock.html"), {}, null, {
+    fetchFn: async () => new Response("unexpected", { status: 500 }),
+    cache,
+  });
+  assert.equal(demoRes.status, 200);
+  assert.equal(demoRes.headers.get("x-robots-tag"), "noindex, nofollow");
+
+  const errHome = await handleRequest(new Request("https://keyboard.hotaron.top/"), {}, null, {
+    fetchFn: async () => new Response("rate limit", { status: 403 }),
+    cache: createMemoryCache(),
+  });
+  assert.equal(errHome.status, 502);
+  assert.equal(errHome.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.match(await errHome.text(), /<meta name="robots" content="noindex, nofollow">/);
+});
