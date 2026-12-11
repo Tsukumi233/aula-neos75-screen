@@ -68,15 +68,13 @@ Rainmeter、KWGT、Facer、Wallpaper Engine 上的皮肤（许可多为禁止商
 
 ### 屏幕页面内置字体
 
-以下 Fontsource npm 包在 `app/package-lock.json` 锁定版本。开发安装与发布构建均复制指定正体字重的全部 WOFF2 分片和原始 Unicode 范围。每个字体的版权声明与 SIL Open Font License 1.1 全文随包放在 `design/vendor/fonts/<包名>/LICENSE`。
+以下 Fontsource / cn-fontsource npm 包在 `app/package-lock.json` 锁定版本。开发安装与发布构建均复制指定正体字重的全部 WOFF2 分片和原始 Unicode 范围。每个字体的版权声明与 SIL Open Font License 1.1 全文随包放在 `design/vendor/fonts/<包名>/LICENSE`。
 
 | 字体与 npm 来源 | 字重 | 使用位置 |
 |---|---|---|
 | [Lato](https://www.npmjs.com/package/@fontsource/lato) | 400、900 | 磁带外壳印字 |
 | [Shadows Into Light](https://www.npmjs.com/package/@fontsource/shadows-into-light) | 400 | 两种磁带的英文手写字 |
-| [Long Cang](https://www.npmjs.com/package/@fontsource/long-cang) | 400 | 两种磁带的中文手写字 |
-| [Yomogi](https://www.npmjs.com/package/@fontsource/yomogi) | 400 | Néos 磁带的日文手写字 |
-| [Zen Kurenaido](https://www.npmjs.com/package/@fontsource/zen-kurenaido) | 400 | 经典磁带的日文手写字 |
+| [Yozai 悠哉字体](https://www.npmjs.com/package/cn-fontsource-yozai-medium-regular)（源自 [lxgw/yozai-font](https://github.com/lxgw/yozai-font) / Y.OzFont） | Medium（映射为 400） | 两种磁带的简体中文、繁体中文、日文假名与汉字统一手写字 |
 | [VT323](https://www.npmjs.com/package/@fontsource/vt323)、[DotGothic16](https://www.npmjs.com/package/@fontsource/dotgothic16) | 400 | 经典磁带与辉光钟的像素读数 |
 | [Inter](https://www.npmjs.com/package/@fontsource-variable/inter) | 可变 100–900 | 经典 Hi-Fi 时钟 |
 

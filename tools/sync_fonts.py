@@ -9,13 +9,31 @@ MODULES = ROOT / "app/node_modules"
 FACES = {
     "@fontsource/lato": ("400", "900"),
     "@fontsource/shadows-into-light": ("400",),
-    "@fontsource/long-cang": ("400",),
-    "@fontsource/yomogi": ("400",),
-    "@fontsource/zen-kurenaido": ("400",),
     "@fontsource/vt323": ("400",),
     "@fontsource/dotgothic16": ("400",),
     "@fontsource-variable/inter": ("wght",),
 }
+CN_FONTSOURCE_FACES = {
+    "cn-fontsource-yozai-medium-regular": (
+        "yozai",
+        "Yozai",
+        "400",
+        (
+            "Copyright 2020, 2024 LXGW (https://github.com/lxgw/yozai-font)\n"
+            'Copyright (c) 2021-03-07, Y.Oz (Y.OzVox) (http://yozvox.web.fc2.com), '
+            'words containing "Y.Oz" or "YOz" are reserved as font names.\n'
+        ),
+    ),
+}
+OFL_MARKER = "This Font Software is licensed under the SIL Open Font License, Version 1.1."
+
+
+def _ofl_body() -> str:
+    raw = (MODULES / "@fontsource/lato/LICENSE").read_text(encoding="utf-8")
+    idx = raw.find(OFL_MARKER)
+    if idx < 0:
+        raise ValueError("Missing SIL OFL 1.1 body in @fontsource/lato/LICENSE")
+    return raw[idx:]
 
 
 def fontsource_files():
@@ -45,6 +63,48 @@ def fontsource_files():
                 yield family / url, data
             yield family / f"{weight}.css", css.encode("utf-8")
 
+    ofl_body = _ofl_body()
+    for package, (slug, css_family, weight, copyright_notice) in CN_FONTSOURCE_FACES.items():
+        src = MODULES / package
+        meta = json.loads((src / "package.json").read_text(encoding="utf-8"))
+        version = meta["version"]
+        if version != lock[f"node_modules/{package}"]["version"]:
+            raise ValueError(f"{package} {version} differs from package-lock.json; run npm ci in app")
+        if "sil open font license" not in str(meta.get("license", "")).lower():
+            raise ValueError(f"Missing SIL OFL 1.1 declaration in {src}/package.json")
+        family = Path(slug)
+        yield family / "LICENSE", f"{copyright_notice}\n{ofl_body}".encode("utf-8")
+        raw_css = (src / "font.css").read_text(encoding="utf-8")
+        blocks = re.findall(r"@font-face\s*\{([^}]+)\}", raw_css)
+        if not blocks or len(blocks) != raw_css.count("@font-face"):
+            raise ValueError(f"Unexpected @font-face blocks in {package}/font.css")
+        out_rules: list[str] = []
+        seen_shards: set[str] = set()
+        for block in blocks:
+            m_url = re.search(r"url\(['\"]?([^)'\"]+\.woff2)['\"]?\)", block)
+            if not m_url or not re.fullmatch(r"[\w.-]+\.woff2", m_url.group(1)):
+                raise ValueError(f"Unexpected font path in {package}/font.css: {block[:120]}")
+            shard = m_url.group(1)
+            if shard not in seen_shards:
+                seen_shards.add(shard)
+                data = (src / shard).read_bytes()
+                if not data.startswith(b"wOF2"):
+                    raise ValueError(f"Invalid WOFF2: {package}/{shard}")
+                yield family / "files" / shard, data
+            m_range = re.search(r"unicode-range:\s*([^;]+)", block)
+            range_line = f"  unicode-range: {m_range.group(1).strip()};\n" if m_range else ""
+            out_rules.append(
+                "@font-face {\n"
+                f"  font-family: '{css_family}';\n"
+                "  font-style: normal;\n"
+                "  font-display: swap;\n"
+                f"  font-weight: {weight};\n"
+                f"  src: url(./files/{shard}) format('woff2');\n"
+                f"{range_line}"
+                "}\n"
+            )
+        yield family / f"{weight}.css", "\n".join(out_rules).encode("utf-8")
+
 
 def install_file(path: Path, data: bytes, verify: bool) -> None:
     if path.is_file() and path.read_bytes() == data:
@@ -61,11 +121,15 @@ def sync(vendor: Path, verify: bool) -> None:
     for name, data in fontsource_files():
         expected.add(name)
         install_file(fonts / name, data, verify)
-    for file in fonts.rglob("*"):
+    for file in list(fonts.rglob("*")):
         if file.is_file() and file.relative_to(fonts) not in expected:
             if verify:
                 raise ValueError(f"Stale bundled font resource: {file}")
             file.unlink()
+    if not verify and fonts.is_dir():
+        for directory in sorted((p for p in fonts.rglob("*") if p.is_dir()), reverse=True):
+            if not any(directory.iterdir()):
+                directory.rmdir()
     # MiSans: ship the single variable font (MiSansVF, weight 150-700, ~4.4 MiB) once under
     # design/vendor/misans/Normal for both Electron and all screen pages, instead of shipping
     # 11 static+VF weight families twice across app.asar and resources/design.

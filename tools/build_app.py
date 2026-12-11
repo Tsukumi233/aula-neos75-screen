@@ -1299,6 +1299,8 @@ def verify_slim_bundle(unpacked_dir: Path) -> None:
             header = fh.read(header_len).decode("utf-8", errors="ignore")
         if '"misans"' in header:
             raise RuntimeError(f"duplicate node_modules/misans leaked into {asar}")
+        if '"cn-fontsource-' in header:
+            raise RuntimeError(f"duplicate node_modules/cn-fontsource-* leaked into {asar}")
     misans_dir = resources / "design" / "vendor" / "misans"
     misans_mb = sum(f.stat().st_size for f in misans_dir.rglob("*") if f.is_file()) / 1024 / 1024
     if misans_mb > 6.0:

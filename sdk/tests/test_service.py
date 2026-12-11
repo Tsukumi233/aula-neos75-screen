@@ -556,27 +556,36 @@ def test_builtin_geometry_and_media_states_offline() -> None:
 def test_cassette_platform_fonts_offline() -> None:
     from contextlib import closing
 
+    cases = (
+        ("Moonlight", "Moonlight", "Shadows Into Light", "Shadows Into Light"),
+        ("春风", "春风", "Yozai", "Yozai"),
+        ("春の月", "春月", "Yozai", "Yozai"),
+        ("Lemon", "米津玄師", "Shadows Into Light", "Yozai"),
+        ("さよーならまたいつか！", "米津玄师", "Yozai", "Yozai"),
+        ("感電", "米津玄師", "Yozai", "Yozai"),
+        ("紅蓮華", "LiSA", "Yozai", "Shadows Into Light"),
+        ("富士山下", "陳奕迅", "Yozai", "Yozai"),
+    )
     with closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
-        for entry, japanese in (("neos_cassette", "Yomogi"), ("retro_player", "Zen Kurenaido")):
+        for entry in ("neos_cassette", "retro_player"):
             with closing(offline_tab(chrome, entry)) as tab:
                 tab.send("DOM.enable")
                 tab.send("CSS.enable")
                 root = tab.send("DOM.getDocument")["root"]["nodeId"]
-                for title, handwriting in (("Moonlight", "Shadows Into Light"), ("春风", "Long Cang"),
-                                           ("春の月", japanese)):
-                    cdp.update_widget(tab, {"has_media": True, "title": title, "artist": "春月" if title == "春の月" else title})
-                    expected = {"#title": handwriting, ".c90": "Lato"}
+                for title, artist, title_font, artist_font in cases:
+                    cdp.update_widget(tab, {"has_media": True, "title": title, "artist": artist})
+                    expected = {"#title": title_font, ".c90": "Lato"}
                     if entry == "retro_player":
                         expected["#pos"] = "VT323"
                         if title == "春の月":
                             expected["#artist"] = "DotGothic16"
                     else:
-                        expected["#artist"] = handwriting
+                        expected["#artist"] = artist_font
                     for selector, family in expected.items():
                         node = tab.send("DOM.querySelector", {"nodeId": root, "selector": selector})["nodeId"]
                         fonts = tab.send("CSS.getPlatformFontsForNode", {"nodeId": node})["fonts"]
                         assert fonts and all(f["isCustomFont"] and family in f["familyName"]
-                                             for f in fonts if f["glyphCount"]), (entry, title, selector, fonts)
+                                             for f in fonts if f["glyphCount"]), (entry, title, artist, selector, fonts)
 
 
 def test_media_session_closure_resets_snapshot_and_local_clock() -> None:
