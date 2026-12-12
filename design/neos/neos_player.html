@@ -1,32 +1,75 @@
 <!doctype html>
-<!-- Néos now playing on the stock "Page 4" background (chrome ring and status bar are the official artwork);
-     title, artist and progress beside the ring. -->
+<!-- Stock Page 4. The jacket covers the chrome ring only when artwork is available. -->
 <html><head><meta charset="utf-8"><link rel="stylesheet" href="neos.css">
 <style>
-#state { width: 110px; text-align: center; }
-.title { height: 32px; position: absolute; left: 140px; width: 316px; top: 132px; font-size: 26px; font-weight: 500; line-height: 1.2;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.artist { height: 24px; line-height: 24px; position: absolute; left: 140px; width: 316px; top: 170px; font-size: 15px; font-weight: 300; color: #a6a6a6;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-</style></head><body>
-<img class="bg" src="../official/jpg/page4_bg.jpg">
-<div class="pill" style="left:140px;top:96px" id="state"></div>
-<div class="title" id="title"></div>
-<div class="artist" id="artist"></div>
-<div class="track" id="track" style="left:140px;width:316px;top:222px"><i id="bar"></i><b id="dot"></b></div>
-<div class="abs dim" style="left:140px;top:234px;font-size:13px;font-weight:300" id="pos"></div>
-<div class="abs dim" style="right:24px;top:234px;font-size:13px;font-weight:300" id="dur"></div>
+/* No cover (including cover=off): the original stock readout beside the ring. */
+#state { left: 140px; top: 96px; width: 110px; text-align: center; }
+#title { left: 140px; top: 132px; width: 316px; height: 32px; font: 500 26px/1.2 MiSans, sans-serif; }
+#artist { left: 140px; top: 170px; width: 316px; height: 24px; font: 300 15px/24px MiSans, sans-serif; color: #a6a6a6; }
+#album, .sleeve, .vinyl { display: none; }
+body:not(.has-art) #track { left: 140px; width: 316px; top: 222px; }
+body:not(.has-art) time { position: absolute; top: 234px; font-size: 13px; font-weight: 300; color: #8c8c8c; }
+body:not(.has-art) #pos { left: 140px; }
+body:not(.has-art) #dur { right: 24px; }
+
+/* Expose 60px of the 144px record. The spindle stays inside the sleeve. */
+.has-art { --column: 201px; }
+.has-art.with-disc { --column: 249px; }
+.has-art .sleeve { display: block; left: 21px; top: 100px; width: 152px; height: 152px;
+  box-shadow: 25px 7px 76px 14px color-mix(in srgb, var(--accent, #a8b0ba) 29%, transparent); }
+.with-disc .vinyl { display: block; right: -60px; inset-block: 4px; aspect-ratio: 1; }
+.with-disc #artImg { box-shadow: 4px 0 8px #000a; }
+/* The etched ring and printed label rotate under the stationary reflection. */
+#disc { position: absolute; inset: 0; border-radius: 50%; transform: rotate(var(--spin, 0deg)); }
+#disc::before { content: ""; position: absolute; inset: 40px; border-radius: 50%;
+  border: 1px solid #ffffff21; border-right-color: #ffffff70; border-left-color: #000; }
+#labelImg { position: absolute; inset: 44px; width: 56px; height: 56px; border-radius: 50%;
+  box-shadow: 0 0 0 2px #101014, 0 0 0 3px #ffffff1a; }
+.has-art #state { left: var(--column); top: 98px; }
+.has-art #title, .has-art #artist, .has-art #album { left: var(--column); right: 19px; width: auto; }
+.has-art #title { top: 126px; height: 74px; display: flex; align-items: center;
+  font-size: 30px; line-height: 37px; font-weight: 570; white-space: normal; }
+.has-art #song { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; overflow-wrap: anywhere; text-wrap: balance; }
+.has-art #artist { top: 205px; font: 400 18px/24px MiSans, sans-serif; color: #d3d5da; }
+.has-art #album { display: block; top: 232px; height: 23px; font-size: 15px; line-height: 23px; color: #999ca3; }
+.has-art #times { position: absolute; left: 22px; right: 22px; top: 286px; text-align: right;
+  font-variant-numeric: tabular-nums; padding-top: 19px; }
+.has-art #track { position: absolute; top: 0; width: 100%; height: 4px; background: #35363b; }
+.has-art #dot { top: -3px; width: 10px; height: 10px; margin-left: -5px; }
+.has-art #pos { font-size: 28px; font-weight: 500; }
+.has-art #dur { font-size: 18px; color: #a5a9b1; }
+.has-art #dur::before { content: "/"; color: #696c74; margin: 0 9px 0 5px; }
+</style></head><body class="music" data-fps="12" data-live-options>
+<img class="bg" src="../official/jpg/page4_bg.jpg" alt="">
+<div class="sleeve">
+  <div class="vinyl"><div id="disc"><img id="labelImg" alt=""></div></div>
+  <img id="artImg" alt="">
+</div>
+<div class="pill" id="state"></div>
+<div class="abs one-line" id="title"><span id="song"></span></div>
+<div class="abs one-line" id="artist"></div>
+<div class="abs one-line" id="album"></div>
+<div id="times">
+  <time id="pos"></time>
+  <div class="track" id="track"><i id="bar"></i><b id="dot"></b></div>
+  <time id="dur"></time>
+</div>
 <script src="../widgets/data.js"></script>
+<script src="music.js"></script>
 <script>
 window.render = () => {
-  const unknownDur = DATA.has_media && !DATA.dur;   // no duration reported: hide progress track instead of drawing 0%
+  const mode = DATA.options.cover;
+  const art = music.cover(artImg, mode !== "off");
+  const vinyl = art && mode !== "card";
+  document.body.classList.toggle("with-disc", vinyl);
+  widgetDOM.image(labelImg, vinyl ? DATA.artwork : "");
+  music.spin(disc, vinyl);
   widgetDOM.text(state, !DATA.has_media ? "Idle" : DATA.playing ? "Now Playing" : "Paused");
-  widgetDOM.text(title, DATA.has_media ? DATA.title : "Nothing playing");
-  widgetDOM.text(artist, DATA.has_media ? [DATA.artist, DATA.album].filter(Boolean).join("  ·  ") : "");
-  const p = DATA.dur ? Math.min(1, DATA.pos / DATA.dur) : 0;
-  widgetDOM.style(track, "display", unknownDur ? "none" : "");
-  widgetDOM.style(bar, "width", `${p * 100}%`); widgetDOM.style(dot, "left", `${p * 100}%`); widgetDOM.style(dot, "display", DATA.dur ? "" : "none");
-  widgetDOM.text(pos, mmss(DATA.pos)); widgetDOM.text(dur, DATA.dur ? mmss(DATA.dur) : "--:--");
+  widgetDOM.text(song, DATA.has_media ? DATA.title : "Nothing playing");
+  widgetDOM.text(artist, art ? DATA.artist : [DATA.artist, DATA.album].filter(Boolean).join("  ·  "));
+  widgetDOM.text(album, art ? DATA.album : "");
+  music.progress();
 };
 render();
 </script>

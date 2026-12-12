@@ -28,12 +28,44 @@ _MEDIA_EXT = ["gif", "webp", "apng", "png", "mp4", "webm", "mov", "m4v", "mkv", 
 BUILTIN: dict[str, dict] = {
     "neos_clock": {"title": "时钟", "description": "星期、日期、周数，下方大字时间（原厂 Page 3 计时器底图）"},
     "neos_system": {"title": "系统监控", "description": "CPU、GPU、内存、GPU 温度、磁盘与下载速度（原厂 Page 1 底图）"},
-    "neos_player": {"title": "正在播放", "description": "播放状态、曲名、歌手和进度（Windows 媒体会话，原厂 Page 4 底图）"},
+    "neos_player": {
+        "title": "正在播放",
+        "description": "保留键盘状态栏，显示曲目信息、旋转的黑胶和播放进度",
+        "options": [
+            {"key": "cover", "type": "select", "label": "封面样式", "quick": True, "default": "vinyl",
+             "choices": [["vinyl", "半出黑胶"], ["card", "精装方封"], ["off", "原版"]]},
+        ],
+    },
     "neos_hifi_clock": {"title": "Hi-Fi 表盘", "description": "镀铬表圈指针时钟，红色秒针与日期窗"},
     "neos_hifi_meters": {"title": "Hi-Fi 电平表", "description": "CPU/GPU 指针 VU 表，内存、温度、磁盘、网络推子"},
-    "neos_hifi_player": {"title": "Hi-Fi 播放器", "description": "曲目信息、真实左右声道电平与 24 段频谱"},
+    "neos_hifi_player": {
+        "title": "Hi-Fi 播放器",
+        "description": "专辑封面、曲目信息与 24 段实时频谱",
+        "options": [
+            {"key": "cover", "type": "bool", "label": "显示封面", "quick": True, "on": "", "off": "0", "default": True},
+        ],
+        "variants": [
+            {"label": "显示封面", "options": {"cover": ""}},
+            {"label": "原版", "options": {"cover": "0"}},
+        ],
+    },
     "neos_nixie": {"title": "数码管时钟", "description": "玻璃舱里的段码时钟，银蓝色辉光"},
-    "neos_cassette": {"title": "磁带", "description": "经典 CSS 磁带（Tom Hazledine 原作）铺满屏幕：标签手写曲名和歌手，带轴随播放转动，磁带卷随进度变化，壳上印播放状态和时间"},
+    "neos_cassette": {
+        "title": "磁带",
+        "description": "实体磁带铺满屏幕：手写标签、封面贴纸与配色联动、带轴随播放转动",
+        "options": [
+            {"key": "cover", "type": "select", "label": "封面样式", "quick": True, "default": "theme",
+             "choices": [["theme", "彩带联动"], ["stamp", "角标贴纸"], ["off", "原版"]]},
+        ],
+    },
+    "neos_cover": {
+        "title": "沉浸封面",
+        "description": "大封套或黑胶唱盘居中展示，背景随专辑封面变色",
+        "options": [
+            {"key": "style", "type": "select", "label": "唱机样式", "quick": True, "default": "stage",
+             "choices": [["stage", "大封套"], ["platter", "黑胶唱盘"]]},
+        ],
+    },
     "neos_photo": {
         "title": "图片", "description": "你的图片，像原厂自定义图片页；可选全屏",
         "options": [
@@ -67,11 +99,159 @@ BUILTIN: dict[str, dict] = {
     "retro_player": {"title": "经典 · 磁带播放", "description": "复古磁带播放器"},
 }
 
-_META = re.compile(r"<meta\s+name=[\"']neos75:(title|description|options)[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
+_META = re.compile(r"<meta\s+name=[\"']neos75:(title|description|options|variants)[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
 _FPS = re.compile(r"<body[^>]*\bdata-fps=[\"']?([0-9.]+)", re.I)
-_QUALITY = re.compile(r"<body[^>]*data-quality=[\"']?([0-9]+)", re.I)
+_QUALITY = re.compile(r"<body[^>]*\bdata-quality=[\"']?([0-9]+)", re.I)
 _STATUS_OFF = re.compile(r"<body[^>]*\bdata-status=[\"']?off", re.I)
 _TITLE = re.compile(r"<title>([^<]+)</title>", re.I)
+_INFERRED_QUICK_KEYS = frozenset({"style", "variant", "theme", "mode", "layout", "cover"})
+
+
+def _normalize_variants(raw_variants: object) -> list[dict]:
+    if not isinstance(raw_variants, list):
+        return []
+    out: list[dict] = []
+    for item in raw_variants:
+        if not isinstance(item, dict):
+            continue
+        label = item.get("label")
+        opts = item.get("options")
+        if not isinstance(label, str) or not label.strip() or not isinstance(opts, dict) or not opts:
+            continue
+        clean_opts: dict[str, str] = {}
+        for k, v in opts.items():
+            if not isinstance(k, str) or not k:
+                continue
+            clean_opts[k] = "" if v is None else str(v)
+        if clean_opts:
+            out.append({"label": label.strip(), "options": clean_opts})
+    return out if len(out) >= 2 else []
+
+
+def _variants_from_option(opt: dict) -> list[dict]:
+    key = opt.get("key")
+    if not isinstance(key, str) or not key:
+        return []
+    kind = opt.get("type")
+    if kind == "select":
+        choices = opt.get("choices") or []
+        out = []
+        for choice in choices:
+            if isinstance(choice, (list, tuple)) and len(choice) >= 2:
+                val, lbl = str(choice[0]), str(choice[1]).strip()
+                if lbl:
+                    out.append({"label": lbl, "options": {key: val}})
+        return out if len(out) >= 2 else []
+    if kind == "bool":
+        on_val = str(opt.get("on", "1"))
+        off_val = str(opt.get("off", ""))
+        on_lbl = str(opt.get("on_label") or opt.get("label") or key).strip()
+        off_lbl = str(opt.get("off_label") or "关闭").strip()
+        return [{"label": on_lbl, "options": {key: on_val}}, {"label": off_lbl, "options": {key: off_val}}]
+    return []
+
+
+def resolve_variants(options: Sequence[dict], raw_variants: object = None) -> list[dict]:
+    """Derive quick-switch style variants from explicit `neos75:variants`, `quick: true`, or clean defaults."""
+    explicit = _normalize_variants(raw_variants)
+    if explicit:
+        return explicit
+    for opt in options:
+        if opt.get("quick") is True:
+            derived = _variants_from_option(opt)
+            if 2 <= len(derived) <= 6:
+                return derived
+    # Zero-config inference for custom pages that define a style/theme/mode select without `quick: true`.
+    for opt in options:
+        if opt.get("quick") is False:
+            continue
+        if opt.get("type") == "select" and str(opt.get("key", "")).lower() in _INFERRED_QUICK_KEYS:
+            derived = _variants_from_option(opt)
+            if 2 <= len(derived) <= 4:
+                return derived
+    if len(options) == 1 and options[0].get("quick") is not False:
+        derived = _variants_from_option(options[0])
+        if 2 <= len(derived) <= 4:
+            return derived
+    return []
+
+
+def _option_default(opt: dict) -> str:
+    kind = opt.get("type")
+    if kind == "bool":
+        on_val = str(opt.get("on", "1"))
+        off_val = str(opt.get("off", ""))
+        if on_val == "":
+            return on_val
+        if off_val == "":
+            return off_val
+        return on_val if opt.get("default") else off_val
+    if "default" in opt and opt["default"] is not None:
+        return str(opt["default"])
+    if kind == "select" and opt.get("choices"):
+        first = opt["choices"][0]
+        if isinstance(first, (list, tuple)) and first:
+            return str(first[0])
+    return ""
+
+
+def _effective_option(key: str, current: dict[str, str], opt_by_key: dict[str, dict]) -> str:
+    if key in current:
+        return str(current[key])
+    opt = opt_by_key.get(key)
+    return _option_default(opt) if opt is not None else ""
+
+
+def active_variant_index(options: dict[str, str], widget_info: dict) -> int | None:
+    """Index of the matching variant for `options`, or None if custom options don't match any preset."""
+    variants = widget_info.get("variants") or []
+    if not variants:
+        return None
+    opt_by_key = {o["key"]: o for o in (widget_info.get("options") or []) if isinstance(o, dict) and "key" in o}
+    for idx, variant in enumerate(variants):
+        vopts = variant.get("options") or {}
+        if vopts and all(_effective_option(k, options, opt_by_key) == str(v) for k, v in vopts.items()):
+            return idx
+    return None
+
+
+def active_variant_label(options: dict[str, str], widget_info: dict) -> str | None:
+    idx = active_variant_index(options, widget_info)
+    if idx is None:
+        return None
+    return str(widget_info["variants"][idx]["label"])
+
+
+def apply_variant(entry: str, variant: dict, widget_info: dict) -> str:
+    """Merge a variant's options into `entry`, omitting default values to keep entries canonical."""
+    name, current = split(entry)
+    merged = dict(current)
+    opt_by_key = {o["key"]: o for o in (widget_info.get("options") or []) if isinstance(o, dict) and "key" in o}
+    for key, value in (variant.get("options") or {}).items():
+        val = "" if value is None else str(value)
+        opt = opt_by_key.get(key)
+        default_val = _option_default(opt) if opt is not None else ""
+        if val == default_val or val == "":
+            merged.pop(key, None)
+        else:
+            merged[key] = val
+    return join(name, merged)
+
+
+def cycle_entry_variant(entry: str, dirs: Sequence[Path] = (), step: int = 1) -> tuple[str, str] | None:
+    """Advance `entry` to the next declared quick-switch variant, returning `(new_entry, label)` or None."""
+    name, options = split(entry)
+    path = library.widgets(dirs).get(name)
+    if path is None:
+        return None
+    info = describe(name, path, dirs)
+    variants = info.get("variants") or []
+    if len(variants) < 2:
+        return None
+    current = active_variant_index(options, info)
+    next_idx = 0 if current is None else (current + step) % len(variants)
+    chosen = variants[next_idx]
+    return apply_variant(entry, chosen, info), str(chosen["label"])
 
 
 _DESCRIBE_CACHE: dict[str, tuple[int, int, dict]] = {}
@@ -124,25 +304,36 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
         head = ""
     for key, raw in _META.findall(head):
         value = raw[1:-1]
-        if key.lower() == "options":
+        kl = key.lower()
+        if kl == "options":
             try:
                 options = json.loads(value.replace("&quot;", '"'))
             except ValueError:
                 continue
             if isinstance(options, list):
                 info["options"] = [o for o in options if isinstance(o, dict) and isinstance(o.get("key"), str)]
+        elif kl == "variants":
+            try:
+                variants = json.loads(value.replace("&quot;", '"'))
+            except ValueError:
+                continue
+            if isinstance(variants, list):
+                info["variants"] = variants
         else:
-            info[key.lower()] = value
+            info[kl] = value
     if "title" not in info:
         match = _TITLE.search(head)
         info["title"] = match.group(1).strip() if match else name
     fps = _FPS.search(head)
+    options_list = info.get("options", [])
+    variants_list = resolve_variants(options_list, info.get("variants"))
     entry = {
         "name": name,
         "title": info["title"],
         "description": info.get("description", ""),
         "group": _group(path, dirs),
-        "options": info.get("options", []),
+        "options": options_list,
+        "variants": variants_list,
         "fps": float(fps.group(1)) if fps else 1.0,
         "status_bar": not _STATUS_OFF.search(head),
         "quality": int(q.group(1)) if (q := _QUALITY.search(head)) else None,
@@ -181,7 +372,10 @@ def selection(entries: Sequence[str], dirs: Sequence[Path] = ()) -> list[dict]:
     for i, entry in enumerate(entries):
         name, options = split(entry)
         path = library_.get(name)
-        title = describe(name, path, dirs)["title"] if path else name
+        info = describe(name, path, dirs) if path else None
+        title = info["title"] if info else name
+        variant_label = active_variant_label(options, info) if info else None
         out.append({"entry": entry, "name": name, "options": options, "label": library.page_label(i),
-                    "position": library.STOCK_PAGES + 1 + i, "title": title, "known": path is not None})
+                    "position": library.STOCK_PAGES + 1 + i, "title": title, "known": path is not None,
+                    "variant_label": variant_label})
     return out

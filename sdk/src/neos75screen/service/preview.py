@@ -30,9 +30,9 @@ from PIL import Image
 
 from ..live import library, media_source, render
 
-SHARED = [library.ROOT / "design" / "widgets" / "data.js", library.ROOT / "design" / "neos" / "status.js",
-          library.ROOT / "design" / "neos" / "neos.css"]
-SETTLE_S = {"hifi_player": 2.5, "neos_hifi_player": 0.35, "neos_cassette": 0.35, "neos_media": 0.25}
+SHARED = [library.ROOT / "design" / name for name in
+          ("widgets/data.js", "widgets/coastlines.jpg", "neos/status.js", "neos/neos.css", "neos/music.js")]
+SETTLE_S = {"hifi_player": 2.5, "neos_hifi_player": 0.35, "neos_cassette": 0.35, "neos_cover": 0.35, "neos_media": 0.25}
 REFRESH_S = 120            # a cached render older than this is served, then rendered again in the background
 IDLE_S = 60                # the preview browser (about 0.4 GB) closes after this long without work
 KEEP_S = 3 * 24 * 3600     # cached renders not touched for this long are deleted at start
@@ -115,14 +115,17 @@ class Previewer:
         """The render of `key`, queued once however many ask; the result is written to the cache."""
         with self._lock:
             future = self._inflight.get(key)
-            if future is not None:
+            # result() may return before store() removes the completed request.
+            if future is not None and not future.done():
                 return future
             future = self._inflight[key] = Future()
         path = self.cache / f"{key}.png" if self.cache else None
 
         def store(done: Future) -> None:
             with self._lock:
-                self._inflight.pop(key, None)
+                if self._inflight.get(key) is not done:
+                    return  # a newer request already owns this key
+                del self._inflight[key]
             if path is None or done.cancelled() or done.exception() is not None:
                 return
             try:

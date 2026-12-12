@@ -128,6 +128,9 @@ _SMTC_PLAYING = 4
 _SMTC_PAUSED = 5
 _SMTC_MAX_OPEN_EXTRAPOLATION_S = 86400.0
 _SMTC_PROPS_TIMEOUT_S = 1.0
+_SMTC_THUMB_TIMEOUT_S = 1.0
+_SMTC_THUMB_MAX_BYTES = 4 * 1024 * 1024
+_SMTC_THUMB_MAX_ATTEMPTS = 3
 
 
 def _td_seconds(value) -> float | None:
@@ -176,6 +179,8 @@ class WindowsMediaSource:
         self._preferred_app: str = ""
         # (app, track_key, playing, rate, pos_raw, stamp_ts, stale_anchor)
         self._last_anchor: tuple[str, tuple[str, str, str], bool, float, float | None, float | None, bool] | None = None
+        # (app, track_key, attempts, resolved)
+        self._artwork_state: tuple[str, tuple[str, str, str], int, bool] | None = None
 
     def _get_netease_elog(self):
         if not self._netease_elog_initialized:
@@ -212,7 +217,62 @@ class WindowsMediaSource:
         album = getattr(props, "album_title", None) or ""
         if not title and not artist:
             return None
-        return {**entry, "title": title, "artist": artist, "album": album, "timeline": timeline}
+        thumbnail = getattr(props, "thumbnail", None)
+        return {**entry, "title": title, "artist": artist, "album": album,
+                "timeline": timeline, "thumbnail": thumbnail}
+
+    async def _read_thumbnail(self, thumbnail) -> bytes | None:
+        if thumbnail is None:
+            return None
+        stream = None
+        try:
+            stream = await asyncio.wait_for(thumbnail.open_read_async(), timeout=_SMTC_THUMB_TIMEOUT_S)
+            if stream is None:
+                return None
+            # Duck-typed shortcut for offline unit tests.
+            read_all = getattr(stream, "read_bytes", None)
+            if callable(read_all):
+                raw = read_all()
+                if asyncio.iscoroutine(raw):
+                    raw = await asyncio.wait_for(raw, timeout=_SMTC_THUMB_TIMEOUT_S)
+                if isinstance(raw, (bytes, bytearray)) and 0 < len(raw) <= _SMTC_THUMB_MAX_BYTES:
+                    return bytes(raw)
+                return None
+
+            size = int(getattr(stream, "size", 0) or 0)
+            if size <= 0 or size > _SMTC_THUMB_MAX_BYTES:
+                return None
+            from winrt.windows.storage.streams import Buffer, DataReader, InputStreamOptions
+            buf = Buffer(size)
+            read_result = await asyncio.wait_for(
+                stream.read_async(buf, size, InputStreamOptions.READ_AHEAD),
+                timeout=_SMTC_THUMB_TIMEOUT_S,
+            )
+            target = read_result if read_result is not None else buf
+            length = int(getattr(target, "length", 0) or 0)
+            if length <= 0 or length > _SMTC_THUMB_MAX_BYTES:
+                return None
+            try:
+                return bytes(memoryview(target)[:length])
+            except TypeError:
+                reader = DataReader.from_buffer(target)
+                try:
+                    out = bytearray(length)
+                    reader.read_bytes(out)
+                    return bytes(out)
+                finally:
+                    reader.close()
+        except ImportError:
+            raise
+        except Exception:  # noqa: BLE001 - thumbnail stream vanished, timed out or invalid
+            return None
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     async def _pick_session(self, manager) -> dict | None:
         current = None
@@ -341,6 +401,7 @@ class WindowsMediaSource:
         chosen = await self._pick_session(manager)
         if chosen is None:
             self._last_anchor = None
+            self._artwork_state = None
             return None
         app = chosen["app"]
         title = chosen["title"]
@@ -358,6 +419,25 @@ class WindowsMediaSource:
                 if enriched is not None:
                     pos, dur = enriched
 
-        return {"title": title, "artist": artist, "album": album,
-                "playing": playing, "dur": dur, "pos": pos, "rate": rate,
-                "app": app, "source": "smtc"}
+        row: dict = {"title": title, "artist": artist, "album": album,
+                     "playing": playing, "dur": dur, "pos": pos, "rate": rate,
+                     "app": app, "source": "smtc"}
+
+        art_state = self._artwork_state
+        if art_state is None or art_state[0] != app or art_state[1] != track_key:
+            attempts, resolved = 0, False
+        else:
+            _, _, attempts, resolved = art_state
+
+        if not resolved and attempts < _SMTC_THUMB_MAX_ATTEMPTS:
+            attempts += 1
+            try:
+                raw = await self._read_thumbnail(chosen.get("thumbnail"))
+            except ImportError:
+                raw, resolved = None, True
+            if raw:
+                row["artwork_bytes"] = raw
+                resolved = True
+            self._artwork_state = (app, track_key, attempts, resolved)
+
+        return row

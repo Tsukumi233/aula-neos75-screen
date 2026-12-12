@@ -37,6 +37,8 @@ from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from urllib.parse import parse_qsl
+
 from PIL import Image, ImageChops
 
 from .. import constants as c
@@ -200,6 +202,8 @@ class WidgetRunner:
         self._keyboard_at = float("-inf")
         self._fps: dict[library.Widget, float] = {}   # a page's own rate (`<body data-fps>`)
         self._quality: dict[library.Widget, int] = {} # a page's own JPEG quality (`<body data-quality>`)
+        self._live_options: set[library.Widget] = set()  # pages declaring `<body data-live-options>`
+        self._tab_artwork_id: dict[object, str] = {}     # last artwork_id delivered to each live browser tab
         self.regions = 0                               # region frames sent
         self.bytes = 0                                 # JPEG bytes sent
         self.late_frames = 0                           # frames that crossed a knob step (see _Sender)
@@ -367,19 +371,23 @@ class WidgetRunner:
                     if browser is not None:
                         browser.close()
                         tabs.clear()
+                        self._tab_artwork_id.clear()
                         browser = self._sync_tabs(None, tabs, sources, browser_args)
                         self._last_capture = None
                         self._force.set()
                 changed = self._config_changed()
                 if changed is not None:
-                    current = self.pages[self.index]
-                    self.pages = changed
-                    browser = self._sync_tabs(browser, tabs, sources, browser_args)
-                    self._register()
-                    if not self.paged:
-                        self.index = changed.index(current) if current in changed else 0
-                    self._target = None
-                    self._force.set()
+                    if self._can_update_options_inplace(self.pages, changed, tabs, sources):
+                        self._apply_inplace_option_updates(changed, tabs)
+                    else:
+                        current = self.pages[self.index]
+                        self.pages = changed
+                        browser = self._sync_tabs(browser, tabs, sources, browser_args)
+                        self._register()
+                        if not self.paged:
+                            self.index = changed.index(current) if current in changed else 0
+                        self._target = None
+                        self._force.set()
                 elif self._reload_edited_tabs(tabs, sources):
                     self._last_capture = None
                     self._last_frame = None
@@ -439,7 +447,7 @@ class WidgetRunner:
                     self._wake.wait(max(0.0, wait_s - (time.monotonic() - started)))
                     continue
                 page = tabs[widget]
-                render.update_widget(page, data)
+                self._update_tab(page, data)
                 capture_key, captured = _capture(page)
                 force = self._force.is_set()
                 self._force.clear()
@@ -544,7 +552,7 @@ class WidgetRunner:
                 capture_key, img = self._last_capture, self._last_frame
             else:
                 tab = tabs[widget]
-                render.update_widget(tab, {**data, "page_label": library.page_label(i)})
+                self._update_tab(tab, {**data, "page_label": library.page_label(i)})
                 capture_key, img = _capture(tab)
             try:
                 prev = self._cache_jpeg.get(i)
@@ -572,6 +580,78 @@ class WidgetRunner:
             return None
         return st.st_mtime_ns, st.st_size
 
+    def _update_tab(self, page, data: dict) -> None:  # noqa: ANN001
+        """Deliver live data to `page`, omitting unchanged base64 artwork bytes on steady-state frames."""
+        art_id = str(data.get("artwork_id") or "")
+        if self._tab_artwork_id.get(page) == art_id:
+            payload = {k: v for k, v in data.items() if k != "artwork"}
+        else:
+            payload = data
+        render.update_widget(page, payload)
+        self._tab_artwork_id[page] = art_id
+
+    @staticmethod
+    def _can_update_options_inplace(old_pages: Sequence[library.Widget], new_pages: Sequence[library.Widget],
+                                    tabs: dict, sources: dict) -> bool:
+        if len(old_pages) != len(new_pages):
+            return False
+        # Identical entries share a tab. Rekeying one slot would also change the other.
+        if len(set(old_pages)) != len(old_pages) or len(set(new_pages)) != len(new_pages):
+            return False
+        any_diff = False
+        for old, new in zip(old_pages, new_pages):
+            if old == new:
+                continue
+            any_diff = True
+            if old.path != new.path or old in sources or old not in tabs or new in tabs:
+                return False
+            if media_source.resolve_local_src(new) is not None:
+                return False
+        return any_diff
+
+    def _apply_inplace_option_updates(self, new_pages: list[library.Widget], tabs: dict) -> None:
+        """Update per-page query options in place without calling set_pages() or clearing unrelated caches."""
+        old_pages = self.pages
+        for i, (old, new) in enumerate(zip(old_pages, new_pages)):
+            if old == new:
+                continue
+            page = tabs.pop(old)
+            tabs[new] = page
+            if old in self._file_stamps:
+                self._file_stamps[new] = self._file_stamps.pop(old)
+            if old in self._fps:
+                self._fps[new] = self._fps.pop(old)
+            if old in self._quality:
+                self._quality[new] = self._quality.pop(old)
+            if old in self._audio:
+                self._audio.discard(old)
+                self._audio.add(new)
+            live = old in self._live_options
+            if live:
+                self._live_options.discard(old)
+                self._live_options.add(new)
+            try:
+                if live:
+                    opts = dict(parse_qsl(new.query, keep_blank_values=True))
+                    page.evaluate("opts => window.neos75SetOptions ? window.neos75SetOptions(opts) : null", opts)
+                else:
+                    self._open(page, new)
+                    self._read_page_attrs(page, new)
+                    self._tab_artwork_id.pop(page, None)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"option update {new.name}: {exc}")
+                self._open(page, new)
+                self._read_page_attrs(page, new)
+                self._tab_artwork_id.pop(page, None)
+            self._cached.pop(i, None)
+            self._cache_jpeg.pop(i, None)
+            if i == self.index:
+                self._last_capture = None
+                self._last_frame = None
+                self._force.set()
+            self.log(f"page options -> {library.page_label(i)} {new.name}")
+        self.pages = new_pages
+
     def _read_page_attrs(self, page, widget: library.Widget) -> None:  # noqa: ANN001
         fps = page.evaluate("() => parseFloat(document.body.dataset.fps || '0')")
         if fps > 0:
@@ -582,6 +662,10 @@ class WidgetRunner:
             self._audio.add(widget)
         else:
             self._audio.discard(widget)
+        if page.evaluate("() => 'liveOptions' in document.body.dataset"):
+            self._live_options.add(widget)
+        else:
+            self._live_options.discard(widget)
         quality = page.evaluate("() => parseInt(document.body.dataset.quality || '0')")
         if 30 <= quality <= 95:
             self._quality[widget] = quality
@@ -625,6 +709,7 @@ class WidgetRunner:
             try:
                 self._open(tabs[widget], widget)
                 self._read_page_attrs(tabs[widget], widget)
+                self._tab_artwork_id.pop(tabs[widget], None)
             except Exception as exc:  # noqa: BLE001 - keep running if the file was half-written
                 self.log(f"reload {widget.name}: {exc}")
                 continue
@@ -646,8 +731,11 @@ class WidgetRunner:
             sources.pop(path, None)
             sources_changed = True
         for path in [p for p in tabs if p not in wanted]:
-            tabs.pop(path).close()
+            closed_tab = tabs.pop(path)
+            self._tab_artwork_id.pop(closed_tab, None)
+            closed_tab.close()
             self._file_stamps.pop(path, None)
+            self._live_options.discard(path)
         need_browser: list[library.Widget] = []
         for path in self.pages:
             if path in sources:
@@ -658,13 +746,16 @@ class WidgetRunner:
                     sources[path] = media_source.MediaSource(path, src_path)
                     sources_changed = True
                     if path in tabs:
-                        tabs.pop(path).close()
+                        closed_tab = tabs.pop(path)
+                        self._tab_artwork_id.pop(closed_tab, None)
+                        closed_tab.close()
                         self._file_stamps.pop(path, None)
+                        self._live_options.discard(path)
                     self.log(f"RAM media cache: {path.name} ({len(sources[path]._base_frames)} frame(s))")
                     continue
                 except Exception as exc:  # noqa: BLE001 - fall back to HTML page error view
                     self.log(f"RAM media load failed for {path.name}, falling back to browser: {exc}")
-            if path not in tabs:
+            if path not in tabs and path not in need_browser:
                 need_browser.append(path)
         if need_browser:
             # A newly launched browser only transfers to run() after all its tabs are ready.

@@ -2,11 +2,8 @@
 <!-- Néos cassette: the cassette is the screen (no page pill, no status bar). The cassette is "CSS Cassette" by
      Tom Hazledine, https://codepen.io/tomhazledine/pen/RwxeVw (CodePen, MIT): its markup and its stylesheet
      (../widgets/third_party/cassette.css, compiled from ../widgets/src/cassette.scss). Changed: the shell fills
-     480x360 (taller sticker and head opening, moulded-plastic shading, no drop shadow or side tabs), the hub
-     colour (teal, as in the original pen, instead of the amber of our retro theme), the sticker text (title and
-     artist handwritten, local CJK handwriting; the original logo kept), transport and time
-     pad-printed on the shell, the tape packs following playback progress (rewinding between songs, looping when
-     there is no duration) and the hubs turning while music plays. -->
+     480x360, handwritten local CJK/Latin labels, optional printed album stamp & cover-accent cassette theme
+     (`cover=theme|stamp|off`), transport and time pad-printed on the shell, tape packs following progress. -->
 <html><head><meta charset="utf-8">
 <link rel="stylesheet" href="neos.css">
 <link rel="stylesheet" href="../vendor/fonts/lato/400.css">
@@ -30,14 +27,23 @@ body { background: #000; }
 .sticker .cursive { left: 76px; right: 18px; top: 3px; height: 39px;
   font: 27px/39px "Shadows Into Light", Yozai, MiSans, sans-serif; }
 .sticker .cursive.artist { left: 92px; top: 42px; height: 33px; font-size: 23px; line-height: 33px; color: #5a62b8; }
-.sticker .stripe { top: 3.6em; }
+.has-art .sticker .cursive { right: 98px; }
+.sticker .stripe { top: 3.6em; border-top-color: var(--ink, #fd6139); }
 .middle { top: 3.8em; }
 .sticker .c90, .sticker .logo { bottom: .15em; }
-/* the hub colour: teal as in the original pen */
-.circle { background: #39b7c2;
+.theme-color { --ink: var(--accent); --hub: var(--accent); --hub-dark: color-mix(in srgb, var(--accent) 78%, black); }
+.circle { background: var(--hub, #39b7c2);
   box-shadow: inset #bbbbbb 0 0 0 .2em, inset rgb(148.75, 148.75, 148.75) 0 .1em 0 .2em, inset #efeeeb 0 .1em 0 .4em,
-    inset rgb(182.33, 177.79, 164.17) 0 .2em 0 .4em, inset #2a99a3 -.7em 1.5em 0 0; }
-.window { background: #2a99a3; }
+    inset rgb(182.33, 177.79, 164.17) 0 .2em 0 .4em, inset var(--hub-dark, #2a99a3) -.7em 1.5em 0 0; }
+.window { background: var(--hub-dark, #2a99a3); }
+/* A paper print with a small piece of tape, above the reel window. */
+#stamp { position: absolute; right: 18px; top: 6px; width: 70px; height: 70px; padding: 3px;
+  background: #fffcf6; transform: rotate(5deg); border-radius: 1px; display: none;
+  box-shadow: 0 1px 2px #21120055, 1px 2px 5px #35290f29; }
+#stamp img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#stamp::after { content: ""; position: absolute; width: 32px; height: 11px; left: 16px; top: -4px;
+  background: #e4d9b3a8; box-shadow: 0 1px 0 #19140522; transform: rotate(-11deg); }
+.has-art #stamp { display: block; }
 /* the head opening, a little larger; its lower face sits on the bottom edge */
 .cassetteBottom { font-size: 1.12em; bottom: .72em; }
 /* pad-printed on the shell either side of the head opening: transport and time */
@@ -46,12 +52,14 @@ body { background: #000; }
 .print.l { left: .35em; } .print.r { right: .35em; }
 .print .cap { display: block; font-size: .5em; font-weight: 900; letter-spacing: .14em; line-height: 1.5em; color: #5c5c5c; }
 .print .t { display: block; font-size: 1.05em; font-weight: 900; line-height: 1.2em; font-variant-numeric: tabular-nums; }
-</style></head><body data-status="off" data-pill="off" data-fps="12" data-quality="80">
+</style></head><body data-status="off" data-pill="off" data-fps="12" data-quality="80" data-live-options>
 <div class="cassetteOuter" id="tape">
   <span class="screw screw1"><span class="screwInner"></span></span><span class="screw screw2"><span class="screwInner"></span></span>
   <span class="screw screw3"><span class="screwInner"></span></span><span class="screw screw4"><span class="screwInner"></span></span>
   <div class="stickerOuter"><div class="sticker">
-    <span class="a-side">A</span><p class="cursive" id="title"></p><p class="cursive artist" id="artist"></p><span class="stripe"></span>
+    <span class="a-side">A</span><p class="cursive" id="title"></p><p class="cursive artist" id="artist"></p>
+    <div id="stamp"><img id="stampImg" alt=""></div>
+    <span class="stripe"></span>
     <span class="c90">D-C90</span><span class="logo">T.F.H.®</span>
     <div class="middle clearfix">
       <span class="circle one"><span class="teethBox"><span class="teeth"></span><span class="teeth"></span><span class="teeth"></span></span></span>
@@ -66,16 +74,20 @@ body { background: #000; }
     <span class="holes one"></span><span class="holes two"></span></div>
 </div>
 <script src="../widgets/data.js"></script>
+<script src="music.js"></script>
 <script src="../widgets/cassette_deck.js"></script>
 <script>
 window.render = () => {
+  const art = music.cover(stampImg, DATA.options.cover !== "off");
+  const theme = art && DATA.options.cover !== "stamp" && !!DATA.artwork_color;
+  document.body.classList.toggle("theme-color", theme);
   // the tape runs with the song (full at the start, empty at the end), rewinds visibly when it has to go back,
   // and loops a virtual side when the player gives no duration (see cassette_deck.js)
   const deck = tapeDeck(DATA);
   widgetDOM.style(tape, "--p", deck.p);
   widgetDOM.style(tape, "--spin", `${deck.spin}deg`);
-  widgetDOM.text(title, DATA.has_media ? DATA.title : "No tape");
-  widgetDOM.text(artist, DATA.has_media ? DATA.artist || "" : "");
+  music.line(title, DATA.has_media ? DATA.title : "No tape", art ? 20 : 0);
+  music.line(artist, DATA.has_media ? DATA.artist || "" : "", art ? 18 : 0);
   // Kana in either field identifies a Japanese track, including a kanji-only artist or title.
   const lang = /[\u3040-\u30ff]/.test(title.textContent + artist.textContent) ? "ja" : "zh-CN";
   for (const e of [title, artist]) widgetDOM.attr(e, "lang", lang);

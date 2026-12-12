@@ -101,7 +101,8 @@ DESIGN = [  # (source under design/, ignored names)
     ("vendor/fonts", []),
 ]
 IMPORTS = ("neos75screen.service.server, neos75screen.live.runner, neos75screen.live.cdp, "
-           "neos75screen.live._spectrum, hid, PIL, psutil, winrt.windows.media.control, usb, libusb_package")
+           "neos75screen.live._spectrum, neos75screen.live._artwork, hid, PIL, psutil, "
+           "winrt.windows.media.control, winrt.windows.storage.streams, usb, libusb_package")
 FLASHER_PACKAGES = ("pyusb==1.3.1", "libusb-package==1.0.30.0", "importlib_resources==7.1.0")
 FLASHER_FILES = (
     ("firmware/make_patch.py", "flasher/firmware/make_patch.py"),
@@ -1042,7 +1043,7 @@ def smoke(resources: Path = RES, arch: str | None = None, *, verify_arch: bool =
         return
     if MAC:
         imports = ("neos75screen.service.server, neos75screen.live.runner, neos75screen.live._spectrum, "
-                   "hid, qmk_via_api, PIL.Image, psutil, usb, libusb_package")
+                   "neos75screen.live._artwork, hid, qmk_via_api, PIL.Image, psutil, usb, libusb_package")
         exe = resources / "python/bin/python3"
     else:
         imports = IMPORTS

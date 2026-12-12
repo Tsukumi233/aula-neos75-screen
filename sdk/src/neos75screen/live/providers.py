@@ -14,6 +14,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Protocol
 
+from . import _artwork
 from .platform_mac import MacAudioCapture, MacMediaSource, MacSystemSensors
 from .platform_win import WindowsMediaSource, WindowsSystemSensors
 from ._spectrum import SpectrumAnalyzer, WasapiDeviceChanged, WasapiLoopback, unpack_audio_frames
@@ -98,7 +99,7 @@ class SystemProvider:
 class MediaClock:
     """One source's last sample and its monotonic playback position, shared by all platforms."""
     EMPTY = {"title": "", "artist": "", "album": "", "playing": False, "pos": 0.0, "dur": 0.0,
-             "app": "", "has_media": False}
+             "app": "", "has_media": False, "artwork": "", "artwork_id": "", "artwork_color": ""}
 
     def __init__(self, now=time.monotonic, ttl=None):
         self._now = now
@@ -124,6 +125,41 @@ class MediaClock:
         with self._lock:
             return self._snapshot(self._now())
 
+    @staticmethod
+    def _resolve_artwork(row: dict, previous: dict, same: bool) -> tuple[str, str, str]:
+        prev_art = (previous.get("artwork", ""), previous.get("artwork_id", ""), previous.get("artwork_color", ""))
+        if "artwork_bytes" in row:
+            raw = row["artwork_bytes"]
+            if isinstance(raw, (bytes, bytearray)) and raw:
+                norm = _artwork.normalize_artwork_bytes(bytes(raw))
+                if norm is not None:
+                    return norm.data_url, norm.artwork_id, norm.color
+                return prev_art if same else ("", "", "")
+            return ("", "", "") if (raw == b"" or not same) else prev_art
+        if "artwork_b64" in row:
+            b64 = row["artwork_b64"]
+            if isinstance(b64, str) and b64.strip():
+                norm = _artwork.normalize_artwork_b64(b64)
+                if norm is not None:
+                    return norm.data_url, norm.artwork_id, norm.color
+                return prev_art if same else ("", "", "")
+            return ("", "", "") if (b64 == "" or not same) else prev_art
+        if "artwork" in row:
+            art = row["artwork"]
+            if isinstance(art, _artwork.NormalizedArtwork):
+                return art.data_url, art.artwork_id, art.color
+            if isinstance(art, str):
+                if not art.strip():
+                    return "", "", ""
+                norm = _artwork.normalize_artwork_b64(art)
+                if norm is not None:
+                    return norm.data_url, norm.artwork_id, norm.color
+                return prev_art if same else ("", "", "")
+            return ("", "", "") if not same else prev_art
+        if row.get("artwork_id") == "":
+            return "", "", ""
+        return prev_art if same else ("", "", "")
+
     def update(self, row):
         with self._lock:
             if row is None:
@@ -143,7 +179,9 @@ class MediaClock:
             rate = (float(raw_rate)
                     if type(raw_rate) in (int, float) and 0 < raw_rate <= 16 and math.isfinite(raw_rate)
                     else 1.0)
-            data.update(has_media=True, playing=bool(row.get("playing", False)), dur=dur, pos=resolved_pos)
+            artwork, artwork_id, artwork_color = self._resolve_artwork(row, previous, same)
+            data.update(has_media=True, playing=bool(row.get("playing", False)), dur=dur, pos=resolved_pos,
+                        artwork=artwork, artwork_id=artwork_id, artwork_color=artwork_color)
             self._data, self._at, self._rate = data, now, rate
 
 
@@ -167,7 +205,11 @@ class ExternalMedia(MediaClock):
         if "rate" in row and (type(row["rate"]) not in (int, float) or not (0 < row["rate"] <= 16)
                               or not math.isfinite(row["rate"])):
             raise ValueError("rate 必须是 (0, 16] 内的有限倍速")
-        self.update({"source": "external", **row})
+        normalized = {"source": "external", **row}
+        if "artwork" in row:
+            art = _artwork.normalize_external_artwork(row["artwork"])
+            normalized["artwork"] = art if art is not None else ""
+        self.update(normalized)
 
 
 class MediaProvider:

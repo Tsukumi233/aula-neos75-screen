@@ -53,6 +53,7 @@ gpu = ["nvidia-ml-py>=12"]
 widgets = [
     "psutil>=5.9",
     "winrt-Windows.Media.Control>=2; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams>=2; sys_platform == 'win32'",
 ]
 check = []  # `neos75ctl check` now uses built-in live/cdp.py (no Playwright needed); extra kept for compatibility
 test = ["pytest>=7", "numpy>=1.24", "psutil>=5.9"]

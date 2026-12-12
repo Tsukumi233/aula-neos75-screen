@@ -57,6 +57,8 @@ Rainmeter、KWGT、Facer、Wallpaper Engine 上的皮肤（许可多为禁止商
 
 ## 3. 已采用
 
+音乐页的离线示例封面 [Coastlines](widgets/coastlines.jpg) 是为本项目用 OpenAI 图像生成工具制作的插画，随项目分发。
+
 | 素材 | 出处 | 作者 | 许可证 | 用在哪 | 改动 |
 |---|---|---|---|---|---|
 | Braun BC17 时钟 | [CodePen](https://codepen.io/paulnoble/pen/gbPGMZZ) | Paul Noble | MIT（CodePen 默认） | `design/widgets/hifi_clock.html` | SCSS 展平、TS 改 JS、去品牌标识、固定 336 px、时间来自数据、加日期栏 |

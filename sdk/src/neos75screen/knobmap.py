@@ -48,6 +48,7 @@ ACTIONS: dict[str, tuple[str, str, str | None]] = {
     "none": ("不做任何事", "基本", None),
     "page_next": ("屏幕下一页", "屏幕", None),
     "page_prev": ("屏幕上一页", "屏幕", None),
+    "cycle_style": ("切换当前页样式", "屏幕", None),
     "volume_up": ("音量 +", "音量与媒体", None),
     "volume_down": ("音量 −", "音量与媒体", None),
     "mute": ("静音", "音量与媒体", None),
@@ -390,11 +391,15 @@ WHEEL_ACTIONS = {"scroll_up": (1, False, False), "scroll_down": (-1, False, Fals
                  "zoom_in": (1, False, True), "zoom_out": (-1, False, True)}
 
 
-def perform(action: Action, sender, step_page: Callable[[int], None]) -> None:  # noqa: ANN001
+def perform(action: Action, sender, step_page: Callable[[int], None],
+            cycle_style: Callable[[], None] | None = None) -> None:  # noqa: ANN001
     """Do `action` with `sender` (an `InputSender`); page steps go to `step_page(+1 / -1)`."""
     kind = action.kind
     if kind in ("page_next", "page_prev"):
         step_page(1 if kind == "page_next" else -1)
+    elif kind == "cycle_style":
+        if cycle_style is not None:
+            cycle_style()
     elif kind == "calculator" and hasattr(sender, "calculator"):
         sender.calculator()
     elif kind in VK_ACTIONS and kind != "calculator" and hasattr(sender, "media"):
@@ -432,7 +437,9 @@ class KnobMapper:
     screen-knob turns the firmware reported under takeover to `screen_turn`."""
 
     def __init__(self, config: dict | None = None, *, set_takeover: Callable[[bool], None] | None = None,
-                 step_page: Callable[[int], None] | None = None, on_action: Callable[[dict], None] | None = None,
+                 step_page: Callable[[int], None] | None = None,
+                 cycle_style: Callable[[], None] | None = None,
+                 on_action: Callable[[dict], None] | None = None,
                  log: Callable[[str], None] | None = None, sender=None, hook_factory=None,
                  via_keys: dict[str, str] | None = None, suppress_media: bool = False,
                  listen_keyboard: bool = True) -> None:  # noqa: ANN001
@@ -445,6 +452,7 @@ class KnobMapper:
         self.machine = GestureMachine(copy.deepcopy(self._config))
         self._set_takeover = set_takeover or (lambda on: None)
         self._step_page = step_page or (lambda direction: None)
+        self._cycle_style = cycle_style or (lambda: None)
         self._on_action = on_action or (lambda info: None)
         self._log = log or (lambda message: None)
         self.pc_input = PC_INPUT_SUPPORTED or (sender is not None and hook_factory is not None)
@@ -669,10 +677,10 @@ class KnobMapper:
 
     def _do(self, actions: list[Action]) -> None:
         for action in actions:
-            if action.kind in ("page_next", "page_prev"):
-                perform(action, None, self._step_page)
+            if action.kind in ("page_next", "page_prev", "cycle_style"):
+                perform(action, None, self._step_page, self._cycle_style)
             else:
                 if self._sender is None:
                     self._sender = knob_mac.MacInputSender() if self._mac else InputSender()
-                perform(action, self._sender, self._step_page)
+                perform(action, self._sender, self._step_page, self._cycle_style)
             self._on_action({"knob": action.knob, "gesture": action.gesture, "action": action.kind})

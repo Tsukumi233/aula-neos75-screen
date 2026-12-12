@@ -33,3 +33,21 @@ body { position: relative; font-family: MiSans, sans-serif; color: #f2f2f2; -web
 .strip { position: absolute; left: 19px; top: 18px; width: 82px; height: 321px; }
 .chrome-text { background: linear-gradient(180deg, #ffffff 0%, #d9dde2 45%, #8d939a 70%, #f2f4f6 100%);
   -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+/* The sleeve and the reflections on the grooves stay still while the paper label turns. */
+.music .sleeve { position: absolute; isolation: isolate; border-radius: 7px; }
+.music .sleeve img { position: relative; display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.music .sleeve::after { content: ""; position: absolute; inset: 0; border-radius: inherit;
+  box-shadow: inset 0 0 0 1px #ffffff33, inset 0 1px 0 #ffffff22; }
+.music .vinyl { position: absolute; border-radius: 50%;
+  background:
+    repeating-radial-gradient(circle, transparent 0 1.5px, #0006 1.7px 2.5px, #fff1 2.8px 3px),
+    radial-gradient(circle, transparent 0 65%, #0008 66% 66.5%, #ffffff20 67%, #121316 69%),
+    conic-gradient(from 15deg, #090909, #17181a 48deg, #63666c 68deg, #242528 89deg, #090909 114deg,
+      #18191b 128deg, #080809 165deg, #303137 222deg, #696c71 247deg, #101012 278deg, #090909);
+  box-shadow: 0 0 0 1px #535459, inset 0 0 0 2px #121314; }
+.music.has-art { --tone: color-mix(in srgb, var(--accent, #a8b0ba) 84%, white);
+  --pale: color-mix(in srgb, var(--accent, #a8b0ba) 24%, white); }
+.music.has-art .track i { background: linear-gradient(90deg, var(--tone), var(--pale)); }
+.music.has-art .track b { background: var(--pale); }
+.music .one-line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

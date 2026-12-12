@@ -219,6 +219,28 @@ def test_live_preview_switches_after_registration_and_deletion(monkeypatch, tmp_
         browser.close.assert_called_once()
 
 
+def test_fresh_preview_does_not_reuse_a_completed_request(monkeypatch, tmp_path):
+    """The next caller can arrive between result() and the cache callback."""
+    callbacks = []
+
+    class DeferredStore(preview.Future):
+        def add_done_callback(self, callback):
+            callbacks.append(lambda: callback(self))
+
+    widget = tmp_path / "page.html"
+    widget.write_text("<body></body>")
+    monkeypatch.setattr(preview, "Future", DeferredStore)
+    monkeypatch.setattr(render, "launch", Mock())
+    with closing(preview.Previewer(cache=tmp_path)) as worker:
+        monkeypatch.setattr(worker, "_shot", Mock(side_effect=[b"old", b"new"]))
+        assert worker.render(str(widget), fresh=True) == b"old"
+        assert worker.render(str(widget), fresh=True) == b"new"
+        callbacks[0]()
+        assert not list(tmp_path.glob("*.png"))
+        callbacks[1]()
+        assert worker.render(str(widget)) == b"new"
+
+
 def test_video_seek_failure_is_reported_and_never_drawn(monkeypatch, tmp_path):
     scripts, page_paths = [], []
 

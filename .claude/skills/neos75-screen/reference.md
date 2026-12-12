@@ -15,9 +15,11 @@ wall-clock fields from `now`, and invokes `window.render()`. Before the first up
 | `cpu`, `gpu`, `mem`, `disk` | `0..100` (numbers) | system usage percentages |
 | `temp` | `58` or `null` | GPU temperature °C (`null` if unavailable — guard before formatting!) |
 | `net` | `12.4` (number) | download speed MB/s |
-| `title`, `artist`, `album`, `app` | strings | active media session (Windows; empty/false when idle) |
+| `title`, `artist`, `album`, `app` | strings | active media session (Windows SMTC / macOS MediaRemote or Apple Events; empty/false when idle) |
 | `playing`, `has_media` | booleans | media playback state |
 | `pos`, `dur` | seconds (numbers) | track position & duration (`mmss(s)` helper formats `M:SS`) |
+| `artwork`, `artwork_id`, `artwork_color` | strings | normalized 240px-max JPEG `data:` URI (delivered only when `artwork_id` changes), short hash, and extracted accent hex color (use `widgetDOM.image(img, DATA.artwork)` so frames wait for `img.decode()`) |
+| `options` | `Record<string, string>` | current page query options, updated live via `window.neos75SetOptions(opts)` on `<body data-live-options>` pages |
 | `lvl_l`, `lvl_r` | `0..1` (numbers) | live output peak levels — **requires `<body data-audio>`** |
 | `spec` | `number[24]` (`0..1`) | 24-band audio FFT spectrum — **requires `<body data-audio>`** |
 | `kb_battery` | `0..100` or `null` | keyboard battery (`null` = not reported yet) |
@@ -34,6 +36,7 @@ wall-clock fields from `now`, and invokes `window.render()`. Before the first up
 | `data-fps="N"` | `0.1..30` (default `1`) | target render rate; static pages auto-throttle to <=4 fps after 2 s unchanged |
 | `data-quality="N"` | `30..95` (default `88`) | per-page JPEG quality (higher for photos/gradients, lower for crisp flat text) |
 | `data-audio` | boolean attribute | enables system loopback audio capture (`lvl_l`, `lvl_r`, `spec`) while this page is visible |
+| `data-live-options` | boolean attribute | lets the runner hot-update `DATA.options` via `window.neos75SetOptions(opts)` without reloading the tab |
 | `data-status="off"` | `"off"` | disables drawing the stock battery/connection status bar overlay in `status.js` |
 | `data-pill="off"` or `"x,y"` | default `"21,20"` | hides or repositions the `Page N` pill drawn by `status.js` |
 
@@ -114,16 +117,20 @@ preview drawer:
   {"key":"title","type":"text","label":"标题","default":"STATUS"},
   {"key":"warn","type":"number","label":"高温阈值 (°C)","default":75},
   {"key":"bg","type":"file","label":"背景图","accept":["jpg","jpeg","png","webp","gif"]},
-  {"key":"mode","type":"select","label":"显示模式","default":"compact","choices":[["compact","紧凑"],["detail","详细"]]},
+  {"key":"mode","type":"select","label":"显示模式","quick":true,"default":"compact","choices":[["compact","紧凑"],["detail","详细"]]},
   {"key":"show_sec","type":"bool","label":"显示秒数","on":"1","off":"","default":false}
+]'>
+<meta name="neos75:variants" content='[
+  {"label":"紧凑极简","options":{"mode":"compact","show_sec":""}},
+  {"label":"详细秒表","options":{"mode":"detail","show_sec":"1"}}
 ]'>
 ```
 
-- Read options in JS:
+- Mark a `select` / `bool` option with `"quick": true`, or define multi-key presets in `neos75:variants`, to surface a one-click variant switcher directly below the desktop app's live screen (and support the `cycle_style` knob action).
+- Read options inside `window.render()` via `DATA.options` (with `<body data-live-options>`) so style changes apply in place without tab reload:
   ```js
-  const OPT = new URLSearchParams(location.search);
-  const title = OPT.get("title") || "STATUS";
-  const showSec = OPT.get("show_sec") === "1";
+  const mode = DATA.options.mode || "compact";
+  const showSec = DATA.options.show_sec === "1";
   ```
 - For `file` options (like a user-selected local image `D:/pictures/a.jpg`), convert paths safely to a `file://` URL before setting `img.src`:
   ```js

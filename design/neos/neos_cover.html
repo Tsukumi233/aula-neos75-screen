@@ -1,0 +1,110 @@
+<!doctype html>
+<!-- A centred, uncropped sleeve or turntable. Keep the artwork clear of text. -->
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="neos.css">
+<style>
+body { background: #101218; }
+#backdrop { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  filter: blur(26px) saturate(1.2); transform: scale(1.22); display: none; }
+.has-art #backdrop { display: block; }
+.shade { position: absolute; inset: 0;
+  background: linear-gradient(#08091155, #08091114 36%, #06060a63 64%, #030408e8 100%),
+    radial-gradient(ellipse at center, transparent 30%, #04050c66); }
+.page-pill { min-width: 74px; padding: 0 10px; font-size: 14px;
+  background: #070b162b; border-color: #ffffff24; color: #f7f9ffed; text-shadow: 0 1px 3px #0006; }
+
+/* Leave the two outside strips free for the page number and live meter. */
+#art-frame { left: 114px; top: 16px; width: 252px; height: 252px; border-radius: 8px;
+  box-shadow: 0 12px 32px -4px #020308a8, 0 2px 5px #0004; }
+.turntable #art-frame, body:not(.has-art) #art-frame { border-radius: 50%; }
+.platter { position: absolute; inset: 0; border-radius: 50%; display: none;
+  background: conic-gradient(#999da5, #393c43, #d0d4dc, #35383d, #828997, #d4dae0, #52565c, #999da5);
+  box-shadow: 0 0 0 2px #18191b, 0 3px 1px 2px #07080b; }
+.turntable .platter, body:not(.has-art) .platter { display: block; }
+.platter .vinyl { inset: 4px; }
+.platter .vinyl::before { content: ""; position: absolute; inset: 51px; border-radius: 50%;
+  background: radial-gradient(circle, #343945, #15181e 62%, #41444a 63%, #0d0e12 66%, #0b0c0d 69%, #494b50 70%); }
+.turntable #artImg { position: absolute; inset: 68px; width: 116px; height: 116px;
+  border-radius: 50%; transform: rotate(var(--spin, 0deg)); box-shadow: 0 0 0 1px #101012; }
+body:not(.has-art) #artImg { display: none; }
+#spindle { position: absolute; inset: calc(50% - 2px); border-radius: 50%; display: none;
+  background: radial-gradient(circle at 35% 30%, white, #8d93a2 48%, #23252c 74%);
+  box-shadow: 0 0 0 1px #101218a6; }
+.turntable #spindle, body:not(.has-art) #spindle { display: block; }
+#arm { display: none; position: absolute; left: 367px; top: 59px; transform-origin: 16px 16px;
+  filter: drop-shadow(2px 3px 2px #000b); }
+.turntable #arm { display: block; }
+.turntable.playing #arm { transform: rotate(24deg); }
+
+#title, #artist { text-align: center; }
+#title { top: 278px; left: 18px; right: 18px; height: 32px; font-size: 25px; line-height: 32px; font-weight: 560; }
+#artist { top: 312px; left: 76px; right: 76px; height: 22px; font-size: 16px; line-height: 22px; color: #e1e4ec; }
+#state, #mini-spec { position: absolute; top: 20px; right: 20px; width: 74px; height: 25px; }
+#state { font-size: 14px; text-align: right; line-height: 25px; color: #f1f3f9; }
+#mini-spec { display: flex; align-items: center; gap: 2px; visibility: hidden; }
+.playing #mini-spec { visibility: visible; }
+#mini-spec i { flex: 1; height: 2px; border-radius: 2px; background: var(--pale, #b6bbc4); }
+#track { left: 20px; right: 20px; top: 344px; }
+time { position: absolute; top: 314px; font-size: 14px; line-height: 20px; color: #c6cbd3; font-variant-numeric: tabular-nums; }
+#pos { left: 20px; }
+#dur { right: 20px; }
+.playing time, .playing #dot { visibility: hidden; }
+</style></head><body class="music" data-status="off" data-fps="12" data-quality="84" data-audio data-live-options>
+<img id="backdrop" alt="">
+<div class="shade"></div>
+<div class="sleeve" id="art-frame">
+  <div class="platter"><div class="vinyl"></div></div>
+  <img id="artImg" alt="">
+  <div id="spindle"></div>
+</div>
+<svg id="arm" width="32" height="164" viewBox="0 0 32 164">
+  <defs>
+    <linearGradient id="metal" x1="0" y1="0" x2="1" y2=".6">
+      <stop stop-color="#555960"/><stop offset=".4" stop-color="#eef2fb"/>
+      <stop offset=".68" stop-color="#717782"/><stop offset="1" stop-color="#d3d7df"/>
+    </linearGradient>
+  </defs>
+  <circle cx="16" cy="16" r="15" fill="url(#metal)"/>
+  <circle cx="16" cy="16" r="12" fill="#282a30" stroke="#0b0c0f"/>
+  <path d="M16 16v98q0 5-2 10l-7 19" fill="none" stroke="#5d6169" stroke-width="6"/>
+  <path d="M15 16v98q0 5-2 10l-7 19" fill="none" stroke="#eef1f4" stroke-width="3"/>
+  <circle cx="16" cy="16" r="6" fill="url(#metal)"/>
+  <g transform="rotate(20 8 143)">
+    <rect x="2" y="134" width="13" height="22" rx="2" fill="#1a1c23" stroke="url(#metal)" stroke-width="2"/>
+    <path d="M4 151h9" stroke="#e65346" stroke-width="3"/>
+  </g>
+</svg>
+<div id="state"></div>
+<div id="mini-spec"></div>
+<div class="abs one-line" id="title"></div>
+<div class="abs one-line" id="artist"></div>
+<time id="pos"></time>
+<div class="track" id="track"><i id="bar"></i><b id="dot"></b></div>
+<time id="dur"></time>
+<script src="../widgets/data.js"></script>
+<script src="music.js"></script>
+<script>
+const miniSpec = document.getElementById("mini-spec");
+const miniBars = Array.from({length: 16}, () => miniSpec.appendChild(document.createElement("i")));
+window.render = () => {
+  const platter = DATA.options.style === "platter";
+  const art = music.cover(artImg);
+  const playing = DATA.has_media && DATA.playing;
+  document.body.classList.toggle("turntable", platter);
+  document.body.classList.toggle("playing", playing);
+  widgetDOM.image(backdrop, art ? DATA.artwork : "");
+
+  music.spin(artImg, platter && art);
+  widgetDOM.text(state, !DATA.has_media ? "Idle" : playing ? "" : "Paused");
+  music.line(title, DATA.has_media ? DATA.title : "Nothing playing", 19);
+  music.line(artist, DATA.artist, 14);
+  music.progress();
+  const values = DATA.spec || [];
+  miniBars.forEach((band, i) => {
+    const value = playing ? values[Math.round(i * 23 / 15)] || 0 : 0;
+    widgetDOM.style(band, "height", Math.max(2, Math.round(value * 24)) + "px");
+  });
+};
+render();
+</script>
+<script src="status.js"></script></body></html>

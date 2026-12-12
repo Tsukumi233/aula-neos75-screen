@@ -273,7 +273,8 @@ class Engine:
         self.knobs = knobmap.KnobMapper(knobmap.load(self.knobs_path), set_takeover=self._set_knob_takeover,
                                         listen_keyboard=not (self.fake and sys.platform == "darwin"),
                                         via_keys=self.kb.knob_enhance_status()["via_keys"],
-                                        step_page=self._step_page, on_action=self._on_knob_action, log=self.log)
+                                        step_page=self._step_page, cycle_style=self._cycle_current_style,
+                                        on_action=self._on_knob_action, log=self.log)
         self.knobs.start()
 
     # --- logging / events ----------------------------------------------------------------------------
@@ -661,6 +662,25 @@ class Engine:
         if screen is None:
             raise RuntimeError("键盘屏幕未连接")
         screen.inject_knob(direction)
+
+    def _cycle_current_style(self) -> None:
+        """Mapper worker thread: cycle the active host page's quick-switch style variant."""
+        runner = self._runner
+        if runner is None or not self.visible:
+            return
+        idx = runner.index
+        entries = self.pages()
+        if not 0 <= idx < len(entries):
+            return
+        cycled = catalog.cycle_entry_variant(entries[idx], self.settings.dirs)
+        if cycled is None:
+            return
+        new_entry, label = cycled
+        if new_entry == entries[idx]:
+            return
+        entries[idx] = new_entry
+        self.set_pages(entries)
+        self.log(f"style -> {library.page_label(idx)} {label}")
 
     def _on_knob_action(self, info: dict) -> None:
         self.bus.publish("knob_action", info)

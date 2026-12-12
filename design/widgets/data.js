@@ -1,6 +1,9 @@
 // Widget data. Defaults are sample values (overridable with URL parameters for previews); the live runner
 // calls window.neos75Update({...}) with real values, which re-renders through window.render().
 const Q = new URLSearchParams(location.search);
+// Offline artwork for "Aerial Cartography — Coastlines". Resolve beside the script, also for custom pages.
+const SAMPLE_ARTWORK = new URL("coastlines.jpg", document.currentScript.src).href;
+const _initialArt = Q.get("artwork") === "none" ? "" : (Q.get("artwork") || SAMPLE_ARTWORK);
 const DATA = {
   time: Q.get("time") || "10:42:18",
   weekday: Q.get("weekday") || "Saturday", day: Q.get("day") || "07", month: Q.get("month") || "November",
@@ -11,6 +14,10 @@ const DATA = {
   title: Q.get("title") || "Aerial Cartography", artist: Q.get("artist") || "Low Tide Orchestra",
   album: Q.get("album") || "Coastlines", pos: +(Q.get("pos") || 134), dur: +(Q.get("dur") || 338),
   playing: true, has_media: true,
+  artwork: _initialArt, artwork_id: _initialArt ? "sample-coast" : "",
+  artwork_color: Q.get("artwork_color") || (_initialArt ? "#3e77cc" : ""),
+  // Live-updatable page query options (`neos75SetOptions` updates this in place without reloading the tab).
+  options: Object.fromEntries(Q.entries()),
   // keyboard status bar (neos/status.js); live: Screen.keyboard(), null battery = not reported
   kb_battery: Q.get("kb_battery") === "none" ? null : +(Q.get("kb_battery") || 86),
   kb_charging: Q.get("kb_charging") === "1", kb_link: +(Q.get("kb_link") || 4),
@@ -24,6 +31,8 @@ const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2
 // Setting textContent replaces the text node even if the string is identical.
 const widgetMarkup = new WeakMap();
 const widgetStyles = new WeakMap();
+const widgetImages = new WeakMap();
+const _pendingImages = [];
 const widgetDOM = {
   text(el, value) {
     const text = String(value ?? "");
@@ -52,6 +61,19 @@ const widgetDOM = {
       widgetMarkup.set(el, html);
     }
   },
+  image(el, src) {
+    const next = String(src || "");
+    if (widgetImages.get(el) === next) return;
+    widgetImages.set(el, next);
+    if (!next) {
+      el.removeAttribute("src");
+      return;
+    }
+    el.src = next;
+    if (typeof el.decode === "function") {
+      _pendingImages.push(el.decode().catch(() => {}));
+    }
+  },
 };
 function deriveTime() {
   if (DATA.now) {  // live: local wall clock from the runner's timestamp
@@ -67,9 +89,32 @@ function deriveTime() {
   DATA.hms = DATA.time.split(":").map(Number);
 }
 deriveTime();
-window.neos75Update = d => {
+async function _flushPendingImages() {
+  if (!_pendingImages.length) return;
+  const batch = _pendingImages.splice(0);
+  await Promise.race([Promise.allSettled(batch), new Promise(r => setTimeout(r, 250))]);
+}
+window.neos75SetOptions = async opts => {
+  const clean = opts && typeof opts === "object" ? { ...opts } : {};
+  DATA.options = clean;
+  try {
+    const params = new URLSearchParams(clean);
+    const qs = params.toString();
+    const base = location.href.split("?")[0].split("#")[0];
+    history.replaceState(null, "", qs ? `${base}?${qs}` : base);
+  } catch {}
+  _pendingImages.length = 0;
+  if (window.render) await window.render();
+  await _flushPendingImages();
+};
+window.neos75Update = async d => {
   Object.assign(DATA, d);
-  if (!DATA.has_media) Object.assign(DATA, {playing: false, artist: "", title: "", album: "", app: "", pos: 0, dur: 0});
+  if (!DATA.has_media) {
+    Object.assign(DATA, {playing: false, artist: "", title: "", album: "", app: "", pos: 0, dur: 0,
+                         artwork: "", artwork_id: "", artwork_color: ""});
+  }
   deriveTime();
-  if (window.render) window.render();
+  _pendingImages.length = 0;
+  if (window.render) await window.render();
+  await _flushPendingImages();
 };

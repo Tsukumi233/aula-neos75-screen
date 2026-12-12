@@ -491,6 +491,7 @@ def test_builtin_geometry_and_media_states_offline() -> None:
         "neos_hifi_clock": "svg,#ticks,#nums",
         "neos_hifi_meters": ".vu,.fader,.fader .track",
         "neos_hifi_player": "#title,#artist,#state,.spec,.track,.scale,.tr",
+        "neos_cover": "#art-frame,#title,#artist,#state,#track,#mini-spec",
         "neos_nixie": ".veil,.ghost,.digits,.sec",
         "neos_media": ".strip,.empty,.badge-row",
         "neos_photo": ".strip,.empty",
@@ -513,17 +514,27 @@ def test_builtin_geometry_and_media_states_offline() -> None:
             entry, selectors = item
             events = []
             with closing(offline_tab(chrome, entry, events)) as tab:
-                baseline = None
-                for case, overrides in cases.items():
+                # Cover slots collapse on missing art. Exercise every metadata case within each
+                # layout, explicitly restoring artwork after the idle case clears the cache.
+                baselines = {}
+                empty = {"artwork": "", "artwork_id": "", "artwork_color": ""}
+                samples = [(False, name, {**empty, **row}) for name, row in cases.items()]
+                if entry in ("neos_player", "neos_hifi_player", "neos_cassette", "neos_cover"):
+                    art = tab.evaluate("keys => Object.fromEntries(keys.map(key => [key, DATA[key]]))", list(empty))
+                    assert art["artwork"]
+                    samples.extend((True, name, {**art, **row}) for name, row in cases.items()
+                                   if row.get("has_media", True))
+                for covered, case, overrides in samples:
                     cdp.update_widget(tab, {**SAMPLE, **overrides, "page_label": "Page 7", "now": 1234567890})
                     boxes = tab.evaluate("""sels => sels.split(',').map(s =>
                         Array.from(document.querySelectorAll(s), e => {
                             const {x,y,width,height} = e.getBoundingClientRect(); return [x,y,width,height];
                         }))""", selectors)
                     assert all(boxes), (entry, selectors)
-                    if baseline is None:
-                        baseline = boxes
-                    assert boxes == baseline, (entry, case, selectors)
+                    assert boxes == baselines.setdefault(covered, boxes), (entry, covered, case, selectors)
+                    if entry == "neos_hifi_player" and covered:
+                        # Only the strip artwork changes. Metadata and spectrum must not move.
+                        assert boxes == baselines[False], (entry, case, selectors)
                     if entry in ("neos_cassette", "retro_player"):
                         assert tab.evaluate("""() => {
                             const r = s => document.querySelector(s).getBoundingClientRect();
@@ -534,7 +545,7 @@ def test_builtin_geometry_and_media_states_offline() -> None:
                                 r(".middle").bottom + shadow < r(".c90").top;
                         }"""), (entry, case)
                     if case == "idle_no_media" and entry in ("neos_cassette", "neos_player", "neos_hifi_player",
-                                                             "retro_player", "hifi_player"):
+                                                             "neos_cover", "retro_player", "hifi_player"):
                         assert tab.evaluate("""() => {
                             const el = id => document.getElementById(id);
                             const bar = el("bar") || el("prog");
@@ -550,6 +561,86 @@ def test_builtin_geometry_and_media_states_offline() -> None:
         with ThreadPoolExecutor(max_workers=6) as pool:
             for fut in [pool.submit(check_entry, item) for item in structure.items()]:
                 fut.result()
+
+
+@browser
+def test_music_cover_variants_and_fallback_offline() -> None:
+    """A style change must reuse the last image, and clearing it must restore the entire stock layout."""
+    from contextlib import closing
+
+    with closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        for entry, option, off in (("neos_player", "", "off"), ("neos_hifi_player", "", "0"),
+                                   ("neos_cassette", "stamp", "off"), ("neos_cover", "platter", None)):
+            with closing(offline_tab(chrome, entry)) as tab:
+                key = "style" if entry == "neos_cover" else "cover"
+                opts = {key: option} if option else {}
+                change = "opts => window.neos75SetOptions(opts)"
+                cdp.update_widget(tab, {"now": 1000, "title": "长歌名" * 14, "artist": "Artist", "playing": False})
+                tab.evaluate(change, opts)
+                assert tab.evaluate("""() => {
+                    const photo = document.querySelector('#artImg, #stampImg');
+                    const box = el => el.getBoundingClientRect();
+                    return document.body.classList.contains('has-art') && photo.naturalWidth > 0 &&
+                        ['title', 'artist'].every(id => {
+                            const a = box(photo), b = box(document.getElementById(id));
+                            return a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+                        });
+                }"""), entry
+                # Compare actual layout and colours, independent of subpixel antialiasing
+                # on the rounded cassette shell when the stamp casts a shadow.
+                layout = """() => [...document.querySelectorAll(
+                    '#title,#artist,#album,#track,#stamp,.sleeve,.stripe,.circle'
+                )].map(el => {
+                    const {x, y, width, height} = el.getBoundingClientRect();
+                    const s = getComputedStyle(el);
+                    return [x, y, width, height, s.fontSize, s.color, s.background, s.borderTopColor];
+                })"""
+                if off:
+                    tab.evaluate(change, {key: off})
+                    original = tab.evaluate(layout)
+                    tab.evaluate(change, opts)
+                    assert tab.evaluate(layout) != original, entry
+                if entry == "neos_hifi_player":
+                    assert tab.evaluate("""() => {
+                        const art = artImg.getBoundingClientRect();
+                        const strip = document.querySelector('.strip').getBoundingClientRect();
+                        const spectrum = document.querySelector('.spec').getBoundingClientRect();
+                        return art.left <= strip.left && art.right >= strip.right &&
+                            art.top === spectrum.top && art.right <= Math.floor(spectrum.left / 16) * 16;
+                    }""")
+                if entry == "neos_player":
+                    assert tab.evaluate("""() => {
+                        const disc = document.querySelector('.vinyl').getBoundingClientRect();
+                        const sleeve = artImg.getBoundingClientRect();
+                        const exposed = (disc.right - sleeve.right) / disc.width;
+                        return Math.abs(exposed - 0.42) < 0.005 &&
+                            labelImg.getBoundingClientRect().right > sleeve.right &&
+                            disc.right < document.getElementById('title').getBoundingClientRect().left &&
+                            labelImg.naturalWidth > 0 && labelImg.src === artImg.src;
+                    }""")
+                    tab.evaluate(change, {"cover": "card"})
+                    assert tab.evaluate("() => !labelImg.hasAttribute('src') && artImg.naturalWidth > 0")
+                    tab.evaluate(change, opts)
+                if entry in ("neos_cover", "neos_player"):
+                    rotation = "() => getComputedStyle(document.querySelector('#disc, #artImg')).transform"
+                    start = tab.evaluate(rotation)
+                    cdp.update_widget(tab, {"now": 1200, "playing": True})
+                    cdp.update_widget(tab, {"now": 1300})
+                    moving = tab.evaluate(rotation)
+                    assert moving != start
+                    cdp.update_widget(tab, {"now": 1500, "playing": False})
+                    cdp.update_widget(tab, {"now": 2500})
+                    assert tab.evaluate(rotation) == moving
+                    cdp.update_widget(tab, {"now": 9500, "playing": True})
+                    assert tab.evaluate(rotation) == moving
+                    cdp.update_widget(tab, {"now": 9600})
+                    assert tab.evaluate(rotation) != moving
+                    cdp.update_widget(tab, {"now": 9700, "playing": False})
+                cdp.update_widget(tab, {"artwork": "", "artwork_id": "", "artwork_color": ""})
+                assert tab.evaluate("""() => !document.body.classList.contains('has-art') &&
+                    !document.querySelector('#artImg[src], #labelImg[src], #stampImg[src], #backdrop[src]')"""), entry
+                if off:
+                    assert tab.evaluate(layout) == original, entry
 
 
 @browser
@@ -600,7 +691,8 @@ def test_media_session_closure_resets_snapshot_and_local_clock() -> None:
     row = asyncio.run(WindowsMediaSource().sample(SimpleNamespace(get_current_session=lambda: None)))
     provider._publish(row, "not_running")
     assert provider.snapshot() == {"title": "", "artist": "", "album": "", "app": "", "pos": 0, "dur": 0,
-                                   "playing": False, "has_media": False}
+                                   "playing": False, "has_media": False,
+                                   "artwork": "", "artwork_id": "", "artwork_color": ""}
 
 
 @browser

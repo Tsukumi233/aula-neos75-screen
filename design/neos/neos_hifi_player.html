@@ -1,17 +1,23 @@
 <!doctype html>
-<!-- Néos Hi-Fi player (canvas layout, like stock page 5): the deck readout of our classic hifi_player (Webamp
-     with a Hitachi stereo skin: title display, spectrum analyser, transport) redrawn in the Néos language. The
-     24-band segmented analyser shows the real spectrum of what the default playback device plays (WASAPI
-     loopback FFT, 60 Hz - 16 kHz, `DATA.spec` 0..1 per band). -->
+<!-- Néos Hi-Fi. The sleeve covers the chrome ring in the Page 5 strip. -->
 <html><head><meta charset="utf-8"><link rel="stylesheet" href="neos.css">
 <style>
-#state { width: 110px; text-align: center; }
+/* Align the cover with the spectrum, clear of its first 16px tile at x=112. */
+.sleeve, .spec { top: 130px; height: 84px; }
+.sleeve { display: none; left: 18px; width: 84px; }
+.has-art .sleeve { display: block; }
+#state { left: 124px; top: 24px; width: 110px; text-align: center; }
 .title { height: 32px; position: absolute; left: 124px; width: 336px; top: 66px; font-size: 26px; font-weight: 500; line-height: 1.2;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .artist { height: 24px; line-height: 24px; position: absolute; left: 124px; width: 336px; top: 102px; font-size: 15px; font-weight: 300; color: #a6a6a6;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.has-art .spec .peak { background: var(--tone); }
+.has-art .spec .bar { background: var(--pale); }
+#play { left: 272px; width: 40px; height: 40px; border-color: var(--tone, #5a5a5e); }
+
 /* solid bars compress to ~2.8 KB per update (segmented ones ~7 KB): ~17 instead of ~7 frames/s */
-.spec { position: absolute; left: 124px; width: 336px; top: 130px; height: 84px; display: flex; gap: 4px;
+.spec { position: absolute; left: 124px; width: 336px; display: flex; gap: 4px;
   border-bottom: 1px solid rgba(255,255,255,.18); }
 .spec .band { flex: 1; position: relative; }
 .spec .bar { position: absolute; left: 0; right: 0; bottom: 0; background: #ececec; }
@@ -20,9 +26,10 @@
 .scale span { position: absolute; transform: translateX(-50%); }
 .tr { position: absolute; top: 290px; width: 34px; height: 34px; box-sizing: border-box; border-radius: 50%;
   border: 1px solid #3a3a3d; background: #131419; display: flex; align-items: center; justify-content: center; }
-</style></head><body data-status="off" data-fps="20" data-quality="75" data-audio>
+</style></head><body class="music" data-status="off" data-fps="20" data-quality="75" data-audio data-live-options>
 <img class="strip" src="../official/jpg/page5_bg.jpg">
-<div class="pill" style="left:124px;top:24px" id="state"></div>
+<div class="sleeve"><img id="artImg" alt=""></div>
+<div class="pill" id="state"></div>
 <div class="abs lbl" style="right:20px;top:29px">Hi-Fi</div>
 <div class="title" id="title"></div>
 <div class="artist" id="artist"></div>
@@ -32,9 +39,10 @@
 <div class="abs dim" style="left:124px;top:254px;font-size:13px;font-weight:300" id="pos"></div>
 <div class="abs dim" style="right:20px;top:254px;font-size:13px;font-weight:300" id="dur"></div>
 <div class="tr" style="left:226px;top:293px"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M3 2v10M12 2 5 7l7 5z" fill="#ededed" stroke="#ededed" stroke-width="1.2"/></svg></div>
-<div class="tr" style="left:272px;width:40px;height:40px;border-color:#5a5a5e" id="play"></div>
+<div class="tr" id="play"></div>
 <div class="tr" style="left:324px;top:293px"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M11 2v10M2 2l7 5-7 5z" fill="#ededed" stroke="#ededed" stroke-width="1.2"/></svg></div>
 <script src="../widgets/data.js"></script>
+<script src="music.js"></script>
 <script>
 const BANDS = 24, H = 84, F0 = 60, F1 = 16000;              // bands, bar area height, Hz range
 const bands = [], peaks = new Array(BANDS).fill(0);
@@ -51,22 +59,20 @@ for (const [f, label] of [[100, "100"], [300, "300"], [1000, "1k"], [3000, "3k"]
 const PLAY = '<svg width="14" height="16" viewBox="0 0 14 16"><path d="M3 1l11 7-11 7z" fill="#fff"/></svg>';
 const PAUSE = '<svg width="14" height="16" viewBox="0 0 14 16"><path d="M3 1h3v14H3zM9 1h3v14H9z" fill="#fff"/></svg>';
 window.render = () => {
+  music.cover(artImg, DATA.options.cover !== "0");
   const values = DATA.spec || [];
   const audioLive = DATA.lvl_l > 0.01 || DATA.lvl_r > 0.01 || values.some(v => v > 0.08);
   const mediaState = DATA.playing ? "Now Playing" : "Paused";
   widgetDOM.text(state, DATA.has_media ? mediaState : audioLive ? "Audio Live" : "Idle");
-  widgetDOM.text(title, DATA.has_media ? DATA.title : audioLive ? "System Audio" : "Nothing playing");
-  widgetDOM.text(artist, DATA.has_media ? [DATA.artist, DATA.album].filter(Boolean).join("  ·  ") : "");
+  music.line(title, DATA.has_media ? DATA.title : audioLive ? "System Audio" : "Nothing playing", 19);
+  music.line(artist, DATA.has_media ? [DATA.artist, DATA.album].filter(Boolean).join("  ·  ") : "", 13);
   bands.forEach(([bar, peak], b) => {
     const h = Math.round(Math.max(0, Math.min(1, values[b] || 0)) * (H - 4));
     peaks[b] = Math.max(h, peaks[b] - 1.5);             // falling peak line, 1.5 px per frame
     widgetDOM.style(bar, "height", `${h}px`);
     widgetDOM.style(peak, "bottom", `${Math.round(peaks[b]) + 2}px`); widgetDOM.style(peak, "display", peaks[b] > 2 ? "" : "none");
   });
-  const p = DATA.dur ? Math.min(1, DATA.pos / DATA.dur) : 0;
-  widgetDOM.style(track, "display", DATA.has_media && !DATA.dur ? "none" : "");   // no duration: hide progress track
-  widgetDOM.style(bar, "width", `${p * 100}%`); widgetDOM.style(dot, "left", `${p * 100}%`); widgetDOM.style(dot, "display", DATA.dur ? "" : "none");
-  widgetDOM.text(pos, mmss(DATA.pos)); widgetDOM.text(dur, DATA.dur ? mmss(DATA.dur) : "--:--");
+  music.progress();
   widgetDOM.markup(play, DATA.playing ? PAUSE : PLAY);
 };
 render();

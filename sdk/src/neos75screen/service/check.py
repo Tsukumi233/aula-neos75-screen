@@ -89,6 +89,7 @@ render();
 """
 
 _OPTIONS_META_RE = re.compile(r"<meta\s+name=[\"']neos75:options[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
+_VARIANTS_META_RE = re.compile(r"<meta\s+name=[\"']neos75:variants[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
 
 
 def new_page(name: str, title: str, description: str = "", folder: Path | None = None, force: bool = False,
@@ -183,6 +184,14 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
                 problems.append('meta "neos75:options" must be a JSON array')
         except ValueError as exc:
             problems.append(f'invalid JSON in meta "neos75:options": {exc}')
+    for match in _VARIANTS_META_RE.finditer(raw_head):
+        raw_json = match.group(1)[1:-1].replace("&quot;", '"')
+        try:
+            parsed = json.loads(raw_json)
+            if not isinstance(parsed, list):
+                problems.append('meta "neos75:variants" must be a JSON array')
+        except ValueError as exc:
+            problems.append(f'invalid JSON in meta "neos75:variants": {exc}')
 
     def on_event(method: str, params: dict) -> None:
         with lock:

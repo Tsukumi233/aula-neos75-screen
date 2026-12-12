@@ -9,7 +9,7 @@ ring sequence, the default wallpaper). Official artwork stays out of git.
 |---|---|---|
 | `neos_clock.html` | Page 3 (timer) | weekday, date, ISO week; HH:MM:SS in the lower panel; "Timer Mode" pill replaced by "Clock" |
 | `neos_system.html` | Page 1 | CPU, GPU, memory with chrome hairlines; GPU temperature, disk, download |
-| `neos_player.html` | Page 4 | play state pill, title, artist, progress (Windows media session) |
+| `neos_player.html` | Page 4 | 默认为半出黑胶，可切换到精装方封或原版（`cover=vinyl\|card\|off`）。保留键盘状态栏，显示曲目信息和播放进度 |
 
 Run: `sdk/.venv/Scripts/python -m neos75screen.cli widgets` (theme `neos` is the default). With firmware that
 has host pages each widget is its own page of the screen knob's cycle (stock page 6 → clock → system → player →
@@ -40,7 +40,12 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
 |---|---|---|
 | `neos_hifi_clock` | left strip (stock page 5) | chrome-bezel dial, red second hand, date window |
 | `neos_hifi_meters` | stock page 6 | CPU/GPU VU meters, memory/temp/disk/net faders |
-| `neos_hifi_player` | left strip | title, real L/R output level meters (dBFS), progress, transport |
+| `neos_hifi_player` | left strip | 84×84 封面替换左侧圆环（`cover=0` 关闭），右侧保留完整的曲目信息区、24 段实时频谱、进度与播放控制 |
 | `neos_nixie` | stock page 2 | millennium segment clock in the glass capsule, silver-blue glow |
-| `neos_cassette` | whole screen, no pill | the cassette fills the screen: handwritten title and artist, packs follow progress, transport and time printed on the shell |
+| `neos_cassette` | whole screen, no pill | 手写标签、70×70 封面贴纸，可让色带与带轴跟随封面主色（`cover=theme\|stamp\|off`） |
+| `neos_cover` | whole screen, page pill | 居中的 252×252 大封套或黑胶唱盘（`style=stage\|platter`），静态模糊背景与 16 段迷你频谱，暂停时显示时间读数 |
 | `neos_photo` | left strip or `full=1` | your picture (`src=`), like the stock custom-image page |
+
+四个音乐页通过 `music.js` 复用当前封面。用 `?artwork=none` 预览缺图状态时，正在播放、Hi-Fi 播放器和磁带会收起封面，恢复原版布局。沉浸封面会显示一张没有贴标的黑胶唱片。
+
+正在播放的黑胶露出约 42% 的直径，中心孔藏在封套内。封套和圆形唱片标签使用同一张图片。标签随播放转动，暂停时定格，继续播放时从原来的角度转动。

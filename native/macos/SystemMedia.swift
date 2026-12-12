@@ -30,10 +30,10 @@ struct SystemMediaAdapter {
     }
 
     func snapshot() -> JSON? {
-        guard let result = runTool(perlExecutable, [script, framework, "get", "--no-artwork", "--micros"],
+        guard let result = runTool(perlExecutable, [script, framework, "get", "--micros"],
                                    timeout: 10), result.status == 0 else { return nil }
         guard let payload = try? JSONSerialization.jsonObject(with: result.stdout) else { return nil }
-        guard let dictionary = payload as? JSON else { return [:] }  // \"null\": no session at all
+        guard let dictionary = payload as? JSON else { return [:] }  // "null": no session at all
         return dictionary
     }
 }
@@ -50,32 +50,100 @@ func runTool(_ executable: String, _ arguments: [String], timeout: Double) -> To
     let output = Pipe()
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
+    let finished = DispatchSemaphore(value: 0)
+    process.terminationHandler = { _ in finished.signal() }
     do {
         try process.run()
     } catch {
         return nil
     }
-    let finished = DispatchSemaphore(value: 0)
-    process.terminationHandler = { _ in finished.signal() }
-    if finished.wait(timeout: .now() + timeout) == .timedOut {
-        process.terminate()
-        return nil
+    // The initial snapshot can contain megabytes of artwork. Drain stdout while the
+    // adapter runs so it cannot block on a full pipe before signalling termination.
+    let deadline = DispatchTime.now() + timeout
+    let handle = output.fileHandleForReading
+    var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+    var data = Data()
+    while DispatchTime.now() < deadline {
+        guard poll(&descriptor, 1, 50) > 0 else { continue }
+        let chunk = handle.availableData
+        if chunk.isEmpty {
+            if finished.wait(timeout: deadline) == .success {
+                return ToolResult(status: process.terminationStatus, stdout: data)
+            }
+            break
+        }
+        data.append(chunk)
     }
-    return ToolResult(status: process.terminationStatus, stdout: output.fileHandleForReading.readDataToEndOfFile())
+    if process.isRunning { process.terminate() }
+    return nil
 }
 
-// Turns adapter payloads (microseconds, epoch timestamp) into the row the service consumes.
+// Turns adapter payloads (microseconds, epoch timestamp, diff artwork) into the row the service consumes.
 final class SystemMediaReader {
     private var payload: JSON?
     private var names: [String: String] = [:]
+    private var lastRawArtwork: String = ""
+    private var artworkId: String = ""
+    private var artworkB64: String = ""
+    private var lastEmittedArtworkId: String = ""
+    private var lastEmittedTrackKey: String = ""
 
-    func row(_ payload: JSON, at now: Date = Date()) -> JSON {
-        if payload.isEmpty {
-            self.payload = nil
+    func row(_ payload: JSON, diff: Bool = false, at now: Date = Date()) -> JSON {
+        if !diff && payload.isEmpty {
+            reset()
             return mediaEmptyRow("not_running")
         }
-        self.payload = payload
-        return currentRow(at: now) ?? mediaEmptyRow("not_running")
+        if diff, var current = self.payload {
+            for (key, value) in payload {
+                if value is NSNull {
+                    current.removeValue(forKey: key)
+                } else {
+                    current[key] = value
+                }
+            }
+            self.payload = current
+        } else {
+            self.payload = payload
+        }
+        syncArtwork()
+        guard var out = currentRow(at: now) else { return mediaEmptyRow("not_running") }
+        let trackKey = [out["source"] as? String ?? "", out["title"] as? String ?? "",
+                        out["artist"] as? String ?? "", out["album"] as? String ?? ""].joined(separator: "\u{1f}")
+        let trackChanged = trackKey != lastEmittedTrackKey
+        if artworkId != lastEmittedArtworkId || (trackChanged && !artworkId.isEmpty) {
+            out["artwork_b64"] = artworkB64
+            lastEmittedArtworkId = artworkId
+        }
+        lastEmittedTrackKey = trackKey
+        return out
+    }
+
+    private func reset() {
+        self.payload = nil
+        self.lastRawArtwork = ""
+        self.artworkId = ""
+        self.artworkB64 = ""
+        self.lastEmittedArtworkId = ""
+        self.lastEmittedTrackKey = ""
+    }
+
+    private func syncArtwork() {
+        let raw = (payload?["artworkData"] as? String) ?? ""
+        if raw == lastRawArtwork { return }
+        lastRawArtwork = raw
+        if raw.isEmpty {
+            artworkId = ""
+            artworkB64 = ""
+            return
+        }
+        if let decoded = Data(base64Encoded: raw, options: [.ignoreUnknownCharacters]),
+           let compressed = compressArtwork(decoded) {
+            artworkId = compressed.id
+            artworkB64 = compressed.b64
+        } else {
+            artworkId = ""
+            artworkB64 = ""
+        }
     }
 
     func currentRow(at now: Date = Date()) -> JSON? {
@@ -103,7 +171,8 @@ final class SystemMediaReader {
         if dur > 0 { pos = min(pos, dur) }
         return ["status": "ok", "has_media": !title.isEmpty || !artist.isEmpty,
                 "title": title, "artist": artist, "album": album, "playing": playing,
-                "pos": pos, "dur": dur, "app": appName(bundle), "source": bundle]
+                "pos": pos, "dur": dur, "app": appName(bundle), "source": bundle,
+                "artwork_id": artworkId]
     }
 
     private func number(_ value: Any?) -> Double {
@@ -129,7 +198,7 @@ final class SystemMediaReader {
 
 func mediaEmptyRow(_ status: String) -> JSON {
     ["status": status, "has_media": false, "title": "", "artist": "", "album": "",
-     "playing": false, "pos": 0.0, "dur": 0.0, "app": "", "source": ""]
+     "playing": false, "pos": 0.0, "dur": 0.0, "app": "", "source": "", "artwork_id": ""]
 }
 
 func mediaOnceSnapshot(_ systemDirectory: String?) -> JSON {
@@ -166,7 +235,8 @@ func mediaWatch(_ interval: Double, _ systemDirectory: String?) throws {
 func streamSystemMedia(_ adapter: SystemMediaAdapter, interval: Double) throws {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: perlExecutable)
-    process.arguments = [adapter.script, adapter.framework, "stream", "--no-artwork", "--no-diff", "--micros"]
+    // Diff mode omits unchanged artworkData on play/pause/seek updates while still delivering artwork on track changes.
+    process.arguments = [adapter.script, adapter.framework, "stream", "--micros"]
     let output = Pipe()
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
@@ -211,5 +281,6 @@ func streamSystemMedia(_ adapter: SystemMediaAdapter, interval: Double) throws {
 private func emit(_ line: Data, _ reader: SystemMediaReader) throws {
     guard let message = try? JSONSerialization.jsonObject(with: line) as? JSON,
           let payload = message["payload"] as? JSON else { return }
-    try jsonLine(reader.row(payload))
+    let isDiff = message["diff"] as? Bool ?? false
+    try jsonLine(reader.row(payload, diff: isDiff))
 }

@@ -111,10 +111,10 @@ export const PLACEHOLDER_ART = {
   ${CHROME_DEFS}
   <rect width="480" height="360" fill="url(#panelGlow)"/>
   ${STATUS_BAR_SVG}
-  <rect x="18" y="88" width="444" height="252" rx="14" fill="#0d0f14" stroke="#22252e"/>
+  <rect x="10" y="82" width="460" height="268" rx="14" fill="#0d0f14" stroke="#22252e"/>
   <circle cx="78" cy="186" r="40" fill="none" stroke="url(#chr)" stroke-width="7.5" opacity="0.85"/>
   <circle cx="78" cy="186" r="22" fill="none" stroke="#353944" stroke-width="1"/>
   <circle cx="78" cy="186" r="6" fill="#232730" stroke="#7c8391" stroke-width="1"/>
-  <text x="78" y="290" text-anchor="middle" font-family="Georgia, serif" font-size="16" letter-spacing="2" fill="#cfd4dc" opacity="0.82">NÉOS</text>
+  <text x="53" y="336" text-anchor="middle" font-family="Georgia, serif" font-size="16" letter-spacing="2" fill="#cfd4dc" opacity="0.82">NÉOS</text>
 </svg>`,
 };

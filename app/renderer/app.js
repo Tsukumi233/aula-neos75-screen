@@ -17,7 +17,7 @@ const THEMES = [
 const S = { info: null, base: "", token: "", status: null, widgets: [], pages: [], filter: "all", drawer: null,
             frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, updateInfo: null, updateProgress: null, fwProbe: null,
             fwJob: null, fwCustomBackupDir: null, fwBannerDismissedVer: 0, fwBannerKey: "", page5Busy: false, view: null,
-            diagKey: "", faqQuery: "", faqCat: "all", faqOpenIds: new Set(["zg06"]), faqHighlightId: null,
+            diagKey: "", screenVariantsKey: "", faqQuery: "", faqCat: "all", faqOpenIds: new Set(["zg06"]), faqHighlightId: null,
             /** @type {SystemMediaStatus | null} */
             systemMedia: null,
             themePref: document.documentElement.dataset.themePref || "hades" };
@@ -456,6 +456,7 @@ function renderStatus() {
     img.style.opacity = r.visible === false ? ".35" : "1";
   }
   highlightCurrent();
+  renderScreenVariants();
   renderScreenDiag(diag);
   renderFirmwareUpgradeChrome();
   if (S.view === "faq") renderFaqLiveBanner(diag);
@@ -665,7 +666,13 @@ function renderCycle() {
       renderFilename(name, p.options.src);
     } else {
       name.textContent = p.known ? p.title : `${p.name}（找不到）`;
-      if (Object.keys(p.options).length) name.append(el("span", "dim", "  · 已设置"));
+      const vLabel = p.variant_label || (() => {
+        const w = widget(p.name);
+        const idx = w ? activeVariantIndex(p.options || {}, w) : -1;
+        return idx >= 0 ? w.variants[idx].label : null;
+      })();
+      if (vLabel) name.append(el("span", "dim", `  · ${vLabel}`));
+      else if (Object.keys(p.options).length) name.append(el("span", "dim", "  · 已设置"));
     }
     slot.append(box, meta, name);
     slot.onclick = () => openDrawer({ mode: "edit", index: i });
@@ -687,7 +694,88 @@ function renderCycle() {
   $("#cycle").replaceChildren(strip, grid);
   $("#cycle-count").textContent = `${S.pages.length} / ${MAX_PAGES}`;
   highlightCurrent();
+  renderScreenVariants();
   renderMacScreenHint();
+}
+
+function optionDefault(opt) {
+  if (!opt) return "";
+  if (opt.type === "bool") {
+    const on = opt.on ?? "1", off = opt.off ?? "";
+    if (on === "") return on;
+    if (off === "") return off;
+    return opt.default ? on : off;
+  }
+  if (opt.default != null) return String(opt.default);
+  if (opt.type === "select" && Array.isArray(opt.choices) && opt.choices.length) return String(opt.choices[0][0]);
+  return "";
+}
+
+function activeVariantIndex(options, w) {
+  const variants = w && Array.isArray(w.variants) ? w.variants : [];
+  if (variants.length < 2) return -1;
+  const optMap = new Map((w.options || []).map(o => [o.key, o]));
+  return variants.findIndex(v => {
+    const vopts = v && v.options ? Object.entries(v.options) : [];
+    if (!vopts.length) return false;
+    return vopts.every(([k, expected]) => {
+      const actual = k in options ? String(options[k]) : optionDefault(optMap.get(k));
+      return actual === String(expected ?? "");
+    });
+  });
+}
+
+function applyVariantOptions(options, variant, w) {
+  const merged = { ...(options || {}) };
+  const optMap = new Map(((w && w.options) || []).map(o => [o.key, o]));
+  for (const [k, raw] of Object.entries((variant && variant.options) || {})) {
+    const val = raw == null ? "" : String(raw);
+    const defVal = optionDefault(optMap.get(k));
+    if (val === defVal || val === "") delete merged[k];
+    else merged[k] = val;
+  }
+  return merged;
+}
+
+function renderScreenVariants() {
+  const host = $("#screen-variants");
+  if (!host) return;
+  const r = S.status && S.status.runner;
+  const shown = !!(r && r.state === "running" && r.visible !== false && Number.isInteger(r.page_index));
+  const idx = shown ? r.page_index : -1;
+  const page = idx >= 0 ? S.pages[idx] : null;
+  const w = page ? widget(page.name) : null;
+  const variants = w && Array.isArray(w.variants) ? w.variants : [];
+  if (!page || variants.length < 2) {
+    host.classList.add("hidden");
+    S.screenVariantsKey = "";
+    return;
+  }
+  const activeIdx = activeVariantIndex(page.options || {}, w);
+  const key = JSON.stringify([idx, page.entry, activeIdx, variants]);
+  host.classList.remove("hidden");
+  if (key === S.screenVariantsKey) return;
+  S.screenVariantsKey = key;
+
+  const pills = el("div", "sv-pills");
+  variants.forEach((v, vIdx) => {
+    const btn = el("button", `pill${vIdx === activeIdx ? " active" : ""}`, v.label);
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", vIdx === activeIdx ? "true" : "false");
+    btn.onclick = async () => {
+      const nextOpts = applyVariantOptions(page.options || {}, v, w);
+      const nextEntry = joinEntry(page.name, nextOpts);
+      if (nextEntry === page.entry) return;
+      const ok = await setPagesFrom(api("POST", "/api/pages/replace", { index: idx, entry: nextEntry }));
+      if (ok && S.drawer && S.drawer.mode === "edit" && S.drawer.index === idx) {
+        S.drawer.options = { ...nextOpts };
+        renderOptions();
+        updateDrawerPreview(true);
+      }
+    };
+    pills.append(btn);
+  });
+  host.replaceChildren(el("span", "sv-lbl", "样式"), pills);
 }
 
 function highlightCurrent() {
@@ -1326,8 +1414,40 @@ function boolValue(opt, options) {
   return !!opt.default;
 }
 
+function renderDrawerVariants() {
+  const host = $("#d-variants");
+  const d = S.drawer;
+  if (!host || !d) return;
+  const variants = Array.isArray(d.widget.variants) ? d.widget.variants : [];
+  // Only show a separate preset bar in the drawer for combo presets (multi-key or not already a single option control).
+  const variantKeys = new Set(variants.flatMap(v => Object.keys(v.options || {})));
+  const isSingleOptionMatch = variantKeys.size === 1 && (d.widget.options || []).some(o =>
+    (o.type === "select" || o.type === "bool") && variantKeys.has(o.key)
+  );
+  if (variants.length < 2 || isSingleOptionMatch) {
+    host.classList.add("hidden");
+    host.replaceChildren();
+    return;
+  }
+  const activeIdx = activeVariantIndex(d.options || {}, d.widget);
+  const seg = el("div", "seg");
+  variants.forEach((v, i) => {
+    const b = el("button", `pill${i === activeIdx ? " active" : ""}`, v.label);
+    b.type = "button";
+    b.onclick = () => {
+      d.options = applyVariantOptions(d.options || {}, v, d.widget);
+      renderOptions();
+      updateDrawerPreview();
+    };
+    seg.append(b);
+  });
+  host.classList.remove("hidden");
+  host.replaceChildren(el("div", "lbl", "风格预设"), seg);
+}
+
 function renderOptions() {
   const d = S.drawer, form = $("#d-options");
+  renderDrawerVariants();
   const rows = d.widget.options.map(opt => {
     const row = el("div", "opt");
     const lbl = el("label", "lbl", opt.label || opt.key);
@@ -3182,6 +3302,7 @@ function connectEvents() {
 async function loadWidgets() {
   S.widgets = await api("GET", "/api/widgets");
   renderLibrary();
+  renderScreenVariants();
 }
 
 // --- wiring ----------------------------------------------------------------------------------------------

@@ -22,15 +22,15 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 |---|---|---|
 | `GET /api/health` | | `{ok, api, pid, fake}` (no token) |
 | `GET /api/status` | | `{api, render_backend, service, device, keyboard, runner, providers, pages, settings, paths}` (below) |
-| `POST /api/media/now-playing` | `{title, artist, album, playing, pos, dur, rate?, app, source}` | 上报当前曲目，返回 `{ok}` |
+| `POST /api/media/now-playing` | `{title, artist, album, playing, pos, dur, rate?, artwork?, app, source}` | 上报当前曲目（可选 `artwork`: `data:image/...;base64,...` 封面），返回 `{ok}` |
 | `DELETE /api/media/now-playing` | | 清除外部曲目，立即恢复原生媒体源，返回 `{ok}` |
 | `GET /api/media/system` | | macOS 系统媒体信息（可选，读取所有播放器）：`{supported, available, installed, healthy, version, installed_at, checked_at, path}` |
 | `POST /api/media/system` | `{source?}` | 把内置适配器装到用户数据目录并自检，返回同一状态；缺少组件或系统拒绝时 409 |
 | `DELETE /api/media/system` | | 卸载系统媒体信息，媒体源回退 Apple Music / Spotify，返回同一状态 |
 | `POST /api/render/bridge` | `{url, token, capabilities?}` | 注册桌面离屏渲染器，返回 `{ok}` |
 | `DELETE /api/render/bridge` | | 注销离屏渲染器，切回 CDP，返回 `{ok}` |
-| `GET /api/widgets` | | library: `[{name, title, description, group, options, fps, status_bar, path, mtime}]` |
-| `GET /api/pages` | | selection: `[{entry, name, options, label, position, title, known}]` |
+| `GET /api/widgets` | | library: `[{name, title, description, group, options, variants, fps, status_bar, path, mtime}]` |
+| `GET /api/pages` | | selection: `[{entry, name, options, label, position, title, known, variant_label}]` |
 | `PUT /api/pages` | `{pages: [entry, ...]}` | new selection (1..8 entries, validated, saved atomically) |
 | `POST /api/pages/add` | `{entry, position?}` | new selection (`position` 0-based, default end) |
 | `POST /api/pages/remove` | `{index}` | new selection |

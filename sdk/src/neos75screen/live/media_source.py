@@ -81,7 +81,7 @@ def _load_pill_font() -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
     candidates: list[Path] = []
     vendor_fonts = library.ROOT / "design" / "vendor"
     if vendor_fonts.is_dir():
-        for pattern in ("**/*.ttf", "**/*.otf"):
+        for pattern in ("*.ttf", "*.otf"):
             candidates.extend(sorted(vendor_fonts.glob(pattern))[:4])
     if os.name == "nt":
         win_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
