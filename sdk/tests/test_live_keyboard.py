@@ -42,8 +42,10 @@ def test_paged_runner_follows_page_events(connect: Connect) -> None:
     runner._on_page(PageEvent(2, 3))
     assert runner._wake.is_set() and runner._next_index() == 2
     runner.index = 2
-    runner._on_page(PageEvent(2, 3))
-    assert runner._next_index() is None
+    runner._force.clear()
+    runner._on_page(PageEvent(1, 3))
+    runner._on_page(PageEvent(2, 3))  # back before the render loop reads either event
+    assert runner._next_index() is None and runner._force.is_set()
 
 
 def test_unpaged_runner_switches_on_press(connect: Connect) -> None:
@@ -139,6 +141,77 @@ def test_runner_sends_regions_full_frames_or_nothing() -> None:
     assert runner._show(meter, base) and old.sent == [("full",)]            # older firmware: full frames
 
 
+def test_live_mirror_tracks_only_confirmed_pixels_and_full_fallback() -> None:
+    from PIL import Image
+    from neos75screen.service.engine import ServiceRunner
+
+    updates = []
+    screen = _RegionScreen()
+    runner = ServiceRunner(["custom.html"], screen=screen, on_update=updates.append)
+    base = Image.new("RGB", (480, 360))
+    assert runner._show(base, None) is base
+    noisy = Image.new("RGB", base.size, (1, 0, 0))
+    assert runner._show(noisy, base) is base
+    assert updates == [base]
+    noisy.putpixel((43, 33), (255, 0, 0))
+    canvas = runner._show(noisy, base)
+    assert screen.sent == [("full",), ("region", 32, 32)]
+    assert updates[-1] is runner.last_frame is canvas
+    assert canvas.getpixel((43, 33)) == (255, 0, 0)
+    assert canvas.getpixel((200, 100)) == (0, 0, 0)
+    screen.canvas = False
+    moved = noisy.copy()
+    moved.putpixel((43, 33), (0, 255, 0))
+    assert runner._show(moved, canvas) is moved
+    assert screen.sent[-1] == ("full",) and updates[-1] is moved
+    assert len(runner.updates) == len(updates) == 3
+
+    # Native media has exact transition cache keys, even with low contrast.
+    screen.canvas = True
+    moved.info["neos_media_key"] = (1, 0)
+    following = Image.new("RGB", base.size, (2, 0, 0))
+    following.info["neos_media_key"] = (1, 1)
+    assert runner._show(following, moved) is following
+    assert runner.frames == 3
+
+
+def test_interactive_page_only_advances_and_receives_inputs_in_foreground() -> None:
+    from neos75screen.protocol import PageEvent, VisibilityEvent
+
+    runner = WidgetRunner(["arcade.html", "other.html"], screen=_RegionScreen())
+    game, other = runner.pages
+    runner._input_pages.add(game)
+    first = {"active": True, "dt_ms": 0, "inputs": []}
+    assert not runner.page_input("volume", "cw")
+    assert runner._active_frame(game, 1) == first
+    runner._wake_for_input = True
+    assert runner.page_input("volume", "cw") and runner._wake.is_set()
+    assert runner.page_input("screen", "press")
+    assert runner._active_frame(game, 1.125) == {
+        "active": True, "dt_ms": 125,
+        "inputs": [{"knob": "volume", "gesture": "cw"}, {"knob": "screen", "gesture": "press"}],
+    }
+    assert runner._active_frame(game, 1.25)["inputs"] == []
+    for _ in range(40):
+        assert runner.page_input("volume", "cw")
+    assert len(runner._active_frame(game, 1.5)["inputs"]) == 40
+    assert runner.page_input("volume", "ccw")
+    runner._on_visibility(VisibilityEvent(False, 0))
+    assert not runner.page_input("volume", "cw")
+    runner._on_visibility(VisibilityEvent(True, 0))
+    assert runner._active_frame(game, 60) == first  # no elapsed time or queued input from before hiding
+    runner._force.clear()
+    assert runner.page_input("screen", "press")
+    runner._on_page(PageEvent(1, 2))
+    assert not runner.page_input("volume", "cw")
+    runner.index = runner._next_index()
+    assert runner._active_frame(other, 61) == first
+    assert not runner.page_input("screen", "press")  # this page didn't opt in
+    runner._on_page(PageEvent(0, 2))
+    runner.index = runner._next_index()
+    assert runner._active_frame(game, 100) == first
+
+
 def test_page_cache_warmup_then_one_stale_page_at_a_time(monkeypatch) -> None:  # noqa: ANN001
     from types import SimpleNamespace
     from PIL import Image
@@ -148,6 +221,8 @@ def test_page_cache_warmup_then_one_stale_page_at_a_time(monkeypatch) -> None:  
 
     now = [100.0]
     monkeypatch.setattr(runner_module.time, "monotonic", lambda: now[0])
+    updates = []
+    monkeypatch.setattr(runner_module.render, "update_widget", lambda tab, data: updates.append(data["frame"]))
 
     class Tab:
         def evaluate(self, *_): pass  # noqa: ANN001, ANN201
@@ -175,6 +250,7 @@ def test_page_cache_warmup_then_one_stale_page_at_a_time(monkeypatch) -> None:  
     tabs = {w: Tab() for w in r.pages}
     r._refresh_cache(tabs, {}, 1.0)
     assert sorted(screen.uploads) == [0, 1, 2, 3] and screen.uploads[0] == 2      # warm-up, shown page first
+    assert updates == [{"active": False, "dt_ms": 0, "inputs": []}] * 4
     r._refresh_cache(tabs, {}, 1.0)
     assert len(screen.uploads) == 4                                               # all fresh, spacing
     r._cached[0] -= runner_module.CACHE_REFRESH_S; r._cached[1] -= runner_module.CACHE_REFRESH_S
@@ -216,6 +292,285 @@ def test_page_cache_warmup_then_one_stale_page_at_a_time(monkeypatch) -> None:  
     r._register  # re-registering (new pages) warms all again
 
 
+def test_cache_refresh_waits_for_a_gap_in_live_animation(monkeypatch) -> None:  # noqa: ANN001
+    from neos75screen.live import runner as runner_module
+
+    now = 100.0
+    monkeypatch.setattr(runner_module.time, "monotonic", lambda: now)
+    screen = _RegionScreen()
+    screen.capabilities.page_cache = screen.capabilities.host_pages = True
+    screen.cache_slot_bytes = 18000
+    runner = WidgetRunner(["a.html", "b.html"], screen=screen)
+    tabs = {w: _Tab(audio=False) for w in runner.pages}
+    uploads = []
+
+    def refresh() -> None:
+        runner._refresh_cache(tabs, {}, 1 / 12, upload=lambda page, jpeg: uploads.append(page))
+
+    runner._changed_at = now
+    refresh()
+    assert uploads == [0, 1]  # initial cache fill
+    now += runner_module.CACHE_REFRESH_S
+    runner._changed_at = now
+    refresh()
+    assert uploads == [0, 1] and sum(t.shots for t in tabs.values()) == 2
+    # An adaptive page limited to <2 fps is still animating, not an idle screen.
+    runner._refresh_cache(tabs, {}, 0.7, upload=lambda page, jpeg: uploads.append(page), animating=True)
+    assert uploads == [0, 1]
+    now += runner_module.CACHE_QUIET_S
+    refresh()
+    assert uploads == [0, 1, 0]  # no extra cooldown after a deferral
+    now += runner_module.CACHE_REFRESH_S
+    runner._changed_at = now
+    runner._cache_jpeg.pop(1)
+    refresh()
+    assert uploads == [0, 1, 0, 1]  # an invalidated slot still gets filled
+
+
+def test_changed_previews_coalesce_and_retry_only_unconfirmed_slots(monkeypatch) -> None:  # noqa: ANN001
+    from neos75screen.live import runner as R
+
+    now = 100.0
+    monkeypatch.setattr(R.time, "monotonic", lambda: now)
+    screen = _RegionScreen()
+    screen.capabilities.page_cache = screen.capabilities.host_pages = True
+    screen.cache_slot_bytes = 18000
+    runner = WidgetRunner(["custom.html", "other.html", "static.html"], screen=screen)
+    tabs = {w: _Tab(False) for w in runner.pages}
+    attempts = []
+
+    def render(tab, data):
+        if tab is not tabs[runner.pages[2]]:
+            tab.color = (ord(data["title"] or "0"), 10, 10)
+
+    def upload(page, jpeg):
+        attempts.append(page)
+        return len(attempts) != 1  # interrupted by a turn
+
+    def tick(title, seconds):
+        nonlocal now
+        now += seconds
+        runner._changed_at = now
+        data = {"title": title, "has_media": bool(title), "artwork_id": "album" if title else "", "pos": now}
+        runner._refresh_cache(tabs, data, .05, upload=upload, animating=True)
+
+    monkeypatch.setattr(R.render, "update_widget", render)
+    tick("A", 0)
+    attempts.clear()
+    tick("B", 1)  # same album cover
+    tick("C", .05)
+    tick("C", .05)
+    assert not attempts
+    tick("C", .2)
+    assert attempts == [1]  # adjacent page first
+    for _ in range(12):
+        tick("C", .25)
+    assert attempts == [1, 0, 1]  # unchanged static page needs no upload
+    runner._hidden = True
+    tick("", 1)
+    tick("", 2)
+    assert attempts == [1, 0, 1]
+    runner._hidden = False
+    tick("", 0)
+    tick("", .5)
+    assert attempts == [1, 0, 1, 1, 0]
+
+
+def test_repeated_cache_timeouts_back_off_until_the_track_changes(monkeypatch) -> None:  # noqa: ANN001
+    from neos75screen.live import runner as R
+
+    now = 100.0
+    monkeypatch.setattr(R.time, "monotonic", lambda: now)
+    monkeypatch.setattr(R.render, "update_widget", lambda *_: None)
+    screen = _RegionScreen()
+    screen.capabilities.page_cache = screen.capabilities.host_pages = True
+    screen.cache_slot_bytes = 18000
+    runner = WidgetRunner(["page.html"], screen=screen)
+    tabs = {runner.pages[0]: _Tab(False)}
+    attempts = []
+
+    def timeout(page, jpeg):
+        attempts.append(now)
+        return False
+
+    for _ in range(40):
+        runner._changed_at = now
+        runner._refresh_cache(tabs, {"title": "A"}, .1, timeout)
+        now += .1
+    assert len(attempts) == 2
+    for _ in range(5):
+        runner._refresh_cache(tabs, {"title": "B"}, .1, timeout)
+        now += .1
+    assert len(attempts) == 3
+
+
+def test_cache_sender_skips_superseded_art_and_services_a_busy_link(monkeypatch) -> None:  # noqa: ANN001
+    from PIL import Image
+    from neos75screen.live import runner as R
+
+    runner = WidgetRunner(["a.html", "b.html"], screen=_RegionScreen())
+    sender = R._Sender(runner)
+    frame = Image.new("RGB", (480, 360))
+    sent = []
+    now = 0.0
+    monkeypatch.setattr(R.time, "perf_counter", lambda: now)
+
+    def show(image, previous):
+        sent.append("first" if previous is None else "live")
+        if previous is None:
+            sender.post(frame, False)  # another frame waiting before the previous one finishes
+        return image
+
+    def upload(page, jpeg):
+        sent.append(jpeg)
+        return True
+
+    monkeypatch.setattr(runner, "_show", show)
+    monkeypatch.setattr(runner, "_upload_cache", upload)
+    runner._cache_writes[0] = sender.cache(0, b"old")
+    runner._changed_previews({"title": "A"}, {}, now)
+    runner._warm = False
+    runner._changed_previews({"title": "B"}, {}, now)
+    write = sender.cache(1, b"new", urgent=True)
+    sender.shown = frame
+    sender.post(frame, True)
+    now += R.CACHE_UPDATE_S
+    sender.start()
+    try:
+        _wait_until(lambda: len(sent) >= 3)
+    finally:
+        sender.stop()
+    assert sent == ["first", b"new", "live"] and write.confirmed
+
+
+def test_departure_caches_last_confirmed_regions_after_the_new_full_frame() -> None:
+    import io
+    import time
+    from types import SimpleNamespace
+
+    from PIL import Image
+    from neos75screen.live import runner as R
+    from neos75screen.protocol import PageEvent
+
+    class Screen(_RegionScreen):
+        page = 0
+        cache_slot_bytes = 18176
+        acknowledge = True
+
+        def show_region(self, jpeg, x, y):
+            result = super().show_region(jpeg, x, y)
+            result.shown = self.acknowledge
+            return result
+
+        def cache_page(self, page, jpeg):
+            self.sent.append(("cache", page, jpeg))
+            return SimpleNamespace(shown=True)
+
+    screen = Screen()
+    screen.capabilities.host_pages = screen.capabilities.page_cache = True
+    runner = WidgetRunner(["game.html", "cover.html"], screen=screen)
+    data = {"title": "A", "artwork_id": "a"}
+    runner._changed_previews(data, {}, time.monotonic())
+    runner._warm = False
+    sender = runner._sender = R._Sender(runner)
+    sender.start()
+    try:
+        red = Image.new("RGB", (480, 360), "red")
+        visit = runner._frame_visit(True, data)
+        sender.post(red, True, 0, visit=visit)
+        _wait_until(lambda: visit.shown is red)
+        moved = red.copy()
+        moved.paste("blue", (128, 128, 192, 192))
+        sender.post(moved, False, 0, visit=runner._frame_visit(False, data))
+        _wait_until(lambda: visit.shown is not red)
+        assert screen.sent[-1][0] == "region"
+
+        # Neither the rejected update nor an even newer capture ever reached the screen.
+        screen.acknowledge = False
+        sender.post(red, False, 0, visit=visit)
+        _wait_until(lambda: sender.shown is None)
+        runner._last_frame = Image.new("RGB", red.size, "white")
+        screen.page = 1
+        runner._on_page(PageEvent(1, 2))
+        runner.index = runner._next_index()
+        assert runner._cache_blocked
+        runner._force.clear()
+        runner._cache_at = time.monotonic()  # no cooldown for a page we just left
+        sender.post(Image.new("RGB", red.size, "green"), True, 1, visit=runner._frame_visit(True, data))
+        runner._refresh_cache({}, data, .05, animating=True)
+        _wait_until(lambda: runner._cache_writes[0].confirmed)
+        assert screen.sent[-2] == ("full",) and screen.sent[-1][:2] == ("cache", 0)
+        jpeg = screen.sent[-1][2]
+        assert len(jpeg) <= screen.cache_slot_bytes
+        with Image.open(io.BytesIO(jpeg)) as preview:
+            assert preview.getpixel((20, 20))[0] > 245
+            assert preview.getpixel((160, 160))[2] > 245
+            assert preview.getpixel((160, 160))[0] < 10
+        # Idle maintenance can restore a slot lost to a stock page without rendering the game.
+        runner._cached[0] -= 60
+        runner._cached[1] = time.monotonic()
+        runner._cache_at -= 60
+        runner._refresh_cache({}, data, 1)
+        _wait_until(lambda: screen.sent[-2][0] == "cache")
+        assert screen.sent[-1] == ("cache", 0, jpeg)
+    finally:
+        sender.stop()
+
+
+def test_departure_waits_on_stock_retries_and_expires_on_new_art_or_edits(monkeypatch) -> None:
+    from PIL import Image
+    from neos75screen.live import runner as R
+    from neos75screen.protocol import PageEvent, VisibilityEvent
+
+    now = 100.0
+    monkeypatch.setattr(R.time, "monotonic", lambda: now)
+    screen = _RegionScreen()
+    screen.capabilities.host_pages = screen.capabilities.page_cache = True
+    screen.cache_slot_bytes = 18176
+    runner = WidgetRunner(["a.html", "b.html"], screen=screen)
+    data = {"title": "A", "artwork_id": "a"}
+    runner._changed_previews(data, {}, now)
+    runner._warm = False
+    uploads = []
+
+    def upload(i, jpeg):
+        uploads.append((i, jpeg))
+        return len(uploads) > 1
+
+    frame = Image.new("RGB", (480, 360), "blue")
+    runner._frame_visit(True, data).shown = frame
+    runner._on_visibility(VisibilityEvent(False, 0))
+    assert runner._next_index() is None
+    runner._refresh_cache({}, data, 1, upload)
+    assert not uploads
+    runner._on_visibility(VisibilityEvent(True, 0))
+    runner._force.clear()
+    runner._refresh_cache({}, data, .05, upload)
+    runner._refresh_cache({}, data, .05, upload)
+    now += R.CACHE_SPACING_S
+    runner._refresh_cache({}, data, .05, upload)
+    assert len(uploads) == 2 and uploads[0] == uploads[1] and uploads[0][0] == 0
+
+    # B was passed over before its first frame completed. A late completion cannot populate B or A.
+    runner._on_page(PageEvent(1, 2))
+    runner.index = runner._next_index()
+    late = runner._frame_visit(True, data)
+    runner._on_page(PageEvent(0, 2))
+    runner.index = runner._next_index()
+    late.shown = frame
+    assert runner._exit_frames == {0: uploads[0][1]}
+    runner._frame_visit(True, data).shown = frame
+    runner._on_visibility(VisibilityEvent(False, 0))
+    runner._next_index()
+    data["artwork_id"] = "new"
+    runner._refresh_cache({}, data, 1, upload)
+    assert not runner._exit_frames and len(uploads) == 2
+    runner._frame_visit(True, data).shown = frame
+    runner._reset_preview(0)
+    runner._save_departure()
+    assert not runner._exit_frames
+
+
 def test_sender_cache_error_preserves_shown_canvas(monkeypatch) -> None:  # noqa: ANN001
     import threading
     from PIL import Image
@@ -231,12 +586,13 @@ def test_sender_cache_error_preserves_shown_canvas(monkeypatch) -> None:  # noqa
     class Runner:
         log = staticmethod(logs.append)
         _still_on = staticmethod(lambda page: True)
+        _cache_blocked = False
         _cached = {1: 123.0, 2: 123.0}
         _cache_jpeg = {1: (b"k1", b"x"), 2: (b"k2", b"new")}
         _cache_gen = {1: 1, 2: 2}
         def _show(self, frame, previous):  # noqa: ANN001, ANN201
             shown.append((frame.getpixel((0, 0))[0], previous is None))
-            return True
+            return frame
         def _upload_cache(self, page, jpeg):  # noqa: ANN001, ANN201
             cache_failed.set()
             if page == 1:
@@ -365,7 +721,25 @@ def test_full_frame_respects_max_frame_bytes_and_sender_survives_value_error(con
         sender.stop()
 
 
-def test_region_unconfirmed_timeout_returns_false_for_both_ur_paths() -> None:
+def test_full_frame_counter_waits_for_display_confirmation() -> None:
+    from types import SimpleNamespace
+    from PIL import Image
+
+    class Screen(_RegionScreen):
+        def show_jpeg(self, jpeg):  # noqa: ANN001, ANN201
+            assert runner.frames == runner.bytes == 0
+            self.sent.append(jpeg)
+            return SimpleNamespace(shown=len(self.sent) == 2)
+
+    screen = Screen()
+    runner = WidgetRunner(["x.html"], screen=screen)
+    frame = Image.new("RGB", (480, 360))
+    assert not runner._show(frame, None)
+    assert runner._show(frame, None)
+    assert runner.frames == 1 and runner.bytes == len(screen.sent[-1])
+
+
+def test_region_unconfirmed_timeout_invalidates_both_ur_paths() -> None:
     from types import SimpleNamespace
     from PIL import Image, ImageDraw
 
@@ -384,16 +758,16 @@ def test_region_unconfirmed_timeout_returns_false_for_both_ur_paths() -> None:
     base.info["neos_media_key"] = ("k", 0)
     meter.info["neos_media_key"] = ("k", 1)
 
-    assert r._show(base, None) is True
-    # 1) Normal UR path: unconfirmed timeout (shown=False, hidden=False, status=None) must return False.
+    assert r._show(base, None) is base
+    # A timeout on either a fresh or cached region invalidates the comparison canvas.
     screen.region_shown = False
-    assert r._show(meter, base) is False
+    assert r._show(meter, base) is None
 
-    # 2) Populate cached-media UR entry on a confirmed pass, then verify cached UR also returns False on shown=False.
+    # Populate the media cache on a confirmed pass, then retry from cache.
     screen.region_shown = True
-    assert r._show(meter, base) is True
+    assert r._show(meter, base) is meter
     screen.region_shown = False
-    assert r._show(meter, base) is False
+    assert r._show(meter, base) is None
 
 
 
@@ -423,6 +797,7 @@ def test_sender_sends_the_newest_frame_and_survives_errors(monkeypatch) -> None:
     class Runner:
         log = staticmethod(lambda *_: None)
         _still_on = staticmethod(lambda page: True)
+        _cache_blocked = False
         def _show(self, frame, previous):  # noqa: ANN001, ANN201
             entered.set()
             gate.wait(2)
@@ -430,7 +805,7 @@ def test_sender_sends_the_newest_frame_and_survives_errors(monkeypatch) -> None:
                 rejected.set()
                 raise FrameRejected(3)
             shown.append((frame.getpixel((0, 0))[0], previous is None))
-            return True
+            return frame
         def _upload_cache(self, page, jpeg):  # noqa: ANN001, ANN201
             shown.append(("cache", page))
 
@@ -467,7 +842,7 @@ def test_sender_drops_frames_of_a_page_the_knob_left() -> None:
             return page is None or page == self.page
         def _show(self, frame, previous):  # noqa: ANN001, ANN201
             sent.append(frame.getpixel((0, 0))[0])
-            return True
+            return frame
 
     r = Runner(); sender = _Sender(r); sender.start()
     sender.post(Image.new("RGB", (4, 4), (10, 10, 10)), True, 1)
@@ -481,19 +856,111 @@ def test_sender_drops_frames_of_a_page_the_knob_left() -> None:
     assert sent == [10, 30] and sender.shown is not None
 
 
+def test_adaptive_fps_probes_the_slower_stage_and_keeps_headroom() -> None:
+    from neos75screen.live.pacing import AdaptiveFPS
+
+    for render_s, send_s in [(0.020, 0.044), (0.044, 0.020)]:
+        rate = AdaptiveFPS(12, 30)
+        for _ in range(6):
+            for i in range(12):
+                rate.observe(render_s, 0.100 if i in (0, 9) else send_s, False)
+        assert rate.fps == 19  # floor(0.85 / 0.044), including two isolated clock ticks
+        for _ in range(12):
+            rate.observe(0.025, 0.049, False)
+        assert rate.fps == 19  # still sustainable, no shuffling near the threshold
+        for _ in range(12):
+            rate.observe(0.025, 0.070, False)
+        assert rate.fps == 15
+        for _ in range(120):
+            rate.observe(0.010, 0.010, False)
+        assert rate.fps == 30
+        rate.observe(0.020, 0.020, True)
+        assert rate.fps == 30
+        rate.observe(0.020, 0.020, True)
+        assert rate.fps == 24
+        for _ in range(120):
+            rate.observe(0.010, 0.300, False)
+        assert rate.fps == 3
+
+
+def test_adaptive_fps_recovers_fractional_rates_without_hunting() -> None:
+    from neos75screen.live.pacing import AdaptiveFPS
+
+    rate = AdaptiveFPS(1, 30)
+    for cost, expected in [(0.500, 1.7), (0.300, 2.8), (0.283, 3.0), (0.284, 3.0), (0.300, 3.0)]:
+        for _ in range(12):
+            rate.observe(0.020, cost, False)
+        assert rate.fps == expected
+
+    rate = AdaptiveFPS(2, 30)
+    rate.back_off()
+    assert rate.fps == 1.6  # a 20% reduction, not a drop straight to the 1 fps floor
+
+
+def test_adaptive_sender_counts_whole_updates_and_ignores_cache_stalls(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from PIL import Image
+    from neos75screen.live import runner as R
+
+    screen = _RegionScreen()
+    runner = WidgetRunner(["tape.html"], screen=screen, log=lambda *_: None)
+    sender = R._Sender(runner)
+    rate = R.AdaptiveFPS(12, 30)
+    now = 0.0
+    monkeypatch.setattr(R, "time", SimpleNamespace(perf_counter=lambda: now))
+    samples = []
+    monkeypatch.setattr(rate, "observe", lambda *args: samples.append(args))
+
+    def send_region(*args):  # noqa: ANN002, ANN202
+        nonlocal now
+        now += 0.025
+        return SimpleNamespace(shown=True)
+
+    monkeypatch.setattr(screen, "show_region", send_region)
+    blank = Image.new("RGB", (480, 360))
+    moved = blank.copy()
+    for x in (144, 336):
+        moved.putpixel((x, 160), (255, 255, 255))
+
+    def upload(*args) -> None:  # noqa: ANN002
+        nonlocal now
+        now += 0.300
+        sender.post(blank, False, pacing=rate)
+        sender.post(moved, False, pacing=rate, render_s=0.020)
+
+    monkeypatch.setattr(runner, "_upload_cache", upload)
+    sender.start()
+    try:
+        sender.post(blank, True, pacing=rate)
+        _wait_until(lambda: sender.shown is blank)
+        sender.cache(1, b"cache")
+        _wait_until(lambda: sender.shown is moved)
+        assert runner.regions == 2 and len(samples) == 1
+        render_s, send_s, replaced = samples[0]
+        assert render_s == 0.020 and abs(send_s - 0.050) < 1e-6 and not replaced
+        monkeypatch.setattr(screen, "show_region", lambda *_: SimpleNamespace(shown=False))
+        sender.post(blank, False, pacing=rate)
+        _wait_until(lambda: sender.shown is None)
+        assert rate.fps < 12 and len(samples) == 1
+    finally:
+        sender.stop()
+
 
 class _Tab:
     """A browser tab with a picture that only changes when told to; counts renders."""
 
-    def __init__(self, audio: bool, fps: float = 12) -> None:
+    def __init__(self, audio: bool, fps: float = 12, max_fps: float = 0) -> None:
         import io
         from PIL import Image
         self.audio, self.fps, self.shots, self.color = audio, fps, 0, (10, 10, 10)
+        self.max_fps = max_fps
         self._io, self._image = io, Image
 
     def evaluate(self, function: str, arg: object = None) -> object:
         if "dataset.fps" in function:
             return self.fps
+        if "dataset.maxFps" in function:
+            return self.max_fps
         if "'audio' in" in function:
             return self.audio
         return 0
@@ -506,6 +973,47 @@ class _Tab:
 
     def close(self) -> None:
         pass
+
+
+def test_live_pages_adapt_by_default_and_respect_author_limits(tmp_path) -> None:
+    from neos75screen.live.pacing import DEFAULT_FPS, MAX_FPS, AdaptiveFPS, page_rates
+
+    for invalid in (0, 1e-12, float("inf"), float("nan")):
+        assert page_rates(invalid, invalid) == (DEFAULT_FPS, MAX_FPS)
+    rate = AdaptiveFPS(DEFAULT_FPS, MAX_FPS)
+    for _ in range(400):
+        rate.observe(0.010, 0.008, False)
+    assert rate.fps == MAX_FPS > 30
+    for runner in [WidgetRunner(["a.html"], screen=_RegionScreen()),
+                   WidgetRunner(["a.html"], screen=_RegionScreen(region=False)),
+                   WidgetRunner(["a.html"], out_dir=tmp_path)]:
+        widget = runner.pages[0]
+        for fps, maximum, expected in [(12, 24, 24), (12, 60, 60), (12, 12, None), (0, 0, MAX_FPS)]:
+            runner._read_page_attrs(_Tab(False, fps, maximum), widget)
+            assert runner._fps.get(widget, DEFAULT_FPS) == 12
+            assert runner._max_fps.get(widget) == (expected if runner.screen else None)
+
+
+def test_idle_sampling_detects_restarted_loops_without_drifting_on_clocks() -> None:
+    from neos75screen.live.pacing import IdlePoll
+    from neos75screen.live.runner import MOTION_GAP_S
+
+    for fps in (1, 4, 6, 8):
+        idle = IdlePoll()
+        now, previous = 0.0, 0
+        changes = []
+        while now < 15:
+            # A clock ticking every second, or a 1 s loop that starts after a static intro.
+            picture = int(now) if fps == 1 else int(max(0, now - 3) * fps) % fps
+            changed = picture != previous
+            if changed:
+                changes.append(now)
+            previous = picture
+            now += idle.delay(now, 1.0, 1 / 12, changed)
+        if fps == 1:
+            assert changes == list(range(1, 15))
+        else:
+            assert any(b - a < MOTION_GAP_S and b < 6 for a, b in zip(changes, changes[1:]))
 
 
 def _run_with_stubs(monkeypatch, runner, tabs, seconds, *, idle_after: float = 0.3,  # noqa: ANN001, ANN202

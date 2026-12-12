@@ -32,7 +32,7 @@ from ..live import library, media_source, render
 
 SHARED = [library.ROOT / "design" / name for name in
           ("widgets/data.js", "widgets/coastlines.jpg", "neos/status.js", "neos/neos.css", "neos/music.js")]
-SETTLE_S = {"hifi_player": 2.5, "neos_hifi_player": 0.35, "neos_cassette": 0.35, "neos_cover": 0.35, "neos_media": 0.25}
+SETTLE_S = {"hifi_player": 2.5, "neos_hifi_player": 0.35, "neos_cover": 0.35, "neos_media": 0.25}
 REFRESH_S = 120            # a cached render older than this is served, then rendered again in the background
 IDLE_S = 60                # the preview browser (about 0.4 GB) closes after this long without work
 KEEP_S = 3 * 24 * 3600     # cached renders not touched for this long are deleted at start

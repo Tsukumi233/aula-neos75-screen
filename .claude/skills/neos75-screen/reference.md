@@ -26,6 +26,11 @@ wall-clock fields from `now`, and invokes `window.render()`. Before the first up
 | `kb_charging` | boolean | keyboard charging indicator |
 | `kb_link` | `1..3` BT, `4` 2.4G, `5` wired | active keyboard connection |
 | `page_label` | `"Page 9"` | slot label assigned by the runner in the knob cycle |
+| `frame` | `{active: true, dt_ms, inputs: [{knob, gesture}]}` | foreground update with elapsed milliseconds and any mapped gestures |
+
+In `render()`, advance animation and consume inputs only when `DATA.frame?.active`. The first frame and
+the first frame after resuming have `dt_ms: 0`. Cache updates have `active: false`. Previews and option
+redraws may have `frame: null`. Draw the current state in all cases.
 
 ---
 
@@ -33,12 +38,21 @@ wall-clock fields from `now`, and invokes `window.render()`. Before the first up
 
 | attribute | values | effect |
 |---|---|---|
-| `data-fps="N"` | `0.1..30` (default `1`) | target render rate; static pages auto-throttle to <=4 fps after 2 s unchanged |
+| `data-fps="N"` | optional starting rate | set by `neos75ctl new --fps N` |
+| `data-max-fps="N"` | optional upper limit | use the same value as `data-fps` for a fixed target |
+| `data-knob-input` | boolean attribute | receive mapped gestures in `DATA.frame.inputs` while the page is active |
 | `data-quality="N"` | `30..95` (default `88`) | per-page JPEG quality (higher for photos/gradients, lower for crisp flat text) |
 | `data-audio` | boolean attribute | enables system loopback audio capture (`lvl_l`, `lvl_r`, `spec`) while this page is visible |
 | `data-live-options` | boolean attribute | lets the runner hot-update `DATA.options` via `window.neos75SetOptions(opts)` without reloading the tab |
 | `data-status="off"` | `"off"` | disables drawing the stock battery/connection status bar overlay in `status.js` |
 | `data-pill="off"` or `"x,y"` | default `"21,20"` | hides or repositions the `Page N` pill drawn by `status.js` |
+
+With both FPS attributes omitted, live HTML pages start at 12 fps. The runner raises or lowers the rate
+based on measured render time and how quickly the device acknowledges frames. The software ceiling
+follows the firmware's 15 ms redraw interval. The LCD refresh rate is unmeasured.
+
+Knob input also requires the user to explicitly map each gesture to `page_input` (交给当前页面).
+Keep page navigation gestures available and never change bindings automatically.
 
 ---
 
@@ -61,7 +75,7 @@ identically to built-in Néos pages.
 <meta name="neos75:options" content='[{"key":"label","type":"text","label":"标题","default":"CPU"}]'>
 <link rel="stylesheet" href="../neos/neos.css">
 </head>
-<body data-status="off" data-fps="1">
+<body data-status="off">
 <img class="strip" src="../official/jpg/page5_bg.jpg">
 <div class="abs big" style="left:134px;top:116px;font-size:96px" id="v">--</div>
 <script src="../widgets/data.js"></script>
@@ -127,6 +141,7 @@ preview drawer:
 ```
 
 - Mark a `select` / `bool` option with `"quick": true`, or define multi-key presets in `neos75:variants`, to surface a one-click variant switcher directly below the desktop app's live screen (and support the `cycle_style` knob action).
+- Give independent features separate options. Each combination in `neos75:variants` should specify all the keys it controls. To preserve old links when splitting one option, add an `aliases` map to that option, e.g. `"aliases":{"stamp":{"cover":"1","tint":"0"}}`. The catalog and `data.js` expand old values, keeping explicit values of sibling options.
 - Read options inside `window.render()` via `DATA.options` (with `<body data-live-options>`) so style changes apply in place without tab reload:
   ```js
   const mode = DATA.options.mode || "compact";
@@ -143,7 +158,7 @@ preview drawer:
 
 - **Keep layout steady across live data**: Dynamic text can be empty (`""`), very long, or switch between Latin and CJK metrics, and live numbers change digit count (`0%` -> `100%`, `0.0` -> `123.4`). Give text slots explicit bounds/line-height (or independent positioning) so an empty line doesn't collapse and pull adjacent visuals out of place, and use fixed column widths + `font-variant-numeric: tabular-nums` where numbers shouldn't nudge neighboring columns. (Tip: if a recessed frame has moving children touching its edges, put inner bezel shadows on a `::after` overlay so children don't paint over the parent's `inset` shadow.)
 - **Design for idle and partial data**: Default previews populate full sample data, whereas live sessions often have `!DATA.has_media` (remember to reset progress/time/artist together rather than checking `DATA.dur` alone), `artist: ""`, `dur: 0`, or `null` sensors (`DATA.temp == null` — note `Math.round(null)` is `0`; `DATA.kb_battery == null`).
-- **Quiet idle frames & region updates**: Only changed 16x16 tiles are sent over USB HID. Keep backgrounds steady, confine high-FPS motion (10–20 fps) to localized areas, and avoid rewriting unchanged DOM/CSS on every tick (`widgetDOM.text / style / attr / markup` in `../widgets/data.js` handles this cleanly and prevents subpixel re-rasterization jitter on rotated elements).
+- **Keep backgrounds steady** so region updates can send just the changed 16x16 tiles. Use `widgetDOM.text / style / attr / markup` in `../widgets/data.js` to skip redundant DOM writes.
 - **Local `file://` & offline friendliness**: Pages load via `file://` URLs (avoid `fetch()` to local files due to CORS; use `<img>`, `<script>`, Canvas 2D, SVG, inline data, or `localStorage`). Prefer bundled or local `.woff2` fonts over remote CDNs so typography doesn't depend on network conditions, unless the user explicitly asks for online content.
 - **Live hot-reload**: Saving edits to a `.html` file currently in the knob cycle automatically reloads its tab in `neos75d` within ~1 s — no `restart` required.
 
@@ -157,4 +172,4 @@ preview drawer:
    - Everything fits cleanly inside 480x360, and structural elements stay well-aligned between populated, idle, and edge-case data.
    - No unintended overlap with the `Page N` pill (`21,20 80x25`) or status bar (`y < 88` on `full` layout).
    - `data-audio` is present if reading `spec` / `lvl_l` / `lvl_r`; `status.js` is loaded **after** the page's `<script>`.
-   - `data-fps` is only as high as needed; `data-quality` is set only if default 88 isn't ideal.
+   - Leave FPS attributes and `data-quality` unset unless the page needs a specific rate or JPEG quality.

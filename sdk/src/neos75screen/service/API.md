@@ -29,7 +29,7 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `DELETE /api/media/system` | | 卸载系统媒体信息，媒体源回退 Apple Music / Spotify，返回同一状态 |
 | `POST /api/render/bridge` | `{url, token, capabilities?}` | 注册桌面离屏渲染器，返回 `{ok}` |
 | `DELETE /api/render/bridge` | | 注销离屏渲染器，切回 CDP，返回 `{ok}` |
-| `GET /api/widgets` | | library: `[{name, title, description, group, options, variants, fps, status_bar, path, mtime}]` |
+| `GET /api/widgets` | | library `[{name, title, description, group, options, variants, fps, adaptive, max_fps?, status_bar, quality, path, mtime}]` |
 | `GET /api/pages` | | selection: `[{entry, name, options, label, position, title, known, variant_label}]` |
 | `PUT /api/pages` | `{pages: [entry, ...]}` | new selection (1..8 entries, validated, saved atomically) |
 | `POST /api/pages/add` | `{entry, position?}` | new selection (`position` 0-based, default end) |
@@ -84,6 +84,22 @@ VIA 增强模式在所选层改用专用 F 键，监听需要输入监控，拦�
 Entries: a widget name plus options as a query string, `neos_photo?src=D:/a.jpg&full=1` (spaces as `%20`).
 Labels: index 0 is "Page 7" (the stock pages are 1-6).
 
+页面可在 `neos75:options` 中分别声明独立开关，再用 `neos75:variants` 指定组合预设。
+选项的 `aliases` 可将旧值映射为一组选项。已保存的 `entry` 保持原样，`options` 和 `variant_label` 反映展开后的设置。
+显式指定的其他选项优先于旧值映射。
+
+`GET /api/widgets` 返回起始帧率 `fps`，布尔值 `adaptive` 表示是否自动调节帧率。HTML 页面默认从 12 fps 开始，
+根据实测的渲染耗时和传输确认耗时自动调节。软件按固件的 15 ms 重绘周期限速，LCD 实际刷新率未经测量。
+页面可用 `data-fps` 和 `data-max-fps` 分别指定初值和上限，两者相同即可固定目标帧率。
+仅当 `adaptive` 为真且页面设置的上限低于软件上限时，响应才包含 `max_fps`。
+
+前台页面仅在 `DATA.frame?.active` 为真时按 `dt_ms` 推进动画，首帧和恢复首帧的间隔为 0。
+切出页面时，服务保留键盘最后确认的完整画面作为翻页预览，包含已完成的局部更新。
+服务优先发送新页首帧，再上传离页快照。停留在原厂页期间会推迟上传。
+切歌、封面变化或页面修改会使相关快照失效。需要后台渲染预览时 `active` 为假，预览或选项重绘时 `DATA.frame` 可为 `null`。
+只有声明 `<body data-knob-input>` 且用户将手势映射为 `page_input`（交给当前页面）时，
+`DATA.frame.inputs` 才会收到对应的 `{knob, gesture}` 事件。页面不会自动改绑旋钮，请保留翻页手势。
+
 外部播放器或浏览器扩展应在切歌、暂停、拖动进度时上报，并在活跃期间至少每 15 秒内刷新一次。
 `title`、`artist` 至少提供一个，其余字段可省略。`pos` 和 `dur` 为非负秒数，时长未知时使用 0；`rate` 为可选播放倍速（默认 1）。
 `playing` 为布尔值，默认暂停。播放时服务按单调时钟与倍速推进进度。上报仅保存在内存里，
@@ -125,6 +141,7 @@ knob is on a stock page (nothing is sent then).
 | `knob_action` | `knob`, `gesture` (cw, ccw, press, hold_cw, hold_ccw), `action`: a mapped knob action ran |
 | `knobs` | `config`: the knob actions changed; VIA enable/restore also includes `via_enhanced` |
 | `keyboard` | as `status.keyboard` |
+| `frame` | `frame_version` after each successful screen update. Fetch the latest `/api/screen.jpg` once if several events arrive during a fetch. |
 | `tick` | `fps`, `frames`, `page_index`, `visible`, `frame_version` (sent when one changes, ≤ 1/s) |
 | `selection` | `pages` (also when the selection file was edited by someone else) |
 | `runner`, `device` | `state`, `error`, `error_code` (`STOCK_FIRMWARE`, `DEVICE_ABSENT`, `DEVICE_LOST`, `SCREEN_BOOTING`, `BROWSER_MISSING`, `BROWSER_FAILED`, `SCREEN_TIMEOUT`, `SCREEN_PROTOCOL`, `PAGE_CONFIG`, `UNKNOWN`) (+ `info` for device) |

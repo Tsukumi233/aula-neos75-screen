@@ -67,6 +67,7 @@ def test_parse_keys() -> None:
 def test_catalog_lists_every_action_and_gesture() -> None:
     cat = knobmap.catalog()
     assert [a["id"] for a in cat["actions"]] == list(knobmap.ACTIONS)
+    assert {"id": "page_input", "label": "交给当前页面", "group": "屏幕", "needs": None} in cat["actions"]
     assert [g["id"] for g in cat["gestures"]] == list(knobmap.GESTURES)
     assert cat["default"]["screen.cw"] == "下一页"
 
@@ -184,14 +185,14 @@ def wait_for(check, timeout: float = 2.0) -> None:  # noqa: ANN001
     assert check()
 
 
-def make_mapper(cfg: dict):  # noqa: ANN202
+def make_mapper(cfg: dict, **options):  # noqa: ANN003, ANN202
     FakeHook.made.clear()
     takeovers: list[bool] = []
     steps: list[int] = []
     done: queue.Queue = queue.Queue()
     sender = FakeSender()
     mapper = KnobMapper(cfg, set_takeover=takeovers.append, step_page=steps.append, on_action=done.put,
-                        sender=sender, hook_factory=FakeHook)
+                        sender=sender, hook_factory=FakeHook, **options)
     mapper.start()
     return mapper, takeovers, steps, done, sender
 
@@ -247,6 +248,80 @@ def test_mapper_runs_actions_from_the_hook_and_the_firmware() -> None:
         wait_for(lambda: done.qsize() == 4)
         assert sender.sent[-1] == ("wheel", 1, False, True)       # zoom in: ctrl + wheel
         assert takeovers == [True]                                # takeover stayed on (turns mapped)
+    finally:
+        mapper.stop()
+
+
+def test_page_input_only_forwards_bound_gestures_without_replaying_them() -> None:
+    received = []
+
+    def accept(knob: str, gesture: str) -> bool:
+        received.append((knob, gesture))
+        return True
+
+    cfg = config(screen_cw="page_input", volume_hold_ccw="page_input", volume_press="page_input")
+    mapper, takeovers, steps, done, sender = make_mapper(cfg, page_input=accept)
+    try:
+        wait_for(lambda: takeovers == [True])
+        hook = FakeHook.made[0]
+        mapper.screen_turn(1)
+        mapper.screen_turn(-1)  # unmapped direction still turns the page
+        hook.on_event("volume", knobpress.PRESS)
+        hook.on_event("volume", -1)
+        hook.on_event("volume", knobpress.RELEASE)
+        hook.on_event("volume", knobpress.PRESS)
+        hook.on_event("volume", knobpress.RELEASE)
+        mapper.configure({**cfg, "enabled": False})
+        mapper.screen_turn(1)  # late takeover event after disabling the mapping
+        assert [done.get(timeout=2) for _ in range(5)] == [
+            {"knob": "screen", "gesture": "cw", "action": "page_input"},
+            {"knob": "screen", "gesture": "ccw", "action": "page_prev"},
+            {"knob": "volume", "gesture": "hold_ccw", "action": "page_input"},
+            {"knob": "volume", "gesture": "press", "action": "page_input"},
+            {"knob": "screen", "gesture": "cw", "action": "page_next"},
+        ]
+        assert received == [("screen", "cw"), ("volume", "hold_ccw"), ("volume", "press")]
+        assert steps == [-1, 1] and not sender.sent
+    finally:
+        mapper.stop()
+
+
+@pytest.mark.parametrize("mode", ["absent", "declined", "error"])
+def test_unavailable_page_input_restores_stock_actions(mode: str) -> None:
+    def reject(knob: str, gesture: str) -> bool:
+        if mode == "error":
+            raise RuntimeError("page unavailable")
+        return False
+
+    cfg = config(screen_cw="page_input", screen_hold_ccw="page_input", volume_press="page_input")
+    mapper, takeovers, steps, done, sender = make_mapper(
+        cfg, page_input=None if mode == "absent" else reject, suppress_media=True)
+    try:
+        wait_for(lambda: takeovers == [True])
+        hook = FakeHook.made[0]
+        mapper.screen_turn(1)
+        hook.on_event("screen", knobpress.PRESS)
+        mapper.screen_turn(-1)
+        hook.on_event("screen", knobpress.RELEASE)
+        hook.on_event("volume", knobpress.PRESS)
+        assert [done.get(timeout=2)["action"] for _ in range(3)] == ["page_next", "page_prev", "mute"]
+        assert steps == [1, -1] and sender.sent == [("keys", (0xAD,))]
+    finally:
+        mapper.stop()
+
+
+def test_declined_page_input_does_not_duplicate_mac_stock_keys(monkeypatch) -> None:
+    monkeypatch.setattr(knobmap.sys, "platform", "darwin")
+    cfg = config(volume_cw="page_input", volume_ccw="page_input", screen_press="page_input")
+    mapper, _, _, done, sender = make_mapper(cfg, page_input=lambda *_: False, via_keys={"ccw": "f14"})
+    try:
+        wait_for(lambda: FakeHook.made)
+        hook = FakeHook.made[0]
+        hook.on_event("screen", knobpress.PRESS)
+        hook.on_event("volume", 1)
+        hook.on_event("volume", -1)  # only this turn replaced a stock key with a VIA sentinel
+        assert done.get(timeout=2) == {"knob": "volume", "gesture": "ccw", "action": "volume_down"}
+        assert sender.sent == [("keys", (0xAE,))]
     finally:
         mapper.stop()
 

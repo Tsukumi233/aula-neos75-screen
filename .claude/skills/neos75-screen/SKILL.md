@@ -60,7 +60,8 @@ neos75ctl new my_viz  --title "频谱"   --description "实时频谱" --layout b
 - `--layout strip` (default): Néos left strip (`page5_bg.jpg` at `19,18`, content area `x: 130..460`, `data-status="off"`, keeps `page-pill`).
 - `--layout full`: Néos full stock background (`page1_bg.jpg`..`page6_bg.jpg`), keeps the live stock status bar (battery + charging + BT/wired/2.4G dots) and `page-pill`.
 - `--layout blank`: Full-bleed 480x360 pure black canvas (`data-status="off" data-pill="off"`), ideal for full-screen visuals, photos, retro clocks, or custom dashboards.
-- `--fps N`: frame rate `0.1..30` (default `1`). `--audio`: adds `<body data-audio>` so live `lvl_l`, `lvl_r`, and 24-band `spec` capture runs while this page is shown.
+- `--fps N` sets the optional starting rate (`data-fps`). Omit it for automatic pacing from 12 fps.
+- `--audio` adds `<body data-audio>` so live `lvl_l`, `lvl_r`, and 24-band `spec` capture runs while this page is shown.
 - `--folder DIR` / `--force`: write to a custom folder or overwrite an existing file. (`custom new` is an alias.)
 
 ### 2.3 Edit the HTML (Rules & Craft)
@@ -71,7 +72,7 @@ Full data fields, exact pixel coordinates, all 3 skeletons, CSS classes, option 
 2. **Live data contract & clean states**: include `../widgets/data.js`, define `window.render = () => { ... }` reading `DATA.*`, and call `render()` once. Design intentional idle/missing states (`!DATA.has_media`, empty `artist`, `dur === 0`, `temp == null`, `kb_battery == null`), and skip redundant DOM writes when values haven't changed (`widgetDOM.*` helpers in `data.js`) so static scenes settle cleanly.
 3. **Offline-friendly fonts & assets**: prefer bundled local fonts (`MiSans` via `../neos/neos.css`, local `.woff2` under `../vendor/` or beside the page) and local assets so typography renders reliably offline, unless the user's page specifically pulls live web content.
 4. **Status bar & page pill**: include `../neos/status.js` **after** your inline `<script>`. Use `<body data-status="off">` when the background has no stock status bar, and `data-pill="off"` (or `data-pill="x,y"`) to hide/move the `Page N` pill.
-5. **Performance & bandwidth**: `<body data-fps="N">` (max `30`). The firmware transmits only changed 16x16 tiles (region frames), so localized animations (VU meters, reels, hands) run smoothly at 10–20 fps, while full-screen motion should stay low (1–5 fps). `<body data-quality="30..95">` tunes JPEG quality (default 88). Unchanged pages automatically throttle to <=4 fps until their pixels change.
+5. **Let the runner pace animation** using measured render and frame acknowledgement times. Omit both FPS attributes by default. Use `data-max-fps` to cap the rate or match it to `data-fps` for a fixed target. Advance animation by `DATA.frame.dt_ms` only when `DATA.frame?.active`. Keep motion local for 16x16 tile updates. `data-quality="30..95"` tunes JPEG quality (default 88).
 6. **App-configurable options & quick style variants**: declare `<meta name="neos75:title">`, `<meta name="neos75:description">`, `<meta name="neos75:options" content='[...]'>` (`text`, `number`, `file`, `select`, `bool`; set `"quick": true` on a style/mode option, or declare multi-option combo presets via `<meta name="neos75:variants" content='[{"label":"...","options":{...}}]'>`). Add `<body data-live-options>` and read `DATA.options` inside `window.render()` so clicking variants under the live screen (or triggering the `cycle_style` knob action) updates in place without reloading the tab.
 7. **Visual style**: default to the official Néos aesthetic unless the user asks for another style — build on `../official/jpg/` artwork and `../neos/neos.css` (`MiSans`, weights 200–400, classes `pill`, `track`, `big`, `lbl`, `dim`, `strip`, `chrome-text`), thin white typography, `#131419` hairline pills (`#3a3a3d`), and polished-metal hairlines. Read `neos_dir/*.html` for real examples before inventing styles; avoid generic neon/AI-slop gradients.
 8. **Live Hot-Reload**: editing any `.html` file that is already in the active knob cycle **automatically reloads on the live screen within ~1 s** — no `restart` needed!
@@ -131,9 +132,11 @@ neos75ctl knobs reset screen.cw --json             # omit target to reset all
 neos75ctl knobs off --json                         # or: on
 ```
 
-Actions: `default`, `none`, `page_next`, `page_prev`, `cycle_style`, `volume_up`, `volume_down`, `mute`, `play_pause`,
+Available actions include `default`, `none`, `page_next`, `page_prev`, `page_input`, `cycle_style`, `volume_up`, `volume_down`, `mute`, `play_pause`,
 `media_next`, `media_prev`, `scroll_up|down|left|right`, `zoom_in|out`, `keys`, `run`.
-(PC-side knob mapping is supported on Windows; screen-knob turns remap while the runner shows the screen.)
+
+Only foreground pages with `<body data-knob-input>` receive gestures the user explicitly maps to
+`page_input` (交给当前页面). Preserve page navigation and never rebind gestures automatically.
 
 ---
 

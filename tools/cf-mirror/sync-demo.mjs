@@ -61,9 +61,9 @@ function transformPageHtml(html) {
   return html
     .replace(/<link\s+rel="stylesheet"\s+href="\.\.\/vendor\/[^"]+">\s*/g, "")
     .replace(/\.\.\/official\/jpg\/(page[1-6]_bg)\.jpg/g, "/demo/art/$1.svg")
-    .replace(/href="neos\.css"/g, 'href="/demo/neos/neos.css"')
-    .replace(/src="status\.js"/g, 'src="/demo/neos/status.js"')
-    .replace(/src="music\.js"/g, 'src="/demo/neos/music.js"')
+    .replace(/href="(?:\.\.\/neos\/)?neos\.css"/g, 'href="/demo/neos/neos.css"')
+    .replace(/src="(?:\.\.\/neos\/)?status\.js"/g, 'src="/demo/neos/status.js"')
+    .replace(/src="(?:\.\.\/neos\/)?music\.js"/g, 'src="/demo/neos/music.js"')
     .replace(/src="\.\.\/widgets\/data\.js"/g, 'src="/demo/widgets/data.js"')
     .replace(/src="\.\.\/widgets\/cassette_deck\.js"/g, 'src="/demo/widgets/cassette_deck.js"')
     .replace(/href="\.\.\/widgets\/third_party\/cassette\.css"/g, 'href="/demo/widgets/third_party/cassette.css"')

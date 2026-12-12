@@ -57,7 +57,7 @@ class Settings:
     """Service settings (`settings.json`); unknown keys are ignored, missing keys take the defaults."""
 
     run_on_start: bool = True          # start the widget runner when the service starts
-    interval: float = 1.0              # seconds between frames for pages without `data-fps`
+    interval: float = 1.0              # idle polling interval for pages without `data-fps`
     quality: int = 88                  # JPEG quality of the frames sent to the screen
     extra_dirs: list[str] = field(default_factory=list)   # more widget folders (shown in the library)
 

@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlencode
 
 from ..live import library
+from ..live.pacing import MAX_FPS, page_rates
 
 _PHOTO_EXT = ["jpg", "jpeg", "png", "webp", "gif", "svg", "bmp"]
 _MEDIA_EXT = ["gif", "webp", "apng", "png", "mp4", "webm", "mov", "m4v", "mkv", "avi", "ogv", "jpg", "jpeg", "bmp", "svg"]
@@ -50,14 +51,6 @@ BUILTIN: dict[str, dict] = {
         ],
     },
     "neos_nixie": {"title": "数码管时钟", "description": "玻璃舱里的段码时钟，银蓝色辉光"},
-    "neos_cassette": {
-        "title": "磁带",
-        "description": "实体磁带铺满屏幕：手写标签、封面贴纸与配色联动、带轴随播放转动",
-        "options": [
-            {"key": "cover", "type": "select", "label": "封面样式", "quick": True, "default": "theme",
-             "choices": [["theme", "彩带联动"], ["stamp", "角标贴纸"], ["off", "原版"]]},
-        ],
-    },
     "neos_cover": {
         "title": "沉浸封面",
         "description": "大封套或黑胶唱盘居中展示，背景随专辑封面变色",
@@ -96,11 +89,12 @@ BUILTIN: dict[str, dict] = {
     "hifi_player": {"title": "经典 · Webamp", "description": "Webamp 播放器与皮肤",
                     "options": [{"key": "skin", "type": "text", "label": "皮肤（.wsz 路径或 URL）"}]},
     "retro_clock": {"title": "经典 · 辉光管座钟", "description": "复古辉光管时钟"},
-    "retro_player": {"title": "经典 · 磁带播放", "description": "复古磁带播放器"},
 }
 
 _META = re.compile(r"<meta\s+name=[\"']neos75:(title|description|options|variants)[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
-_FPS = re.compile(r"<body[^>]*\bdata-fps=[\"']?([0-9.]+)", re.I)
+_FPS_VALUE = r"""\s*=\s*["']?([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?=["'\s>])"""
+_FPS = re.compile(r"<body\b[^>]*\sdata-fps" + _FPS_VALUE, re.I)
+_MAX_FPS = re.compile(r"<body\b[^>]*\sdata-max-fps" + _FPS_VALUE, re.I)
 _QUALITY = re.compile(r"<body[^>]*\bdata-quality=[\"']?([0-9]+)", re.I)
 _STATUS_OFF = re.compile(r"<body[^>]*\bdata-status=[\"']?off", re.I)
 _TITLE = re.compile(r"<title>([^<]+)</title>", re.I)
@@ -196,10 +190,26 @@ def _option_default(opt: dict) -> str:
 
 
 def _effective_option(key: str, current: dict[str, str], opt_by_key: dict[str, dict]) -> str:
-    if key in current:
+    if key in current and current[key] not in ("", None):
         return str(current[key])
     opt = opt_by_key.get(key)
     return _option_default(opt) if opt is not None else ""
+
+
+def _expand_aliases(options: dict[str, str], widget_info: dict) -> dict[str, str]:
+    """Expand old option values declared by a page. Explicit sibling options take precedence."""
+    expanded = dict(options)
+    for opt in widget_info.get("options") or []:
+        aliases = opt.get("aliases")
+        key = opt.get("key")
+        if not isinstance(aliases, dict) or key not in options:
+            continue
+        alias = aliases.get(options[key])
+        if isinstance(alias, dict):
+            for k, value in alias.items():
+                if k == key or k not in options:
+                    expanded[k] = str(value)
+    return expanded
 
 
 def active_variant_index(options: dict[str, str], widget_info: dict) -> int | None:
@@ -207,10 +217,12 @@ def active_variant_index(options: dict[str, str], widget_info: dict) -> int | No
     variants = widget_info.get("variants") or []
     if not variants:
         return None
+    options = _expand_aliases(options, widget_info)
     opt_by_key = {o["key"]: o for o in (widget_info.get("options") or []) if isinstance(o, dict) and "key" in o}
     for idx, variant in enumerate(variants):
         vopts = variant.get("options") or {}
-        if vopts and all(_effective_option(k, options, opt_by_key) == str(v) for k, v in vopts.items()):
+        if vopts and all(_effective_option(k, options, opt_by_key) == _effective_option(k, vopts, opt_by_key)
+                         for k in vopts):
             return idx
     return None
 
@@ -225,7 +237,7 @@ def active_variant_label(options: dict[str, str], widget_info: dict) -> str | No
 def apply_variant(entry: str, variant: dict, widget_info: dict) -> str:
     """Merge a variant's options into `entry`, omitting default values to keep entries canonical."""
     name, current = split(entry)
-    merged = dict(current)
+    merged = _expand_aliases(current, widget_info)
     opt_by_key = {o["key"]: o for o in (widget_info.get("options") or []) if isinstance(o, dict) and "key" in o}
     for key, value in (variant.get("options") or {}).items():
         val = "" if value is None else str(value)
@@ -324,7 +336,8 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
     if "title" not in info:
         match = _TITLE.search(head)
         info["title"] = match.group(1).strip() if match else name
-    fps = _FPS.search(head)
+    fps, maximum = _FPS.search(head), _MAX_FPS.search(head)
+    start, limit = page_rates(float(fps.group(1)) if fps else 0, float(maximum.group(1)) if maximum else 0)
     options_list = info.get("options", [])
     variants_list = resolve_variants(options_list, info.get("variants"))
     entry = {
@@ -334,12 +347,15 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
         "group": _group(path, dirs),
         "options": options_list,
         "variants": variants_list,
-        "fps": float(fps.group(1)) if fps else 1.0,
+        "fps": start,
+        "adaptive": start < limit,
         "status_bar": not _STATUS_OFF.search(head),
         "quality": int(q.group(1)) if (q := _QUALITY.search(head)) else None,
         "path": str(path),
         "mtime": st.st_mtime if st is not None else 0,
     }
+    if start < limit < MAX_FPS:
+        entry["max_fps"] = limit
     if st is not None:
         _DESCRIBE_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, dict(entry))
     return entry
@@ -375,6 +391,8 @@ def selection(entries: Sequence[str], dirs: Sequence[Path] = ()) -> list[dict]:
         info = describe(name, path, dirs) if path else None
         title = info["title"] if info else name
         variant_label = active_variant_label(options, info) if info else None
+        if info:
+            options = _expand_aliases(options, info)
         out.append({"entry": entry, "name": name, "options": options, "label": library.page_label(i),
                     "position": library.STOCK_PAGES + 1 + i, "title": title, "known": path is not None,
                     "variant_label": variant_label})

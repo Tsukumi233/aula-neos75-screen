@@ -49,6 +49,7 @@ ACTIONS: dict[str, tuple[str, str, str | None]] = {
     "page_next": ("屏幕下一页", "屏幕", None),
     "page_prev": ("屏幕上一页", "屏幕", None),
     "cycle_style": ("切换当前页样式", "屏幕", None),
+    "page_input": ("交给当前页面", "屏幕", None),
     "volume_up": ("音量 +", "音量与媒体", None),
     "volume_down": ("音量 −", "音量与媒体", None),
     "mute": ("静音", "音量与媒体", None),
@@ -433,12 +434,15 @@ class KnobMapper:
     """Runs a configuration: owns the keyboard hook (when needed) and a worker thread that does the actions.
 
     `set_takeover(on)` is called (on the worker thread) whenever the screen firmware's takeover should change;
-    `step_page(direction)` steps the screen pages from the PC; `on_action(dict)` reports what was done. Feed
+    `step_page(direction)` steps the screen pages from the PC. For an explicit `page_input` binding,
+    `page_input(knob, gesture)` returns True if the page accepted the input, otherwise the knob keeps its
+    stock function. `on_action(dict)` reports what was done. Feed
     screen-knob turns the firmware reported under takeover to `screen_turn`."""
 
     def __init__(self, config: dict | None = None, *, set_takeover: Callable[[bool], None] | None = None,
                  step_page: Callable[[int], None] | None = None,
                  cycle_style: Callable[[], None] | None = None,
+                 page_input: Callable[[str, str], bool] | None = None,
                  on_action: Callable[[dict], None] | None = None,
                  log: Callable[[str], None] | None = None, sender=None, hook_factory=None,
                  via_keys: dict[str, str] | None = None, suppress_media: bool = False,
@@ -453,6 +457,7 @@ class KnobMapper:
         self._set_takeover = set_takeover or (lambda on: None)
         self._step_page = step_page or (lambda direction: None)
         self._cycle_style = cycle_style or (lambda: None)
+        self._page_input = page_input
         self._on_action = on_action or (lambda info: None)
         self._log = log or (lambda message: None)
         self.pc_input = PC_INPUT_SUPPORTED or (sender is not None and hook_factory is not None)
@@ -578,7 +583,7 @@ class KnobMapper:
                     finally:
                         arg.set()
                 elif kind == "screen_turn":
-                    self._do(self.machine.turn("screen", arg))
+                    self._do(self.machine.turn("screen", arg), STOCK["screen", arg])
                 elif kind == "reset":
                     try:
                         self._clear_held()
@@ -601,10 +606,8 @@ class KnobMapper:
                     else:
                         actions = self.machine.turn(knob, value)
                     self._sync_takeover()
-                    if self._mac and self._stock_passes(knob, value):
-                        stock = STOCK[knob, 0 if value == knobpress.RELEASE else value]
-                        actions = [action for action in actions if action.kind != stock]
-                    self._do(actions)
+                    stock = STOCK[knob, 0 if value == knobpress.RELEASE else value]
+                    self._do(actions, stock, stock_passes=self._mac and self._stock_passes(knob, value))
             except Exception as exc:  # noqa: BLE001 - one bad action must not end the worker
                 self._log(f"knob action failed: {exc!r}")
 
@@ -675,11 +678,24 @@ class KnobMapper:
                 self._log(f"screen knob not taken over: {exc}")
             self._takeover_error = str(exc) if want else self._takeover_error
 
-    def _do(self, actions: list[Action]) -> None:
+    def _send_page_input(self, action: Action) -> bool:
+        if self._page_input is None:
+            return False
+        try:
+            return self._page_input(action.knob, action.gesture)
+        except Exception as exc:  # noqa: BLE001 - a broken page must not trap the screen knob
+            self._log(f"page input failed: {exc!r}")
+            return False
+
+    def _do(self, actions: list[Action], stock: str, *, stock_passes: bool = False) -> None:
         for action in actions:
+            if action.kind == "page_input" and not self._send_page_input(action):
+                action = Action(stock, knob=action.knob, gesture=action.gesture)
+            if stock_passes and action.kind == stock:
+                continue  # the original action already reached macOS, including a declined page input
             if action.kind in ("page_next", "page_prev", "cycle_style"):
                 perform(action, None, self._step_page, self._cycle_style)
-            else:
+            elif action.kind != "page_input":
                 if self._sender is None:
                     self._sender = knob_mac.MacInputSender() if self._mac else InputSender()
                 perform(action, self._sender, self._step_page, self._cycle_style)

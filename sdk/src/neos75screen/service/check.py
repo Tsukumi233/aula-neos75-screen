@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..live import cdp, library, render
+from ..live.pacing import MAX_FPS, MIN_FPS
 from . import catalog
 
 TEMPLATE = Path(__file__).parent / "templates" / "page.html"
@@ -99,8 +100,8 @@ def new_page(name: str, title: str, description: str = "", folder: Path | None =
         raise ValueError("name: letters, digits, '_' or '-', starting with a letter")
     if layout not in LAYOUTS:
         raise ValueError(f"layout must be one of: {', '.join(LAYOUTS)}")
-    if fps is not None and not 0.1 <= fps <= 30:
-        raise ValueError("fps must be between 0.1 and 30")
+    if fps is not None and not MIN_FPS <= fps <= MAX_FPS:
+        raise ValueError(f"fps must be between {MIN_FPS} and {MAX_FPS:.2f}")
     folder = folder or library.CUSTOM_DIR
     path = folder / f"{name}.html"
     if path.exists() and not force:
@@ -108,17 +109,14 @@ def new_page(name: str, title: str, description: str = "", folder: Path | None =
     existing = library.widgets()
     if name in existing and existing[name] != path.resolve():
         raise ValueError(f"a widget named {name!r} already exists: {existing[name]}")
-    fps_val = f"{fps:g}" if fps is not None else "1"
-    extra_attrs = f' data-fps="{fps_val}"' + (" data-audio" if audio else "")
+    extra_attrs = (f' data-fps="{fps:g}"' if fps is not None else "") + (" data-audio" if audio else "")
     if layout == "strip":
         html = TEMPLATE.read_text(encoding="utf-8")
-        if fps is not None or audio:
-            html = html.replace('<body data-status="off" data-fps="1">',
-                                f'<body data-status="off"{extra_attrs}>', 1)
     elif layout == "full":
-        html = _FULL_TEMPLATE.replace("{{BODY_ATTRS}}", extra_attrs)
+        html = _FULL_TEMPLATE
     else:
-        html = _BLANK_TEMPLATE.replace("{{BODY_ATTRS}}", extra_attrs)
+        html = _BLANK_TEMPLATE
+    html = html.replace("{{BODY_ATTRS}}", extra_attrs)
     html = html.replace("{{TITLE}}", _attr(title)).replace("{{DESCRIPTION}}", _attr(description))
     folder.mkdir(parents=True, exist_ok=True)
     path.write_text(html, encoding="utf-8")
@@ -268,7 +266,8 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
             for src in broken_imgs:
                 problems.append(f"broken image: {src}")
             body_info = page.evaluate(
-                "() => ({fps: document.body.dataset.fps || null, quality: document.body.dataset.quality || null, "
+                "() => ({fps: document.body.dataset.fps || null, max_fps: document.body.dataset.maxFps || null, "
+                "quality: document.body.dataset.quality || null, "
                 "audio: 'audio' in document.body.dataset, status: document.body.dataset.status || 'on', "
                 "pill: document.body.dataset.pill || '21,20'})"
             ) or {}

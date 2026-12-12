@@ -31,9 +31,16 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
 - `neos75 pages --list`: the library; `neos75 pages a b c`: select (at most 8, Page 7 onwards); a running
   `neos75 widgets` follows the change within a second, no restart, no flashing.
 - Options per entry as a query string, e.g. `neos_photo?src=D:/pictures/a.jpg&full=1`.
-- `<body data-fps="20">`: frames per second the page wants (default 1). With region-frame firmware only the
-  changed 16x16 tiles are sent, so small moving parts (level meters, reels) run at 10-20 fps. A page whose
-  picture stays the same for 2 s is rendered only 4 times a second until it changes again.
+- Live HTML pages start at 12 fps by default. The runner adjusts the rate up or down based on rendering
+  and frame acknowledgement times. The software limit follows the firmware's 15 ms redraw interval.
+  The LCD refresh rate is unmeasured.
+- Optional `<body>` attributes `data-fps` and `data-max-fps` set the starting rate and ceiling. Set both
+  to the same value for a fixed target. After 2 s without sustained motion the runner polls less often,
+  with extra samples to detect an animation starting again.
+- Advance animation by `DATA.frame.dt_ms` only when `DATA.frame?.active`. The first frame on entry or resume
+  has zero elapsed time. Cache updates are inactive. Previews and option redraws may have a null frame.
+- With `<body data-knob-input>`, the active page receives `{knob, gesture}` events in `DATA.frame.inputs`
+  only for gestures the user maps to `page_input`. Keep page navigation available and leave bindings to the user.
 - `<body data-audio>`: the page reads `spec` / `lvl_l` / `lvl_r`; the audio loopback capture runs only while
   such a page is on the screen.
 
@@ -43,8 +50,8 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
 | `neos_hifi_meters` | stock page 6 | CPU/GPU VU meters, memory/temp/disk/net faders |
 | `neos_hifi_player` | left strip | 84×84 封面替换左侧圆环（`cover=0` 关闭），右侧保留完整的曲目信息区、24 段实时频谱、进度与播放控制 |
 | `neos_nixie` | stock page 2 | millennium segment clock in the glass capsule, silver-blue glow |
-| `neos_cassette` | whole screen, no pill | 手写标签、70×70 封面贴纸，可让色带与带轴跟随封面主色（`cover=theme\|stamp\|off`） |
-| `neos_cover` | whole screen, page pill | 居中的 252×252 大封套或黑胶唱盘（`style=stage\|platter`），静态模糊背景与 16 段迷你频谱，暂停时显示时间读数 |
+| `neos_cassette` | whole screen, no pill | 显示封面与封面取色默认都开启。`cover=0` 隐藏贴纸，`tint=0` 保留原色，两项可以组合 |
+| `neos_cover` | whole screen, page pill | 居中的 252×252 大封套或黑胶唱盘（`style=stage\|platter`），暂停时显示时间读数。仅大封套播放时显示 16 段迷你频谱 |
 | `neos_photo` | left strip or `full=1` | your picture (`src=`), like the stock custom-image page |
 
 四个音乐页通过 `music.js` 复用当前封面。用 `?artwork=none` 预览缺图状态时，正在播放、Hi-Fi 播放器和磁带会收起封面，恢复原版布局。沉浸封面会显示一张没有贴标的黑胶唱片。

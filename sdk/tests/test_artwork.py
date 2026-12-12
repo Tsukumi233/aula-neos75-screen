@@ -261,7 +261,9 @@ def test_catalog_variants_explicit_quick_and_inferred(tmp_path):
     assert [v["label"] for v in by_name["neos_player"]["variants"]] == ["半出黑胶", "精装方封", "原版"]
     assert catalog.active_variant_label({}, by_name["neos_player"]) == "半出黑胶"
     assert [v["label"] for v in by_name["neos_hifi_player"]["variants"]] == ["显示封面", "原版"]
-    assert [v["label"] for v in by_name["neos_cassette"]["variants"]] == ["彩带联动", "角标贴纸", "原版"]
+    tape = by_name["neos_cassette"]
+    assert [(o["type"], o["label"]) for o in tape["options"]] == [("bool", "显示封面"), ("bool", "封面取色")]
+    assert [v["label"] for v in tape["variants"]] == ["封面＋取色", "仅封面", "仅取色", "原版"]
     assert [v["label"] for v in by_name["neos_cover"]["variants"]] == ["大封套", "黑胶唱盘"]
     # Complex multi-option media page stays clean (no unrequested variants).
     assert by_name["neos_media"]["variants"] == []
@@ -297,6 +299,23 @@ def test_catalog_variants_explicit_quick_and_inferred(tmp_path):
     assert cycled2 == ("neos_player?cover=off", "原版")
     cycled3 = catalog.cycle_entry_variant("neos_player?cover=off")
     assert cycled3 == ("neos_player", "半出黑胶")
+
+
+def test_cassette_presets_cycle_and_expand_old_options():
+    entry = "neos_cassette"
+    for expected, label in (("?tint=0", "仅封面"), ("?cover=0", "仅取色"),
+                            ("?cover=0&tint=0", "原版"), ("", "封面＋取色")):
+        assert catalog.cycle_entry_variant(entry) == ("neos_cassette" + expected, label)
+        entry = "neos_cassette" + expected
+        assert catalog.selection([entry])[0]["variant_label"] == label
+    for legacy, cover, tint, label in (("theme", "1", "1", "封面＋取色"), ("stamp", "1", "0", "仅封面"),
+                                        ("off", "0", "0", "原版"), ("off&tint=1", "0", "1", "仅取色")):
+        old = "neos_cassette?cover=" + legacy
+        page = catalog.selection([old])[0]
+        assert page["entry"] == old and page["options"] == {"cover": cover, "tint": tint}
+        assert page["variant_label"] == label
+    assert catalog.cycle_entry_variant("neos_cassette?cover=stamp&label=A") == ("neos_cassette?cover=0&label=A", "仅取色")
+    assert catalog.selection(["neos_player?cover=off"])[0]["options"] == {"cover": "off"}
 
 
 def test_runner_incremental_artwork_and_inplace_option_hotswap(monkeypatch, tmp_path):

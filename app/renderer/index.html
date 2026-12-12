@@ -364,8 +364,9 @@
         </section>
 
         <section class="panel narrow-panel" id="s-advanced" hidden>
-          <div class="setting"><div><div>默认刷新间隔（秒）</div><div class="dim">未指定帧率页面的发送间隔</div></div>
-            <input class="field narrow" type="number" id="s-interval" min="0.1" max="60" step="0.1"></div>
+          <div class="setting"><div><label class="setting-label" for="s-interval">低频刷新间隔（秒）</label>
+            <div class="dim" id="s-interval-desc">未指定帧率的页面在画面静止或变化较少时使用</div></div>
+            <input class="field narrow" type="number" id="s-interval" aria-describedby="s-interval-desc" min="0.1" max="60" step="0.1"></div>
           <div class="setting"><div><div>屏幕画质</div><div class="dim">JPEG 压缩质量（30–95）</div></div>
             <input class="field narrow" type="number" id="s-quality" min="30" max="95" step="1"></div>
           <div class="setting col"><div><div>额外页面文件夹</div><div class="dim">此目录中的 .html 也会显示在页面库</div></div>

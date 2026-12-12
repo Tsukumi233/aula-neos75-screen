@@ -1,10 +1,29 @@
 // Widget data. Defaults are sample values (overridable with URL parameters for previews); the live runner
 // calls window.neos75Update({...}) with real values, which re-renders through window.render().
 const Q = new URLSearchParams(location.search);
+// The same option aliases are used by the catalog, standalone previews and in-place edits.
+function pageOptions(values) {
+  const opts = { ...values };
+  const raw = document.querySelector('meta[name="neos75:options"]')?.content;
+  if (!raw?.includes('"aliases"')) return opts;
+  let schema;
+  try { schema = JSON.parse(raw); } catch { return opts; }
+  if (!Array.isArray(schema)) return opts;
+  for (const opt of schema) {
+    if (!opt?.aliases || !Object.hasOwn(values, opt.key)) continue;
+    const alias = opt.aliases[values[opt.key]];
+    if (!alias || typeof alias !== "object" || Array.isArray(alias)) continue;
+    for (const [key, value] of Object.entries(alias)) {
+      if (key === opt.key || !Object.hasOwn(values, key)) opts[key] = String(value);
+    }
+  }
+  return opts;
+}
 // Offline artwork for "Aerial Cartography — Coastlines". Resolve beside the script, also for custom pages.
 const SAMPLE_ARTWORK = new URL("coastlines.jpg", document.currentScript.src).href;
 const _initialArt = Q.get("artwork") === "none" ? "" : (Q.get("artwork") || SAMPLE_ARTWORK);
 const DATA = {
+  frame: null,  // live page time and explicitly mapped knob gestures, valid for this update only
   time: Q.get("time") || "10:42:18",
   weekday: Q.get("weekday") || "Saturday", day: Q.get("day") || "07", month: Q.get("month") || "November",
   year: Q.get("year") || "2026",
@@ -17,7 +36,7 @@ const DATA = {
   artwork: _initialArt, artwork_id: _initialArt ? "sample-coast" : "",
   artwork_color: Q.get("artwork_color") || (_initialArt ? "#3e77cc" : ""),
   // Live-updatable page query options (`neos75SetOptions` updates this in place without reloading the tab).
-  options: Object.fromEntries(Q.entries()),
+  options: pageOptions(Object.fromEntries(Q.entries())),
   // keyboard status bar (neos/status.js); live: Screen.keyboard(), null battery = not reported
   kb_battery: Q.get("kb_battery") === "none" ? null : +(Q.get("kb_battery") || 86),
   kb_charging: Q.get("kb_charging") === "1", kb_link: +(Q.get("kb_link") || 4),
@@ -95,7 +114,8 @@ async function _flushPendingImages() {
   await Promise.race([Promise.allSettled(batch), new Promise(r => setTimeout(r, 250))]);
 }
 window.neos75SetOptions = async opts => {
-  const clean = opts && typeof opts === "object" ? { ...opts } : {};
+  DATA.frame = null;
+  const clean = pageOptions(opts && typeof opts === "object" ? opts : {});
   DATA.options = clean;
   try {
     const params = new URLSearchParams(clean);
@@ -109,6 +129,7 @@ window.neos75SetOptions = async opts => {
 };
 window.neos75Update = async d => {
   Object.assign(DATA, d);
+  DATA.frame = d.frame ?? null;
   if (!DATA.has_media) {
     Object.assign(DATA, {playing: false, artist: "", title: "", album: "", app: "", pos: 0, dur: 0,
                          artwork: "", artwork_id: "", artwork_color: ""});

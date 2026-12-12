@@ -35,7 +35,7 @@
   background: rgba(255,255,255,.05); color: #d8dce3; font-size: 10.5px; letter-spacing: .04em;
 }
 .empty .hint { color: #7e838d; font-size: 11px; }
-</style></head><body data-status="off" data-fps="20">
+</style></head><body data-status="off" data-fps="20" data-max-fps="20">
 <script>
 const P = new URLSearchParams(location.search);
 const full = P.get("full") === "1";
@@ -80,7 +80,7 @@ const src = (P.get("src") || "").trim();
 const VIDEO_RE = /\.(mp4|webm|mov|m4v|mkv|avi|ogv)(?:[?#].*)?$/i;
 
 function showPlaceholder(title, sub) {
-  document.body.dataset.fps = "1";
+  document.body.dataset.maxFps = document.body.dataset.fps = "1";
   const e = document.createElement("div");
   e.className = "empty";
   const t = document.createElement("div");
@@ -108,7 +108,7 @@ function showPlaceholder(title, sub) {
 let mediaReady = Promise.resolve();
 
 if (src) {
-  document.body.dataset.fps = String(fps);
+  document.body.dataset.maxFps = document.body.dataset.fps = String(fps);
   const path = src.replace(/\\/g, "/");
   const local = encodeURI(path).replace(/[#?]/g, encodeURIComponent);
   const url = /^[a-z]+:\/\//i.test(src) ? src : (path.startsWith("/") ? "file://" : "file:///") + local;

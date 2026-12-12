@@ -172,6 +172,12 @@ def test_widgets_have_titles_groups_and_options() -> None:
     keys = [o["key"] for o in items["neos_photo"]["options"]]
     assert keys == ["src", "full", "fit", "pill"]
     assert items["neos_photo"]["status_bar"] is False and items["neos_hifi_player"]["fps"] == 20.0
+    for name in ("neos_cassette", "retro_player"):
+        assert items[name]["fps"] == 12 and items[name]["adaptive"]
+    tape_options = items["neos_cassette"]["options"]
+    assert [o["key"] for o in tape_options] == ["cover", "tint"]
+    for opt in tape_options:
+        assert opt["type"] == "bool" and opt["on"] == "1" and opt["off"] == "0" and opt["default"] is True
 
 
 def test_page_meta_tags_describe_a_page(tmp_path: Path) -> None:
@@ -184,6 +190,30 @@ def test_page_meta_tags_describe_a_page(tmp_path: Path) -> None:
     assert info["title"] == "天气" and info["description"] == "今天的天气" and info["group"] == "extra"
     assert info["options"] == [{"key": "city", "type": "text"}] and info["fps"] == 5.0 and not info["status_bar"]
     assert "weather" in [w["name"] for w in catalog.widgets([tmp_path])]
+
+
+@pytest.mark.parametrize(("attrs", "fps", "limit", "adaptive"), [
+    ("", 12, None, True),
+    ('data-fps="12" data-max-fps="30"', 12, 30, True),
+    ("data-max-fps='24' data-fps='12.5'", 12.5, 24, True),
+    ("data-fps=12 data-max-fps=60", 12, 60, True),
+    ("data-fps=16", 16, None, True),
+    ("data-max-fps=30", 12, 30, True),
+    ("data-fps=0 data-max-fps=30", 12, 30, True),
+    ("data-fps=12 data-max-fps=12", 12, None, False),
+    ("data-fps=12 data-max-fps=8", 8, None, False),
+    ("data-fps=12 data-max-fps=auto", 12, None, True),
+    ("data-fps=30 data-max-fps=120", 30, None, True),
+])
+def test_catalog_adaptive_fps(tmp_path: Path, attrs: str, fps: float, limit: float | None, adaptive: bool) -> None:
+    page = tmp_path / "speed.html"
+    page.write_text(f"<body {attrs}></body>", encoding="utf-8")
+    info = catalog.describe("speed", page)
+    assert info["fps"] == fps and info["adaptive"] is adaptive
+    if limit is None:
+        assert "max_fps" not in info
+    else:
+        assert info["max_fps"] == limit
 
 
 def test_selection_labels_follow_the_stock_pages() -> None:
@@ -304,6 +334,20 @@ def test_selection_file_edited_elsewhere_is_announced(service, home: Path) -> No
     library.save(home / "pages.json", ["neos_cassette"])         # e.g. `neos75 pages` in another terminal
     event = wait_for(lambda: next((e for e in _drain(sub) if e["type"] == "selection"), None), timeout=5)
     assert event["pages"][0]["entry"] == "neos_cassette"
+
+
+def test_mirror_announces_every_screen_update(service) -> None:  # noqa: ANN001
+    svc, _ = service
+    engine = svc.engine
+    sub = engine.bus.subscribe()
+    try:
+        # Even a burst of completed updates must reach the mirror in order. It coalesces slow image loads itself.
+        for _ in range(12):
+            engine._on_update(None)
+        versions = [e["frame_version"] for e in _drain(sub) if e["type"] == "frame"]
+        assert versions == list(range(1, 13))
+    finally:
+        engine.bus.unsubscribe(sub)
 
 
 def _drain(q) -> list[dict]:  # noqa: ANN001
@@ -478,6 +522,212 @@ def offline_tab(browser_instance, entry, events=None):
 
 
 @browser
+def test_renamed_cassettes_load_as_custom_pages_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+    from tempfile import TemporaryDirectory
+
+    design = library.ROOT / "design"
+    # A sibling of custom/ has the same relative URLs. Reuse the shared artwork in place,
+    # without copying the vendor tree or requiring permission to create links on Windows.
+    with TemporaryDirectory(dir=design) as folder:
+        custom = Path(folder)
+        shutil.copyfile(design / "neos/neos_cassette.html", custom / "my_tape.html")
+        shutil.copyfile(design / "widgets/retro_player.html", custom / "my_retro.html")
+        monkeypatch.setattr(library, "CUSTOM_DIR", custom)
+        monkeypatch.setattr(library, "LIBRARY_DIRS", [custom])
+        monkeypatch.setattr(check_module, "SETTLE_S", 0.01)
+        assert catalog.cycle_entry_variant("my_tape") == ("my_tape?tint=0", "仅封面")
+        for name, title in (("my_tape", "磁带"), ("my_retro", "经典 · 磁带播放")):
+            report = check_module.check(name)
+            assert report["ok"] and report["has_update"], report["problems"]
+            assert report["meta"]["group"] == "custom" and report["meta"]["title"] == title
+
+
+@browser
+def test_custom_page_example_animates_and_accepts_mapped_input(tmp_path: Path, connect) -> None:
+    from neos75screen.live.pacing import MAX_FPS
+
+    readme = (library.ROOT / "design/custom/README.md").read_text(encoding="utf-8")
+    path = tmp_path / "dial.html"
+    path.write_text(readme.split("```html", 1)[1].split("```", 1)[0], encoding="utf-8")
+    screen, _, _ = connect(profile="v2-knob")
+    runner = runner_module.WidgetRunner([path], screen=screen)
+    widget = runner.pages[0]
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        with contextlib.closing(offline_tab(chrome, str(path))) as tab:
+            runner._read_page_attrs(tab, widget)
+            assert widget not in runner._fps and runner._max_fps[widget] == MAX_FPS
+
+            def update(t: float) -> float:
+                runner._update_tab(tab, {"frame": runner._active_frame(widget, t)})
+                return tab.evaluate("() => document.getElementById('needle').getBoundingClientRect().left")
+
+            start = update(1)
+            assert update(1.25) == start + 20
+            assert runner.page_input("volume", "ccw")
+            update(1.5)
+            assert update(2) == start
+            assert runner.page_input("screen", "press")
+            paused = update(2.25)
+            assert update(3) == paused
+            tab.evaluate("() => { delete window.neos75Update }")
+            runner._read_page_attrs(tab, widget)
+            assert not runner.page_input("screen", "press")
+
+
+@browser
+@pytest.mark.parametrize("entry", ["neos_cassette", "retro_player"])
+def test_cassette_reels_share_the_hub_axes_offline(entry: str) -> None:
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        with contextlib.closing(offline_tab(chrome, entry)) as tab:
+            for pos in (0, 37, 64, 128):
+                cdp.update_widget(tab, {"pos": pos, "dur": 128, "has_media": True, "playing": True,
+                                        "now": 10000 + pos * 1000})
+                # Measure the full circles behind the cropped window, including the core's border.
+                errors = tab.evaluate("""() => ['.reelOne', '.reelTwo'].map((selector, i) => {
+                    const hub = document.querySelectorAll('.circle')[i];
+                    const reel = document.querySelector(selector);
+                    const h = hub.getBoundingClientRect(), r = reel.getBoundingClientRect();
+                    const t = hub.querySelector('.teethBox').getBoundingClientRect();
+                    const s = getComputedStyle(reel, '::after');
+                    const px = k => parseFloat(s[k]);
+                    const border = s.boxSizing === 'border-box' ? 0 : px('borderLeftWidth');
+                    const x = h.x + h.width/2, y = h.y + h.height/2;
+                    return [h.width - h.height, r.width - r.height,
+                            t.x + t.width/2 - x, t.y + t.height/2 - y,
+                            r.x + r.width/2 - x, r.y + r.height/2 - y,
+                            r.x + px('left') + px('marginLeft') + px('width')/2 + border - x,
+                            r.y + px('top') + px('marginTop') + px('height')/2 + border - y];
+                })""")
+                assert all(abs(error) < 0.05 for side in errors for error in side), (entry, pos, errors)
+
+
+@browser
+def test_cassette_rotation_stays_in_two_small_regions_offline() -> None:
+    from contextlib import closing
+    from neos75screen.live import regions, render
+
+    with closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        with closing(offline_tab(chrome, "neos_cassette")) as tab:
+            previous = None
+            for i in range(5):
+                # Stay between two time ticks and below one visible step of the tape packs.
+                cdp.update_widget(tab, {"now": 10000 + i * 1000 / 12, "pos": 134.1 + i / 12, "dur": 338,
+                                        "playing": True, "has_media": True, "artwork_color": "#3278df"})
+                frame = render.screenshot_image(tab)
+                if previous is not None:
+                    assert regions.dirty_regions(previous, frame) == [(128, 144, 32, 32), (320, 144, 32, 32)]
+                previous = frame
+            # The blue opening must end inside the cream rim, even along its lower edge.
+            for cx in (144, 336):
+                red, _, blue = frame.getpixel((cx, 160))
+                assert blue > red + 20
+                for y in range(-22, 22):
+                    for x in range(-22, 22):
+                        if (x + .5) ** 2 + (y + .5) ** 2 >= 15 ** 2:
+                            red, _, blue = frame.getpixel((cx + x, 160 + y))
+                            assert blue <= red + 15, (cx + x, 160 + y)
+
+
+@browser
+def test_cover_spectrum_follows_live_style_offline(tmp_path: Path) -> None:
+    platter, stage = library.resolve(["neos_cover?style=platter", "neos_cover"])
+    runner = runner_module.WidgetRunner([platter], out_dir=tmp_path)
+    visible = """() => getComputedStyle(document.getElementById('mini-spec')).visibility === 'visible'"""
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        with contextlib.closing(offline_tab(chrome, platter.name)) as tab:
+            tabs = {platter: tab}
+            runner._read_page_attrs(tab, platter)
+            assert not runner._audio and not tab.evaluate(visible)
+            assert tab.evaluate("() => document.querySelectorAll('#mini-spec i').length") == 0
+            for widget in (stage, platter, stage):
+                runner._apply_inplace_option_updates([widget], tabs)
+                cdp.update_widget(tab, {"playing": True, "has_media": True, "spec": [0.75] * 24})
+                assert runner._audio == ({stage} if widget == stage else set())
+                assert tab.evaluate(visible) == (widget == stage)
+                if widget == stage:
+                    assert tab.evaluate("() => document.querySelector('#mini-spec i').offsetHeight") == 18
+                cdp.update_widget(tab, {"playing": False})
+                assert not tab.evaluate(visible)
+                assert tab.evaluate("() => document.getElementById('state').textContent") == "Paused"
+
+
+@browser
+def test_cached_music_pages_follow_track_and_late_artwork_during_animation_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+    import io
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from neos75screen.live import render
+    from neos75screen.live.providers import ExternalMedia
+
+    now = 100.0
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(runner_module, "time", clock)
+    media = ExternalMedia(now=clock.monotonic)
+    slots = {}
+
+    def cache_page(index: int, jpeg: bytes) -> SimpleNamespace:
+        assert len(jpeg) <= screen.cache_slot_bytes
+        slots[index] = jpeg
+        return SimpleNamespace(shown=True)
+
+    screen = SimpleNamespace(capabilities=SimpleNamespace(host_pages=True, page_cache=True),
+                             cache_slot_bytes=18176, cache_page=cache_page)
+    pages = library.resolve(["neos_player", "neos_cover?style=platter"])
+    runner = runner_module.WidgetRunner(pages, screen=screen)
+    centers = [(97, 176), (240, 142)]  # Sleeve and record label.
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        tabs = {page: offline_tab(chrome, page.name) for page in pages}
+        for page, tab in tabs.items():
+            runner._read_page_attrs(tab, page)
+        # The second cover for B arrives without a change to the track metadata.
+        for title, color in [("A", (255, 0, 0)), ("B", (0, 0, 255)), ("B", (0, 255, 0))]:
+            raw = io.BytesIO()
+            Image.new("RGB", (64, 64), color).save(raw, "PNG")
+            media.push({"title": title, "playing": True, "dur": 180,
+                        "artwork": "data:image/png;base64," + base64.b64encode(raw.getvalue()).decode()})
+            # The visible tab has already received the new cover when the runner checks the cache.
+            active = tabs[pages[runner.index]]
+            runner._update_tab(active, media.snapshot())
+            runner._last_frame = render.screenshot_image(active)
+            runner._last_capture = runner._last_frame.tobytes()
+            for _ in range(48):
+                now += 1 / 12
+                runner._changed_at = now
+                runner._refresh_cache(tabs, media.snapshot(), 1 / 12, animating=True)
+
+            # Turn away and back without a live frame in between. Only the stored JPEG is visible.
+            for index in (1, 0):
+                runner._on_page(SimpleNamespace(page=index))
+                runner.index = runner._next_index()
+                assert runner.index == index
+                with Image.open(io.BytesIO(slots[index])) as image:
+                    assert image.format == "JPEG" and image.size == (480, 360)
+                    pixel = image.getpixel(centers[index])
+                    assert max(abs(a - b) for a, b in zip(pixel, color)) < 25, (title, index, pixel, color)
+
+
+@browser
+def test_rotating_artwork_keeps_static_background_off_the_wire() -> None:
+    from neos75screen.live import regions, render
+
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        with contextlib.closing(offline_tab(chrome, "neos_cover?style=platter")) as tab:
+            shown = None
+            for i in range(10):
+                cdp.update_widget(tab, {"now": 10000 + 250 * i, "playing": True, "has_media": True,
+                                        "pos": 65 + 0.25 * i, "dur": 190, "page_label": "Page 10",
+                                        "spec": [0.2 if i % 2 else 0.8] * 24})
+                frame = render.screenshot_image(tab)
+                rects, shown = regions.live_regions(shown, frame)
+                if i >= 2:  # Fonts and artwork can still settle after navigation.
+                    assert rects and any(x <= 240 < x + w and y <= 142 < y + h for x, y, w, h in rects)
+
+
+@browser
 def test_builtin_geometry_and_media_states_offline() -> None:
     from contextlib import closing
     from neos75screen.service.check import SAMPLE
@@ -628,6 +878,17 @@ def test_music_cover_variants_and_fallback_offline() -> None:
                     cdp.update_widget(tab, {"now": 1300})
                     moving = tab.evaluate(rotation)
                     assert moving != start
+                    if entry == "neos_cover":
+                        # Rotation expands the bounding box, but keeps its centre and the label diameter.
+                        assert tab.evaluate("""() => {
+                            const disc = document.querySelector('.vinyl').getBoundingClientRect();
+                            const art = artImg.getBoundingClientRect();
+                            return Math.abs(artImg.offsetWidth / disc.width - 0.68) < 0.005 &&
+                                artImg.offsetWidth === artImg.offsetHeight &&
+                                Math.abs(art.x + art.width / 2 - disc.x - disc.width / 2) < 0.01 &&
+                                Math.abs(art.y + art.height / 2 - disc.y - disc.height / 2) < 0.01 &&
+                                !document.querySelector('#spindle')?.offsetWidth;
+                        }""")
                     cdp.update_widget(tab, {"now": 1500, "playing": False})
                     cdp.update_widget(tab, {"now": 2500})
                     assert tab.evaluate(rotation) == moving
@@ -636,11 +897,57 @@ def test_music_cover_variants_and_fallback_offline() -> None:
                     cdp.update_widget(tab, {"now": 9600})
                     assert tab.evaluate(rotation) != moving
                     cdp.update_widget(tab, {"now": 9700, "playing": False})
+                    if entry == "neos_cover":
+                        tab.evaluate(change, {"style": "stage"})
+                        assert tab.evaluate("() => [artImg.offsetWidth, artImg.offsetHeight]") == [252, 252]
+                        tab.evaluate(change, opts)
                 cdp.update_widget(tab, {"artwork": "", "artwork_id": "", "artwork_color": ""})
                 assert tab.evaluate("""() => !document.body.classList.contains('has-art') &&
                     !document.querySelector('#artImg[src], #labelImg[src], #stampImg[src], #backdrop[src]')"""), entry
                 if off:
                     assert tab.evaluate(layout) == original, entry
+
+
+@browser
+def test_cassette_stamp_and_tint_switch_independently_offline() -> None:
+    stock, first, second = "rgb(253, 97, 57)", "rgb(18, 52, 86)", "rgb(52, 86, 120)"
+    appearance = """() => [
+        document.getElementById('stamp').offsetWidth > 0,
+        getComputedStyle(document.querySelector('.stripe')).borderTopColor
+    ]"""
+    change = "opts => window.neos75SetOptions(opts)"
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        with contextlib.closing(offline_tab(chrome, "neos_cassette")) as tab:
+            cdp.update_widget(tab, {"playing": False, "artwork_color": "#123456"})
+            assert tab.evaluate(appearance) == [True, first]
+            for opts, stamp, stripe in (
+                ({"cover": "1", "tint": "1"}, True, first),
+                ({"cover": "1", "tint": "0"}, True, stock),
+                ({"cover": "0", "tint": "0"}, False, stock),
+                ({"cover": "0", "tint": "1"}, False, first),
+                ({"tint": "0"}, True, stock),
+            ):
+                tab.evaluate(change, opts)
+                assert tab.evaluate(appearance) == [stamp, stripe], opts
+
+            # The host may send a colour change without resending the image.
+            tab.evaluate(change, {"cover": "0"})
+            assert tab.evaluate(appearance) == [False, first]
+            cdp.update_widget(tab, {"artwork_color": "#345678"})
+            assert tab.evaluate(appearance) == [False, second]
+            tab.evaluate(change, {})
+            assert tab.evaluate(appearance) == [True, second]
+            assert tab.evaluate("() => document.getElementById('stampImg').naturalWidth > 0")
+            # Even with a stale colour, missing artwork must restore the original tape.
+            cdp.update_widget(tab, {"artwork": "", "artwork_id": ""})
+            assert tab.evaluate(appearance) == [False, stock]
+            tab.evaluate(change, {"cover": "0"})
+            assert tab.evaluate(appearance) == [False, stock]
+
+        for legacy, stamp, stripe in (("stamp", True, stock), ("off", False, stock), ("theme", True, first)):
+            with contextlib.closing(offline_tab(chrome, f"neos_cassette?cover={legacy}")) as tab:
+                cdp.update_widget(tab, {"playing": False, "artwork_color": "#123456"})
+                assert tab.evaluate(appearance) == [stamp, stripe], legacy
 
 
 @browser
@@ -799,6 +1106,7 @@ def test_cli_new_page_from_the_template(tmp_path: Path, capsys: pytest.CaptureFi
     code, made = run_cli(capsys, "new", "my_cpu", "--title", "我的 CPU", "--folder", str(folder))
     assert code == 0 and Path(made["path"]).is_file()
     info = catalog.describe("my_cpu", Path(made["path"]))
+    assert info["adaptive"] and "data-fps" not in Path(made["path"]).read_text(encoding="utf-8")
     assert info["title"] == "我的 CPU" and info["options"][0]["key"] == "label"
     code, err = run_cli(capsys, "new", "my_cpu", "--folder", str(folder))
     assert code == ctl.EXIT_USAGE and "exists" in err["error"]
@@ -814,6 +1122,16 @@ def test_cli_check_reports_a_good_page(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(check_module, "SETTLE_S", 0.01)
     code, report = run_cli(capsys, "check", "neos_clock", "-o", str(tmp_path / "clock.png"))
     assert code == 0 and report["ok"] and report["has_update"] and (tmp_path / "clock.png").stat().st_size > 1000
+
+
+@browser
+def test_check_reports_declared_and_effective_fps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(check_module, "SETTLE_S", 0.01)
+    page = tmp_path / "speed.html"
+    page.write_text('<body data-fps="12" data-max-fps="60"></body>', encoding="utf-8")
+    report = check_module.check(str(page))
+    assert report["body"]["fps"] == "12" and report["body"]["max_fps"] == "60"
+    assert report["meta"]["fps"] == 12 and report["meta"]["max_fps"] == 60
 
 
 @browser

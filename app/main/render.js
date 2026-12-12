@@ -232,6 +232,21 @@ async function startRenderBridge({ BrowserWindow, nativeImage, createServer = ht
       case "GET screenshot": {
         const format = url.searchParams.get("format");
         if (format !== "png" && format !== "bgra") throw new HttpError(400, "截图格式无效");
+        // The live runner requests BGRA immediately after changing the DOM. The first animation
+        // callback still runs before paint. Give Chromium a paint opportunity before capturePage,
+        // with a bounded wait if a widget stops receiving animation callbacks.
+        if (format === "bgra") {
+          await wc.debugger.sendCommand("Runtime.evaluate", {
+            expression: `new Promise(resolve => {
+              const timer = setTimeout(resolve, 20);
+              requestAnimationFrame(() => requestAnimationFrame(() => {
+                clearTimeout(timer);
+                resolve();
+              }));
+            })`,
+            awaitPromise: true,
+          });
+        }
         const image = await wc.capturePage(undefined, { stayHidden: true });
         const bytes = captureBytes(image, page.width, page.height, format, nativeImage);
         res.writeHead(200, { "Content-Type": format === "png" ? "image/png" : "application/octet-stream",

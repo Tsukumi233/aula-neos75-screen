@@ -13,8 +13,8 @@
 <style>
 .panel { position: absolute; left: 130px; top: 20px; width: 330px; height: 320px; }
 </style></head>
-<!-- data-status="off": no stock status bar on this layout; data-fps="1": one frame per second -->
-<body data-status="off" data-fps="1">
+<!-- The host automatically paces live updates. Use DATA.frame.dt_ms for animation. -->
+<body data-status="off"{{BODY_ATTRS}}>
 <img class="strip" src="../official/jpg/page5_bg.jpg">
 <div class="panel">
   <div class="pill" style="left:0;top:4px" id="label">CPU</div>

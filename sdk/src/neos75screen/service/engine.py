@@ -113,15 +113,15 @@ class ServiceRunner(WidgetRunner):
 
     def _show(self, frame, shown):  # noqa: ANN001, ANN202
         before = (self.frames, self.regions)
-        ok = super()._show(frame, shown)
-        if ok and (self.frames, self.regions) != before:
+        canvas = super()._show(frame, shown)
+        if canvas is not None and (self.frames, self.regions) != before:
             self.updates.append(time.monotonic())
-            self.last_frame = frame
+            self.last_frame = canvas
             if self.on_update is not None:
-                self.on_update(frame)
-        elif ok and self.last_frame is None:
-            self.last_frame = frame
-        return ok
+                self.on_update(canvas)
+        elif canvas is not None and self.last_frame is None:
+            self.last_frame = canvas
+        return canvas
 
     def fps(self, window: float = 3.0) -> float:
         cutoff = time.monotonic() - window
@@ -250,7 +250,6 @@ class Engine:
         self.keyboard: dict = {"reported": False, **({"simulated": True} if fake else {})}
         self.run_started: float | None = None
         self._frame_version = 0
-        self._frame_event_at = 0.0
         self._mirror: tuple[int, bytes] | None = None
         self._last_tick: dict = {}
         self._selection_stamp = self._stamp()
@@ -274,6 +273,7 @@ class Engine:
                                         listen_keyboard=not (self.fake and sys.platform == "darwin"),
                                         via_keys=self.kb.knob_enhance_status()["via_keys"],
                                         step_page=self._step_page, cycle_style=self._cycle_current_style,
+                                        page_input=self._page_input,
                                         on_action=self._on_knob_action, log=self.log)
         self.knobs.start()
 
@@ -682,17 +682,17 @@ class Engine:
         self.set_pages(entries)
         self.log(f"style -> {library.page_label(idx)} {label}")
 
+    def _page_input(self, knob: str, gesture: str) -> bool:
+        runner = self._runner
+        return bool(self.visible and runner is not None and runner.page_input(knob, gesture))
+
     def _on_knob_action(self, info: dict) -> None:
         self.bus.publish("knob_action", info)
 
-    MIRROR_HZ = 10   # "frame" events for the app's live mirror (the 1 s tick alone made it a 1 fps view)
-
     def _on_update(self, frame) -> None:  # noqa: ANN001
+        # A 100 ms gate halves a steady 12 fps stream. Let the mirror coalesce updates while a JPEG loads.
         self._frame_version += 1
-        now = time.monotonic()
-        if now - self._frame_event_at >= 1 / self.MIRROR_HZ and self.bus.subscribers:
-            self._frame_event_at = now
-            self.bus.publish("frame", {"frame_version": self._frame_version})
+        self.bus.publish("frame", {"frame_version": self._frame_version})
 
     def warm_previews(self) -> int:
         """Render the previews the app shows (the knob pages with their labels, the library cards as Page 7)

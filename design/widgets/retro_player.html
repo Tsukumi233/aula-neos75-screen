@@ -4,6 +4,8 @@
      third_party/cassette.css. Kept: cassette markup and styles. Changed: sticker text is the track, the tape
      packs follow playback progress, amber palette, amber terminal readout below (ours). -->
 <html><head><meta charset="utf-8">
+<meta name="neos75:title" content="经典 · 磁带播放">
+<meta name="neos75:description" content="复古磁带播放器">
 <link rel="stylesheet" href="../vendor/fonts/lato/400.css">
 <link rel="stylesheet" href="../vendor/fonts/lato/900.css">
 <link rel="stylesheet" href="../vendor/fonts/shadows-into-light/400.css">
@@ -11,7 +13,7 @@
 <link rel="stylesheet" href="../vendor/fonts/vt323/400.css">
 <link rel="stylesheet" href="../vendor/fonts/dotgothic16/400.css">
 <link rel="stylesheet" href="../vendor/misans/Normal/MiSans.min.css">
-<link rel="stylesheet" href="third_party/cassette.css">
+<link rel="stylesheet" href="../widgets/third_party/cassette.css">
 <style>
 html, body { margin: 0; width: 480px; height: 360px; overflow: hidden; }
 body { position: relative; background: radial-gradient(ellipse at 50% 35%, #2a1a0c 0%, #140c06 60%, #0b0704 100%); }
@@ -25,16 +27,16 @@ body { position: relative; background: radial-gradient(ellipse at 50% 35%, #2a1a
 .scan { position: absolute; inset: 0; background: repeating-linear-gradient(0deg, rgba(0,0,0,.22) 0 1px, transparent 1px 3px); pointer-events: none; }
 </style></head><body>
 <div class="stage">
-  <div class="cassetteOuter" id="tape">
+  <div class="cassetteOuter">
     <span class="screw screw1"><span class="screwInner"></span></span><span class="screw screw2"><span class="screwInner"></span></span>
     <span class="screw screw3"><span class="screwInner"></span></span><span class="screw screw4"><span class="screwInner"></span></span>
     <div class="stickerOuter"><div class="sticker">
       <span class="a-side">A</span><p class="cursive" id="title"></p><span class="stripe"></span>
       <span class="c90">D-C90</span><span class="logo">N75®</span>
-      <div class="middle clearfix">
-        <span class="circle one"><span class="teethBox"><span class="teeth"></span><span class="teeth"></span><span class="teeth"></span></span></span>
+      <div class="middle" id="tape">
+        <span class="circle one" id="leftHub"><span class="teethBox"><span class="teeth"></span><span class="teeth"></span><span class="teeth"></span></span></span>
         <div class="window"><span class="reelOne"></span><span class="reelTwo"></span></div>
-        <span class="circle two"><span class="teethBox"><span class="teeth"></span><span class="teeth"></span><span class="teeth"></span></span></span>
+        <span class="circle two" id="rightHub"><span class="teethBox"><span class="teeth"></span><span class="teeth"></span><span class="teeth"></span></span></span>
       </div>
     </div></div>
     <div class="cassetteBottom"><span class="screw screw5"><span class="screwInner"></span></span>
@@ -48,14 +50,15 @@ body { position: relative; background: radial-gradient(ellipse at 50% 35%, #2a1a
 <div class="t" id="pos" style="left:40px;top:314px;font-size:28px"></div>
 <div class="t d" id="rem" style="right:40px;top:314px;font-size:28px"></div>
 <div class="scan"></div>
-<script src="data.js"></script>
-<script src="cassette_deck.js"></script>
+<script src="../widgets/data.js"></script>
+<script src="../widgets/cassette_deck.js"></script>
 <script>
 window.render = () => {
   // the tape runs with the song, rewinds between songs and loops when there is no duration (cassette_deck.js)
   const deck = tapeDeck(DATA), p = deck.p;
-  widgetDOM.style(tape, "--p", p);
-  widgetDOM.style(tape, "--spin", `${deck.spin}deg`);
+  widgetDOM.style(tape, "--p", deck.pack);
+  widgetDOM.style(leftHub, "--spin", `${deck.leftSpin}deg`);
+  widgetDOM.style(rightHub, "--spin", `${deck.rightSpin}deg`);
   widgetDOM.text(title, DATA.has_media ? DATA.title : "No tape");
   const ja = /[\u3040-\u30ff]/.test(title.textContent + DATA.artist);
   widgetDOM.attr(title, "lang", ja ? "ja" : "zh-CN");

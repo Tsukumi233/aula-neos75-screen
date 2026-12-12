@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { Readable } = require("node:stream");
 const test = require("node:test");
+const vm = require("node:vm");
 const { startRenderBridge } = require("../app/main/render");
 
 function representation(w, h, scale = 1) {
@@ -159,6 +160,31 @@ test("Retina capture produces a single physical viewport for both formats", asyn
   assert.equal(bgra.chunks[0].length, 480 * 360 * 4);
   assert.equal(bgra.headers["Content-Type"], "application/octet-stream");
   assert.equal((await request("GET", shot + "png")).chunks[0].toString(), "png:480x360");
+});
+
+test("live capture waits through paint and still completes if animation callbacks stop", async t => {
+  const { request, windows } = await fixture(t);
+  const { id } = (await request("POST", "/pages", {})).json();
+  const wc = windows[0].webContents;
+  const calls = [];
+  let paused = false;
+  wc.debugger.sendCommand = async (method, params) => {
+    assert.equal(method, "Runtime.evaluate");
+    assert.equal(params.awaitPromise, true);
+    await vm.runInNewContext(params.expression, {
+      setTimeout, clearTimeout,
+      requestAnimationFrame(cb) {
+        if (!paused) queueMicrotask(() => { calls.push("frame"); cb(); });
+      },
+    });
+  };
+  wc.capturePage = async () => { calls.push("capture"); return representation(480, 360); };
+  const shot = "/pages/" + id + "/screenshot?format=bgra";
+  assert.equal((await request("GET", shot)).code, 200);
+  assert.deepEqual(calls, ["frame", "frame", "capture"]);
+  paused = true;
+  assert.equal((await request("GET", shot)).code, 200);
+  assert.deepEqual(calls, ["frame", "frame", "capture", "capture"]);
 });
 
 test("CDP diagnostics and crashes stream until page deletion or app shutdown", async t => {

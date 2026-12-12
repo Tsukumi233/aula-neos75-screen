@@ -724,7 +724,7 @@ async function movePage(from, to) {
 function optionDefault(opt) {
   if (!opt) return "";
   if (opt.type === "bool") {
-    const on = opt.on ?? "1", off = opt.off ?? "";
+    const on = String(opt.on ?? "1"), off = String(opt.off ?? "");
     if (on === "") return on;
     if (off === "") return off;
     return opt.default ? on : off;
@@ -732,6 +732,11 @@ function optionDefault(opt) {
   if (opt.default != null) return String(opt.default);
   if (opt.type === "select" && Array.isArray(opt.choices) && opt.choices.length) return String(opt.choices[0][0]);
   return "";
+}
+
+// An empty query value is omitted by joinEntry, so it has the same effect as the default.
+function optionValue(opt, value) {
+  return value == null || value === "" ? optionDefault(opt) : String(value);
 }
 
 function activeVariantIndex(options, w) {
@@ -742,8 +747,8 @@ function activeVariantIndex(options, w) {
     const vopts = v && v.options ? Object.entries(v.options) : [];
     if (!vopts.length) return false;
     return vopts.every(([k, expected]) => {
-      const actual = k in options ? String(options[k]) : optionDefault(optMap.get(k));
-      return actual === String(expected ?? "");
+      const opt = optMap.get(k);
+      return optionValue(opt, options[k]) === optionValue(opt, expected);
     });
   });
 }
@@ -1028,7 +1033,9 @@ function openDrawer(spec) {
   if (spec.mode === "edit") {
     const p = S.pages[spec.index];
     if (!p) return;
-    ({ name, options } = splitEntry(p.entry));
+    // The service may already have migrated options from an older entry format.
+    name = p.name ?? splitEntry(p.entry).name;
+    options = p.options ?? splitEntry(p.entry).options;
     label = p.label;
   } else {
     name = spec.name;
@@ -1043,8 +1050,13 @@ function openDrawer(spec) {
   $("#d-title").textContent = w.title;
   $("#d-desc").textContent = w.description;
   const meta = $("#d-meta");
-  meta.replaceChildren(el("span", "chip", GROUP[w.group] || w.group), el("span", "chip", `${w.fps} fps`),
+  let fps = `${w.fps} fps`;
+  if (w.adaptive) {
+    fps = w.max_fps ? `自适应 · 最高 ${w.max_fps} fps` : "自适应帧率";
+  }
+  meta.replaceChildren(el("span", "chip", GROUP[w.group] || w.group), el("span", "chip", fps),
                        el("span", "chip", w.status_bar ? "原厂状态栏" : "无状态栏"), el("span", "chip", `${name}.html`));
+  renderDrawerVariants();
   renderOptions();
   const primary = $("#d-primary");
   primary.textContent = spec.mode === "edit" ? "保存" : (isMedia ? `添加到旋钮（${label}）` : "添加到旋钮");
@@ -1463,11 +1475,14 @@ function syncPage5Crop(resetIfChanged = false) {
   wrap.classList.toggle("hidden", !ok);
 }
 
-function boolValue(opt, options) {
-  if (opt.key in options) return options[opt.key] === (opt.on ?? "1");
-  if ((opt.on ?? "1") === "") return true;
-  if ((opt.off ?? "") === "") return false;
-  return !!opt.default;
+function syncDrawerVariants() {
+  const d = S.drawer, host = $("#d-variants");
+  if (!d || !host || host.classList.contains("hidden")) return;
+  const active = activeVariantIndex(d.options, d.widget);
+  host.querySelectorAll("button").forEach((button, i) => {
+    button.classList.toggle("active", i === active);
+    button.setAttribute("aria-pressed", String(i === active));
+  });
 }
 
 function renderDrawerVariants() {
@@ -1485,10 +1500,9 @@ function renderDrawerVariants() {
     host.replaceChildren();
     return;
   }
-  const activeIdx = activeVariantIndex(d.options || {}, d.widget);
   const seg = el("div", "seg");
-  variants.forEach((v, i) => {
-    const b = el("button", `pill${i === activeIdx ? " active" : ""}`, v.label);
+  variants.forEach(v => {
+    const b = el("button", "pill", v.label);
     b.type = "button";
     b.onclick = () => {
       d.options = applyVariantOptions(d.options || {}, v, d.widget);
@@ -1503,7 +1517,7 @@ function renderDrawerVariants() {
 
 function renderOptions() {
   const d = S.drawer, form = $("#d-options");
-  renderDrawerVariants();
+  syncDrawerVariants();
   const rows = d.widget.options.map(opt => {
     const row = el("div", "opt");
     const lbl = el("label", "lbl", opt.label || opt.key);
@@ -1514,7 +1528,10 @@ function renderOptions() {
         delete d.options.cx;
         delete d.options.cy;
       }
-      d.options[opt.key] = value;
+      const isChoice = opt.type === "bool" || opt.type === "select";
+      if (value === "" || (isChoice && String(value) === optionDefault(opt))) delete d.options[opt.key];
+      else d.options[opt.key] = String(value);
+      syncDrawerVariants();
       updateDrawerPreview();
     };
     const value = d.options[opt.key];
@@ -1522,24 +1539,25 @@ function renderOptions() {
       lbl.className = "";
       row.style.cssText = "display:flex;align-items:center;justify-content:space-between";
       const sw = el("label", "switch");
-      const input = el("input"); input.type = "checkbox"; input.checked = boolValue(opt, d.options);
+      const input = el("input"); input.type = "checkbox";
+      input.checked = optionValue(opt, value) === String(opt.on ?? "1");
       input.onchange = () => set(input.checked ? (opt.on ?? "1") : (opt.off ?? ""));
       sw.append(input, el("i"));
       row.append(sw);
     } else if (opt.type === "select") {
       const seg = el("div", "seg");
-      const current = value || opt.default || (opt.choices[0] || [""])[0];
+      const current = optionValue(opt, value);
       for (const [v, text] of opt.choices || []) {
-        const b = el("button", `pill${v === current ? " active" : ""}`, text);
+        const selected = String(v) === current;
+        const b = el("button", `pill${selected ? " active" : ""}`, text);
         b.type = "button";
-        b.setAttribute("aria-pressed", String(v === current));
+        b.setAttribute("aria-pressed", String(selected));
         b.onclick = () => {
-          set(v === opt.default ? "" : v);
+          set(v);
           for (const choice of seg.children) {
             choice.classList.toggle("active", choice === b);
             choice.setAttribute("aria-pressed", String(choice === b));
           }
-          renderDrawerVariants();
         };
         seg.append(b);
       }

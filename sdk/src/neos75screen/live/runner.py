@@ -1,9 +1,8 @@
 """Live widget runner: renders HTML widgets in the desktop or standalone browser (live/render.py) and pushes frames to the screen.
 
-Each widget is a 480x360 page that exposes `window.neos75Update(data)` (see design/widgets/data.js). Every
-`interval` seconds the runner feeds it fresh data (clock, system, now playing, keyboard status, its page
-label), takes a JPEG screenshot and sends it if it changed. All widgets stay loaded in their own browser tabs,
-so a switch is immediate.
+Each widget is a 480x360 page that exposes `window.neos75Update(data)` (see design/widgets/data.js).
+The runner feeds it fresh data, foreground time and any mapped gestures, captures the page and sends
+the changes. All widgets stay loaded in their own browser tabs, so a switch is immediate.
 
 With firmware that has host pages (`capabilities.host_pages`) every widget is its own page in the screen
 knob's cycle, turned to like a stock page (the first is "Page 7"); otherwise the widgets share the slot and a
@@ -16,14 +15,17 @@ DeviceLost within a render period; open the screen again for a new runner.
 Rendering and sending overlap: the main thread renders (headless Chrome) at each page's own rate and hands the
 newest frame to a sender thread, which brings the screen to it (changed tiles as region frames, a full frame
 when needed). If the sender is still busy the waiting frame is replaced, so the screen always gets the newest
-picture and never a backlog. Page cache uploads wait until no frame is waiting.
+picture and never a backlog. On departure the last acknowledged canvas becomes that page's preview.
+Track and artwork changes invalidate old previews even during continuous animation.
 
-A page that has not changed for IDLE_AFTER_S (a paused tape, silent meters) is rendered at most IDLE_FPS times a
-second instead of its own rate; the first change, a knob turn or a page switch brings the full rate back. Its
-data still arrives with every render, so a change shows within 1 / IDLE_FPS s. While the screen shows a stock
-page (our slot hidden) the shown page is not rendered at all, only the page cache is kept fresh; becoming
-visible renders at once. The audio spectrum (loopback capture + FFT, ~6 % of a core) runs only while a page
-that declares `<body data-audio>` is shown.
+Live HTML pages automatically use spare capacity for smoother motion. The sender measures whole screen
+updates including all region acknowledgements. The renderer follows its target until the page changes
+or goes idle. Native media and offline captures keep their own timing.
+
+After IDLE_AFTER_S without sustained motion the runner polls slowly, with occasional extra samples
+to catch restarting animations. For pages without a rate hint, `interval` sets the idle polling interval.
+While a stock page is shown, changed previews wait for the realtime slot to become visible again.
+The audio spectrum runs only while a page that declares `<body data-audio>` is shown.
 
 `out_dir` instead of a screen writes the frames to files (offline check, no device).
 """
@@ -35,6 +37,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from urllib.parse import parse_qsl
@@ -45,17 +48,22 @@ from .. import constants as c
 from ..errors import DeviceLost, FrameRejected, Neos75Error
 from ..imaging import encode_jpeg
 from . import cdp, library, media_source, render
-from .regions import dirty_regions
+from .pacing import DEFAULT_FPS, MIN_FPS, AdaptiveFPS, IdlePoll, page_rates
+from .regions import dirty_regions, live_regions
 from .providers import ExternalMedia, MediaProvider, SpectrumProvider, SystemProvider
 
 KEYBOARD_INTERVAL = 5.0
 CONFIG_CHECK_S = 1.0
 CACHE_REFRESH_S = 15.0     # page cache: re-upload a page's picture after this long
-CACHE_SPACING_S = 1.0      # at most one cache upload per second (~10 KB, ~0.2 s of link time)
+CACHE_SPACING_S = 1.0      # ordinary background refreshes (~10 KB, ~0.2 s of link time)
+CACHE_QUIET_S = 0.5        # a full cache upload can't yield the link to the next animation frame
+CACHE_SETTLE_S = 0.15      # coalesce a track change followed by its cover or another skip
+CACHE_UPDATE_S = 0.45      # stagger changed previews across several live frames
 CACHE_QUALITY = 80         # shown only until the live frame arrives; fitted to the device's slot size
 STATS_S = 30.0             # log frame/region/byte rates this often
-IDLE_AFTER_S = 2.0         # a page unchanged this long ...
-IDLE_FPS = 4.0             # ... is rendered at most this often (measured 2026-11-10: a paused tape at 12 fps cost
+MOTION_GAP_S = 0.5         # longer gaps between visual changes count as isolated updates
+IDLE_AFTER_S = 2.0         # a page without sustained motion this long ...
+IDLE_FPS = 4.0             # ... polls at this rate plus occasional probes (a paused tape at 12 fps cost
                            # ~0.28 of a core in Chrome + Python for frames that were never sent)
 
 
@@ -67,8 +75,31 @@ def _capture(page: cdp.Page | render.ElectronBridgePage) -> tuple[bytes, Image.I
     return page.screenshot(), None
 
 
+def _track_key(data: dict) -> tuple:
+    return tuple(data.get(k) for k in ("has_media", "app", "source", "title", "artist", "album", "artwork_id"))
+
+
+@dataclass
+class _Visit:
+    """Each visit owns its last complete frame, independent of the sender's pending frame."""
+    page: int
+    track: tuple | None
+    shown: Image.Image | None = None
+
+
+@dataclass
+class _CacheWrite:
+    jpeg: bytes
+    epoch: int | None = None
+    gen: int | None = None
+    deadline: float | None = None
+    confirmed: bool | None = None   # None until the device has answered
+    cancelled: bool = False
+    retry: bool = False
+
+
 class _Sender(threading.Thread):
-    """Brings the screen to the newest posted frame; uploads page cache pictures when no frame waits."""
+    """Send the newest frame, allowing an overdue preview between complete live updates."""
 
     def __init__(self, runner: WidgetRunner) -> None:
         super().__init__(name="neos75-sender", daemon=True)
@@ -77,23 +108,37 @@ class _Sender(threading.Thread):
         self.frame: Image.Image | None = None
         self.force = False
         self.page: int | None = None                         # the host page the waiting frame shows
-        self.jobs: OrderedDict[int, tuple[bytes, int | None, int | None]] = OrderedDict()  # page -> (JPEG, epoch, gen)
+        self.visit: _Visit | None = None
+        self.pacing: AdaptiveFPS | None = None
+        self.render_s = 0.0
+        self.replaced = False
+        self.jobs: OrderedDict[int, _CacheWrite] = OrderedDict()
         self.stopping = False
         self.shown: Image.Image | None = None
         self.failures = 0
 
-    def post(self, frame: Image.Image, force: bool, page: int | None = None) -> None:
+    def post(self, frame: Image.Image, force: bool, page: int | None = None, *,
+             pacing: AdaptiveFPS | None = None, render_s: float = 0.0, visit: _Visit | None = None) -> None:
         with self.cv:
+            if self.frame is not None and self.pacing is pacing:
+                self.replaced = True
+            self.pacing, self.render_s = pacing, render_s
             self.frame = frame            # replaces a frame that was not sent yet: newest wins
             self.force = self.force or force
             self.page = page
+            self.visit = visit
             self.cv.notify()
 
-    def cache(self, page: int, jpeg: bytes, gen: int | None = None, epoch: int | None = None) -> None:
+    def cache(self, page: int, jpeg: bytes, gen: int | None = None, epoch: int | None = None,
+              *, urgent: bool = False) -> _CacheWrite:
+        job = _CacheWrite(jpeg, epoch, gen, time.perf_counter() + CACHE_UPDATE_S if urgent else None)
         with self.cv:
             self.jobs.pop(page, None)
-            self.jobs[page] = (jpeg, epoch, gen)
+            self.jobs[page] = job
+            if urgent:
+                self.jobs.move_to_end(page, last=False)
             self.cv.notify()
+        return job
 
     def clear_cache_jobs(self) -> None:
         with self.cv:
@@ -109,14 +154,25 @@ class _Sender(threading.Thread):
         r = self.runner
         while True:
             with self.cv:
-                while not (self.stopping or self.frame is not None or self.jobs):
+                # A turn may arrive before the render thread has captured the new page.
+                # The next frame post or stop wakes us, including when returning from a stock page.
+                while not self.stopping and self.frame is None and (not self.jobs or r._cache_blocked):
                     self.cv.wait()
                 if self.stopping:
                     return
-                frame, force, page, job = self.frame, self.force, self.page, None
-                self.frame, self.force = None, False
-                if frame is None:
+                # Never delay a page's first frame. A continuously full queue must still
+                # let a changed preview through, leaving the pending live frame replaceable.
+                first = next(iter(self.jobs.values()), None)
+                if self.frame is None or (first and first.deadline is not None and not self.force
+                                          and not r._cache_blocked and self.shown is not None
+                                          and time.perf_counter() >= first.deadline):
+                    frame = None
                     job = self.jobs.popitem(last=False)
+                else:
+                    frame, force, page, visit = self.frame, self.force, self.page, self.visit
+                    pacing, render_s = self.pacing, self.render_s
+                    self.replaced = False
+                    self.frame, self.force, self.visit = None, False, None
             try:
                 if frame is not None:
                     if not r._still_on(page):
@@ -125,22 +181,42 @@ class _Sender(threading.Thread):
                     r._sending_page = page   # _show checks it between region frames (subclasses keep _show(frame, shown))
                     if getattr(r, "screen", None) is not None:
                         r.screen.frame_page = page   # page-tag firmware drops it if the knob has left the page
-                    shown = r._show(frame, None if force else self.shown)
+                    previous = None if force else self.shown
+                    # Ignore the initial full frame, forced repaints and no-op comparisons.
+                    if visit is not None or (pacing is not None and previous is not None):
+                        before = r.frames + r.regions
+                    if pacing is not None and previous is not None:
+                        send_at = time.perf_counter()
+                    shown = r._show(frame, previous)
                     if not r._still_on(page):
                         # Sent in the few ms between the knob step and its page event reaching us: the
                         # device may show this picture of the previous page until the next full frame.
                         r.late_frames += 1
                         r.log(f"a frame of {library.page_label(page)} reached the screen after the knob moved")
-                        shown = False
-                    self.shown = frame if shown else None
+                        shown = None
+                    elif pacing is not None and not r._hidden:
+                        if shown is None:
+                            pacing.back_off()
+                        elif previous is not None and r.frames + r.regions > before:
+                            # Charge replacements to the transfer blocking the queue, never to
+                            # the next frame after a cache upload or full page switch.
+                            with self.cv:
+                                replaced = self.replaced and self.pacing is pacing
+                            pacing.observe(render_s, time.perf_counter() - send_at, replaced)
+                    if visit is not None and shown is not None and not r._hidden and r.frames + r.regions > before:
+                        # Never use a speculative render or a partially acknowledged set of regions.
+                        # A late completion can only write into the visit that submitted this frame.
+                        visit.shown = shown
+                    self.shown = shown
                 else:
-                    cache_page, (cache_jpeg, cache_epoch, cache_gen) = job
+                    cache_page, write = job
+                    cache_epoch, cache_gen = write.epoch, write.gen
                     lock = getattr(r, "_cache_op_lock", None)
                     with (lock if lock is not None else contextlib.nullcontext()):
-                        if cache_epoch is not None and getattr(r, "_cache_epoch", cache_epoch) != cache_epoch:
+                        if write.cancelled or (cache_epoch is not None and r._cache_epoch != cache_epoch):
                             continue
                         try:
-                            r._upload_cache(cache_page, cache_jpeg)
+                            write.confirmed = r._upload_cache(cache_page, write.jpeg)
                         except DeviceLost:
                             raise
                         except (Neos75Error, ValueError, OSError) as exc:
@@ -149,8 +225,9 @@ class _Sender(threading.Thread):
                             epoch_ok = cache_epoch is None or getattr(r, "_cache_epoch", cache_epoch) == cache_epoch
                             gens = getattr(r, "_cache_gen", None)
                             gen_ok = cache_gen is None or gens is None or gens.get(cache_page) == cache_gen
-                            if epoch_ok and gen_ok and hasattr(r, "_cache_jpeg"):
+                            if not write.cancelled and epoch_ok and gen_ok and hasattr(r, "_cache_jpeg"):
                                 r._cache_jpeg.pop(cache_page, None)
+                            write.confirmed = False
                             r.log(f"page cache {library.page_label(cache_page)}: {exc}")
                             continue
                 self.failures = 0
@@ -159,6 +236,8 @@ class _Sender(threading.Thread):
                 return
             except (Neos75Error, ValueError, OSError) as exc:
                 # A rejected, oversized, or timed-out frame: show the next one in full. Keep going; back off if it repeats.
+                if frame is not None and pacing is not None:
+                    pacing.back_off()
                 self.failures += 1
                 self.shown = None
                 r.log(f"send failed ({self.failures}): {exc}")
@@ -190,6 +269,13 @@ class WidgetRunner:
         self._force = threading.Event()
         self._retry_audio = threading.Event()   # restart spectrum capture after permission_denied
         self._hidden = False                          # the screen shows a stock page, not our slot
+        self._input_lock = threading.Lock()
+        self._inputs: list[dict[str, str]] = []
+        self._input_pages: set[library.Widget] = set()
+        self._foreground: library.Widget | None = None
+        self._tick_at = 0.0
+        self._motion_at = 0.0
+        self._wake_for_input = True
         self._audio: set[library.Widget] = set()      # pages that read the spectrum (`<body data-audio>`)
         self._last_frame: Image.Image | None = None   # the last render of the shown page and when it changed
         self._last_capture: bytes | None = None        # PNG or RGB equality skips the pixel diff
@@ -201,6 +287,7 @@ class WidgetRunner:
         self._keyboard: dict = {}
         self._keyboard_at = float("-inf")
         self._fps: dict[library.Widget, float] = {}   # a page's own rate (`<body data-fps>`)
+        self._max_fps: dict[library.Widget, float] = {}  # adaptive ceiling for live HTML pages
         self._quality: dict[library.Widget, int] = {} # a page's own JPEG quality (`<body data-quality>`)
         self._live_options: set[library.Widget] = set()  # pages declaring `<body data-live-options>`
         self._tab_artwork_id: dict[object, str] = {}     # last artwork_id delivered to each live browser tab
@@ -211,6 +298,11 @@ class WidgetRunner:
         self._sender: _Sender | None = None
         self._cached: dict[int, float] = {}            # page cache: page index -> last attempt/upload time
         self._cache_jpeg: dict[int, tuple[bytes, bytes]] = {}  # page index -> (capture_key, encoded_jpeg)
+        self._cache_writes: dict[int, _CacheWrite] = {}  # last upload per device slot, separate from JPEG reuse
+        self._cache_due: dict[int, float] = {}          # changed or unconfirmed slots, earliest retry time
+        self._cache_media: tuple | None = None
+        self._visit: _Visit | None = None
+        self._exit_frames: dict[int, Image.Image | bytes] = {}  # acknowledged canvas, then just its slot JPEG
         self._cache_gen: dict[int, int] = {}           # page index -> monotonic upload generation within epoch
         self._cache_epoch = 0                          # monotonic across _register(); never reset
         self._cache_op_lock = threading.Lock()         # serializes _register() with in-flight UC uploads
@@ -253,6 +345,8 @@ class WidgetRunner:
             self._wake.set()
 
     def _on_page(self, event) -> None:  # noqa: ANN001
+        if event.page != self.index:
+            self._leave_page()
         self._target = event.page
         self._wake.set()
 
@@ -260,7 +354,37 @@ class WidgetRunner:
         self._hidden = not event.visible
         if event.visible:
             self._force.set()
-            self._wake.set()
+        else:
+            self._leave_page()
+        self._wake.set()
+
+    def _leave_page(self) -> None:
+        with self._input_lock:
+            self._foreground = None
+            self._inputs.clear()
+
+    def page_input(self, knob: str, gesture: str) -> bool:
+        """Called by the knob worker only for a gesture explicitly mapped to the foreground page."""
+        with self._input_lock:
+            pages, index = self.pages, self.index
+            if (self._hidden or self._target is not None or self._step or self._force.is_set()
+                    or self._foreground not in self._input_pages or not 0 <= index < len(pages)
+                    or self._foreground != pages[index] or not self._still_on(index)):
+                return False
+            self._inputs.append({"knob": knob, "gesture": gesture})
+            if self._wake_for_input:
+                self._wake.set()
+            return True
+
+    def _active_frame(self, widget: library.Widget, now: float) -> dict:
+        """Only a live update advances page time or consumes input. Never catch up time off screen."""
+        with self._input_lock:
+            fresh = self._foreground != widget or self._force.is_set()
+            dt = 0.0 if fresh else max(0.0, now - self._tick_at)
+            events = [] if fresh else self._inputs
+            self._inputs = []
+            self._foreground, self._tick_at = widget, now
+        return {"active": True, "dt_ms": dt * 1000, "inputs": events}
 
     def retry_audio(self) -> bool:
         """Schedule a restart when the spectrum provider stopped on permission_denied."""
@@ -281,7 +405,13 @@ class WidgetRunner:
         target, self._target = self._target, None
         step, self._step = self._step, 0
         if target is not None and target < len(self.pages):
+            # A quick A -> B -> A can collapse to one event here. The device has
+            # still restored A's cached JPEG, so the last live canvas is no longer valid.
+            self._force.set()
+            self._save_departure()
             return target if target != self.index else None
+        if self._hidden:
+            self._save_departure()
         return (self.index + step) % len(self.pages) if step else None
 
     # --- selection ---------------------------------------------------------------------------------
@@ -322,6 +452,11 @@ class WidgetRunner:
         with self._cache_op_lock:
             self._cached.clear()   # a new count forgets the device's cache; a new order makes it wrong
             self._cache_jpeg.clear()
+            self._cache_writes.clear()
+            self._cache_due.clear()
+            self._cache_media = None
+            self._visit = None
+            self._exit_frames.clear()
             self._cache_gen.clear()
             self._warm = True
             if self.paged:
@@ -351,6 +486,8 @@ class WidgetRunner:
         browser: render.Browser | None = None
         tabs: dict[library.Widget, object] = {}
         sources: dict[library.Widget, media_source.MediaSource] = {}
+        pacing: AdaptiveFPS | None = None
+        idle: IdlePoll | None = None
         try:
             # --process-per-site: the pages (all file://) share one renderer process. Measured with five Néos
             # pages: 1.2 GB with a renderer per tab, 0.55 GB shared; capturing the shown page stays at 17-25 ms.
@@ -418,12 +555,14 @@ class WidgetRunner:
                         **(spectrum.snapshot() if spectrum is not None else {"spec": [], "lvl_l": 0, "lvl_r": 0}),
                         **self._keyboard_status(), "page_label": library.page_label(self.index)}
                 if hidden:
-                    # a stock page is on the screen: nothing to render; keep the page cache fresh so a knob
-                    # turn back still shows the page at once, and wait for the visibility event
+                    pacing = None
+                    # Track changes while hidden, but the device cannot accept cache writes yet.
                     self._refresh_cache(tabs, data, 1.0, sources=sources)
                     self._wake.wait(max(0.0, 1.0 - (time.monotonic() - started)))
                     continue
                 if widget in sources:
+                    pacing = None
+                    self._leave_page()
                     source = sources[widget]
                     frame, _, wait_s = source.current(started, library.page_label(self.index))
                     force = self._force.is_set()
@@ -436,7 +575,8 @@ class WidgetRunner:
                     if self._target is not None:
                         continue
                     if frame_changed or self._sender.shown is None:
-                        self._sender.post(frame, force, self.index if self.paged else None)
+                        self._sender.post(frame, force, self.index if self.paged else None,
+                                          visit=self._frame_visit(force))
                     if time.monotonic() - stats_at >= STATS_S:
                         now = time.monotonic(); dt = now - stats_at
                         f, g, b = self.frames - stats[0], self.regions - stats[1], self.bytes - stats[2]
@@ -447,7 +587,9 @@ class WidgetRunner:
                     self._wake.wait(max(0.0, wait_s - (time.monotonic() - started)))
                     continue
                 page = tabs[widget]
-                self._update_tab(page, data)
+                render_at = time.perf_counter()
+                tick = self._active_frame(widget, render_at)
+                self._update_tab(page, {**data, "frame": tick})
                 capture_key, captured = _capture(page)
                 force = self._force.is_set()
                 self._force.clear()
@@ -463,25 +605,52 @@ class WidgetRunner:
                         or ImageChops.difference(self._last_frame, frame).getbbox() is not None
                     )
                     if frame_changed:
-                        self._changed_at = time.monotonic()
+                        now = time.monotonic()
+                        # Isolated changes (e.g. a clock ticking once a second) are not continuous motion.
+                        if force or self._last_frame is None or now - self._changed_at < MOTION_GAP_S:
+                            self._motion_at = now
+                        self._changed_at = now
                     self._last_capture = capture_key
                     self._last_frame = frame
                 if self._target is not None:
                     continue   # the knob moved while this was rendered: it shows the page it left
+                rate = self._fps.get(widget, DEFAULT_FPS if self.screen is not None else 1.0 / self.interval)
+                if tick["inputs"]:
+                    self._motion_at = started
+                # A slow transfer may reduce sustained animation to one change per second.
+                # Only enter idle after a repeat, never while each capture still changes.
+                if (idle is not None or not frame_changed) and started - self._motion_at >= IDLE_AFTER_S:
+                    idle = idle or IdlePoll()
+                    interval = max(1.0 / rate, 1.0 / IDLE_FPS)
+                    if widget not in self._fps:
+                        interval = max(interval, self.interval)
+                    period = idle.delay(started, interval, 1.0 / rate, frame_changed)
+                    pacing = None
+                else:
+                    idle = None
+                    if widget in self._max_fps:
+                        if pacing is None or force:
+                            # A late completion for a previous page can only adjust its own controller.
+                            pacing = AdaptiveFPS(rate, self._max_fps[widget])
+                        rate = pacing.fps
+                    else:
+                        pacing = None
+                    period = 1.0 / rate
+                self._wake_for_input = idle is not None or rate < DEFAULT_FPS
                 if frame_changed or self._sender.shown is None:
-                    self._sender.post(frame, force, self.index if self.paged else None)
+                    self._sender.post(frame, force, self.index if self.paged else None,
+                                      visit=self._frame_visit(force, data),
+                                      pacing=pacing, render_s=time.perf_counter() - render_at)
                 if time.monotonic() - stats_at >= STATS_S:
                     now = time.monotonic(); dt = now - stats_at
                     f, g, b = self.frames - stats[0], self.regions - stats[1], self.bytes - stats[2]
                     self.log(f"{widget.name}: {f / dt:.1f} full + {g / dt:.1f} region frames/s, "
                              f"{b / dt / 1000:.1f} KB/s")
                     stats_at, stats = now, (self.frames, self.regions, self.bytes)
-                period = 1.0 / self._fps.get(widget, 1.0 / self.interval)
-                if time.monotonic() - self._changed_at >= IDLE_AFTER_S:
-                    period = max(period, 1.0 / IDLE_FPS)      # nothing moves: render less often
-                self._refresh_cache(tabs, data, period, sources=sources)
+                self._refresh_cache(tabs, data, period, sources=sources, animating=pacing is not None)
                 self._wake.wait(max(0.0, period - (time.monotonic() - started)))
         finally:
+            self._leave_page()
             if browser is not None:
                 with contextlib.suppress(Exception):
                     browser.close()
@@ -499,78 +668,174 @@ class WidgetRunner:
                 except Exception as exc:  # noqa: BLE001
                     self.log(f"reset pages: {exc}")
 
-    def _upload_cache(self, page: int, jpeg: bytes) -> None:
+    def _frame_visit(self, force: bool, data: dict | None = None) -> _Visit | None:
+        if not self.paged or not self.screen.capabilities.page_cache or not self.screen.cache_slot_bytes:
+            return None
+        track = _track_key(data) if data is not None else None  # native images don't depend on the song
+        if force or self._visit is None or self._visit.page != self.index or self._visit.track != track:
+            self._visit = _Visit(self.index, track)
+        return self._visit
+
+    def _save_departure(self) -> None:
+        """Keep the last confirmed pixels. Encoding and upload wait for the new page's first frame."""
+        visit, self._visit = self._visit, None
+        if visit is None or visit.page != self.index:
+            return
+        image = visit.shown
+        if image is None or (visit.track is not None and visit.track != self._cache_media):
+            return
+        self._invalidate_preview(visit.page, time.monotonic())
+        self._cache_jpeg.pop(visit.page, None)
+        self._exit_frames[visit.page] = image
+
+    def _upload_cache(self, page: int, jpeg: bytes) -> bool:
         result = self.screen.cache_page(page, jpeg)
         confirmed = getattr(result, "shown", not getattr(result, "hidden", False))
         if confirmed:
             self.bytes += len(jpeg)
-        # Unconfirmed uploads (hidden, superseded, or timed out) leave both the memoized JPEG
-        # encoding and the cooldown timestamp intact so the next due cycle retries cleanly without
-        # clobbering a newer generation or starving other pages.
+        return confirmed
+
+    @property
+    def _cache_blocked(self) -> bool:
+        return self._hidden or self._target is not None or self._force.is_set()
+
+    def _invalidate_preview(self, i: int, when: float) -> None:
+        """An old queued write must not make the replacement look confirmed."""
+        self._exit_frames.pop(i, None)
+        self._cache_due[i] = when
+        write = self._cache_writes.get(i)
+        if write is not None and not write.confirmed:
+            write.cancelled = True
+            del self._cache_writes[i]
+
+    def _reset_preview(self, i: int) -> None:
+        """An edited page must not resurrect an old visit when it next leaves the screen."""
+        if self._visit is not None and self._visit.page == i:
+            self._visit = None
+        self._invalidate_preview(i, time.monotonic())
+        self._cached.pop(i, None)
+        self._cache_jpeg.pop(i, None)
+
+    def _changed_previews(self, data: dict, sources: dict, now: float) -> None:
+        # Arbitrary HTML may use the track, including pages without a spectrum.
+        # Playing position and audio samples are deliberately absent.
+        key = _track_key(data)
+        if self._cache_media != key:
+            self._cache_media = key
+            if not self._warm:
+                for i, widget in enumerate(self.pages):
+                    if widget not in sources:
+                        self._invalidate_preview(i, now + CACHE_SETTLE_S)
+        for i, write in self._cache_writes.items():
+            if write.confirmed is False:
+                # Retry an interrupted upload promptly once. A persistently failing
+                # slot must not consume a significant share of the animation bandwidth.
+                delay = CACHE_REFRESH_S if write.retry else CACHE_SPACING_S
+                self._cache_due.setdefault(i, now + delay)
+
+    def _preview_slots(self, now: float, busy: bool) -> list[int]:
+        n = len(self.pages)
+
+        def distance(i: int) -> int:
+            return min((i - self.index) % n, (self.index - i) % n)
+
+        if self._warm:
+            return sorted(range(n), key=distance)
+        if self._cache_due:
+            # Queue the most recent departure behind the new live frame, even on a slow page.
+            if any(w.deadline is not None and w.confirmed is None for w in self._cache_writes.values()):
+                return []
+            ready = [i for i, at in self._cache_due.items() if now >= at]
+            exits = [i for i in ready if i in self._exit_frames]
+            if exits:
+                return [max(exits, key=self._cache_due.__getitem__)]
+            if now - self._cache_at < CACHE_UPDATE_S:
+                return []
+            if ready:
+                # For track changes prefer the next knob steps, then the current page.
+                return [min(ready, key=lambda i: (self._cache_due[i], abs(i - self.index) != 1,
+                                                  abs(i - self.index), -i))]
+        if now - self._cache_at < (CACHE_REFRESH_S if busy else CACHE_SPACING_S):
+            return []
+        due = [i for i in range(n) if i not in self._cache_due
+               and now - self._cached.get(i, float("-inf")) >= CACHE_REFRESH_S]
+        if busy and now - self._changed_at < CACHE_QUIET_S:
+            due = [i for i in due if i not in self._cache_jpeg and i not in self._exit_frames]
+        # Stock pages can reuse device RAM. During idle maintenance re-send the same
+        # departure JPEG so a lost slot recovers without redrawing the inactive page.
+        # Rotate ordinary maintenance through the stalest slots, even on fast pages.
+        return sorted(due, key=lambda i: (self._cached.get(i, float("-inf")), distance(i)))[:1]
+
+    def _preview_jpeg(self, i: int, tabs: dict, data: dict, sources: dict) -> bytes:
+        limit = self.screen.cache_slot_bytes
+        # An inactive tab or a clip's poster may show different pixels. Keep only the
+        # compressed snapshot once encoded, including through interrupted uploads.
+        snapshot = self._exit_frames.get(i)
+        if snapshot is not None:
+            if not isinstance(snapshot, bytes):
+                snapshot = encode_jpeg(snapshot, CACHE_QUALITY, optimize=True, max_bytes=limit)
+                self._exit_frames[i] = snapshot
+            return snapshot
+        widget = self.pages[i]
+        if widget in sources:
+            img, fkey = sources[widget].preview_frame(library.page_label(i))
+            capture_key = f"media:{fkey[0]}:{fkey[1]}".encode()
+        elif i == self.index and self._last_capture is not None and self._last_frame is not None:
+            capture_key, img = self._last_capture, self._last_frame
+        else:
+            tab = tabs[widget]
+            self._update_tab(tab, {**data, "page_label": library.page_label(i),
+                                   "frame": {"active": False, "dt_ms": 0, "inputs": []}})
+            capture_key, img = _capture(tab)
+        prev = self._cache_jpeg.get(i)
+        if prev is not None and prev[0] == capture_key:
+            return prev[1]
+        if img is None:
+            img = Image.open(io.BytesIO(capture_key)).convert("RGB")
+        jpeg = encode_jpeg(img, CACHE_QUALITY, optimize=True, max_bytes=limit)
+        self._cache_jpeg[i] = (capture_key, jpeg)
+        return jpeg
 
     def _refresh_cache(self, tabs: dict, data: dict, period: float,
-                       upload: Callable[[int, bytes], None] | None = None,
-                       sources: dict[library.Widget, media_source.MediaSource] | None = None) -> None:
-        """Keep the device's page cache (page cache firmware): every page's current picture, so a knob turn
-        shows it at once. All pages after (re)registering; then the stalest page, nearest the shown one
-        first, at most one per second, or one per CACHE_REFRESH_S while a fast page (meters) is shown."""
+                       upload: Callable[[int, bytes], bool | None] | None = None,
+                       sources: dict[library.Widget, media_source.MediaSource] | None = None,
+                       *, animating: bool = False) -> None:
+        """Fill the device slots, refresh changed content promptly and maintain the rest in quiet gaps."""
         screen = self.screen
         if not (self.paged and screen.capabilities.page_cache and screen.cache_slot_bytes):
             return
         now = time.monotonic()
-        spacing = CACHE_SPACING_S if period >= 0.5 else CACHE_REFRESH_S
-        if not self._warm and now - self._cache_at < spacing:
-            return
-        if upload is None:
-            sender = self._sender
-            epoch = self._cache_epoch
-            def _queue_cache(page: int, jpeg: bytes) -> None:
-                gen = self._cache_gen.get(page, 0) + 1
-                self._cache_gen[page] = gen
-                if sender is not None:
-                    sender.cache(page, jpeg, gen, epoch)
-                else:
-                    self._upload_cache(page, jpeg)
-            upload = _queue_cache
-        n = len(self.pages)
-        due = [i for i in range(n) if now - self._cached.get(i, float("-inf")) >= CACHE_REFRESH_S]
-        if self._warm:
-            due.sort(key=lambda i: min((i - self.index) % n, (self.index - i) % n))
-        else:
-            # Stalest page first so fast pages (spacing == CACHE_REFRESH_S) rotate through every
-            # page instead of endlessly re-uploading the currently visible page; ties go to nearest.
-            due.sort(key=lambda i: (self._cached.get(i, float("-inf")),
-                                    min((i - self.index) % n, (self.index - i) % n)))
-        shown_live = not (self._hidden and screen is not None)
         sources = sources or {}
-        for i in due if self._warm else due[:1]:
-            widget = self.pages[i]
-            if widget in sources:
-                img, fkey = sources[widget].preview_frame(library.page_label(i))
-                capture_key = f"media:{fkey[0]}:{fkey[1]}".encode()
-            elif i == self.index and shown_live and self._last_capture is not None and self._last_frame is not None:
-                capture_key, img = self._last_capture, self._last_frame
-            else:
-                tab = tabs[widget]
-                self._update_tab(tab, {**data, "page_label": library.page_label(i)})
-                capture_key, img = _capture(tab)
+        self._changed_previews(data, sources, now)
+        if self._hidden or self._target is not None:
+            return
+        for i in self._preview_slots(now, animating or period < CACHE_QUIET_S):
+            urgent = i in self._cache_due
+            self._cache_due.pop(i, None)
             try:
-                prev = self._cache_jpeg.get(i)
-                if prev is not None and prev[0] == capture_key:
-                    jpeg = prev[1]
-                else:
-                    if img is None:
-                        img = Image.open(io.BytesIO(capture_key)).convert("RGB")
-                    jpeg = encode_jpeg(img, CACHE_QUALITY, optimize=True, max_bytes=screen.cache_slot_bytes)
-                    self._cache_jpeg[i] = (capture_key, jpeg)
+                jpeg = self._preview_jpeg(i, tabs, data, sources)
                 self._cached[i] = now
-                upload(i, jpeg)
+                last = self._cache_writes.get(i)
+                if urgent and last and last.confirmed and last.jpeg == jpeg:
+                    continue  # e.g. a static custom page unaffected by the new track
+                self._cache_at = now
+                if self._sender is not None and upload is None:
+                    gen = self._cache_gen.get(i, 0) + 1
+                    self._cache_gen[i] = gen
+                    write = self._sender.cache(i, jpeg, gen, self._cache_epoch, urgent=urgent)
+                else:
+                    confirmed = self._upload_cache(i, jpeg) if upload is None else upload(i, jpeg) is not False
+                    write = _CacheWrite(jpeg, confirmed=confirmed)
+                write.retry = last is not None and last.confirmed is False
+                self._cache_writes[i] = write
             except (ValueError, FrameRejected) as exc:
                 self._cached[i] = now
+                self._cache_at = now
+                self._exit_frames.pop(i, None)
                 self._cache_jpeg.pop(i, None)
+                self._cache_writes.pop(i, None)
                 self.log(f"page cache {library.page_label(i)}: {exc}")
         self._warm = False
-        self._cache_at = now
 
     @staticmethod
     def _file_stamp(path: Path) -> tuple[int, int] | None:
@@ -621,11 +886,14 @@ class WidgetRunner:
                 self._file_stamps[new] = self._file_stamps.pop(old)
             if old in self._fps:
                 self._fps[new] = self._fps.pop(old)
+            if old in self._max_fps:
+                self._max_fps[new] = self._max_fps.pop(old)
+            if old in self._input_pages:
+                self._input_pages.discard(old)
+                self._input_pages.add(new)
             if old in self._quality:
                 self._quality[new] = self._quality.pop(old)
-            if old in self._audio:
-                self._audio.discard(old)
-                self._audio.add(new)
+            self._audio.discard(old)
             live = old in self._live_options
             if live:
                 self._live_options.discard(old)
@@ -633,7 +901,12 @@ class WidgetRunner:
             try:
                 if live:
                     opts = dict(parse_qsl(new.query, keep_blank_values=True))
-                    page.evaluate("opts => window.neos75SetOptions ? window.neos75SetOptions(opts) : null", opts)
+                    # A style change can add or remove the page's spectrum without reloading it.
+                    if page.evaluate("""async opts => {
+                        await window.neos75SetOptions?.(opts);
+                        return 'audio' in document.body.dataset;
+                    }""", opts):
+                        self._audio.add(new)
                 else:
                     self._open(page, new)
                     self._read_page_attrs(page, new)
@@ -643,8 +916,7 @@ class WidgetRunner:
                 self._open(page, new)
                 self._read_page_attrs(page, new)
                 self._tab_artwork_id.pop(page, None)
-            self._cached.pop(i, None)
-            self._cache_jpeg.pop(i, None)
+            self._reset_preview(i)
             if i == self.index:
                 self._last_capture = None
                 self._last_frame = None
@@ -653,11 +925,21 @@ class WidgetRunner:
         self.pages = new_pages
 
     def _read_page_attrs(self, page, widget: library.Widget) -> None:  # noqa: ANN001
-        fps = page.evaluate("() => parseFloat(document.body.dataset.fps || '0')")
-        if fps > 0:
-            self._fps[widget] = min(30.0, fps)
+        fps = page.evaluate("() => Number(document.body.dataset.fps || '0')") or 0
+        maximum = page.evaluate("() => Number(document.body.dataset.maxFps || '0')") or 0
+        start, ceiling = page_rates(fps, maximum)
+        if fps >= MIN_FPS or maximum >= MIN_FPS:
+            self._fps[widget] = start
         else:
             self._fps.pop(widget, None)
+        if start < ceiling and self.screen is not None:
+            self._max_fps[widget] = ceiling
+        else:
+            self._max_fps.pop(widget, None)
+        if page.evaluate("() => 'knobInput' in document.body.dataset && typeof window.neos75Update === 'function'"):
+            self._input_pages.add(widget)
+        else:
+            self._input_pages.discard(widget)
         if page.evaluate("() => 'audio' in document.body.dataset"):
             self._audio.add(widget)
         else:
@@ -695,8 +977,7 @@ class WidgetRunner:
                         self.log(f"reload media {widget.name}: {exc}")
                         continue
                     self._clear_media_encode_cache()
-                    self._cached.pop(i, None)
-                    self._cache_jpeg.pop(i, None)
+                    self._reset_preview(i)
                     self.log(f"reloaded edited media: {widget.name}")
                     reloaded = True
                 continue
@@ -713,8 +994,7 @@ class WidgetRunner:
             except Exception as exc:  # noqa: BLE001 - keep running if the file was half-written
                 self.log(f"reload {widget.name}: {exc}")
                 continue
-            self._cached.pop(i, None)
-            self._cache_jpeg.pop(i, None)
+            self._reset_preview(i)
             self.log(f"reloaded edited page: {widget.name}")
             reloaded = True
         return reloaded
@@ -735,6 +1015,8 @@ class WidgetRunner:
             self._tab_artwork_id.pop(closed_tab, None)
             closed_tab.close()
             self._file_stamps.pop(path, None)
+            self._max_fps.pop(path, None)
+            self._input_pages.discard(path)
             self._live_options.discard(path)
         need_browser: list[library.Widget] = []
         for path in self.pages:
@@ -750,6 +1032,8 @@ class WidgetRunner:
                         self._tab_artwork_id.pop(closed_tab, None)
                         closed_tab.close()
                         self._file_stamps.pop(path, None)
+                        self._max_fps.pop(path, None)
+                        self._input_pages.discard(path)
                         self._live_options.discard(path)
                     self.log(f"RAM media cache: {path.name} ({len(sources[path]._base_frames)} frame(s))")
                     continue
@@ -797,12 +1081,10 @@ class WidgetRunner:
                 _, (_, dropped) = self._media_encode_cache.popitem(last=False)
                 self._media_encode_bytes -= sum(len(b) for b in dropped)
 
-    def _show(self, frame: Image.Image, shown: Image.Image | None) -> bool:
-        """Bring the screen from `shown` to `frame`: nothing if equal, region frames for the changed parts
-        when the firmware has them (`capabilities.region`) and they are small, a full frame otherwise. True
-        if the screen now shows `frame`."""
+    def _show(self, frame: Image.Image, shown: Image.Image | None) -> Image.Image | None:
+        """Return the acknowledged canvas for the next comparison, or None to force a full retry."""
         if shown is frame:
-            return True
+            return frame
         region_ok = self.screen is not None and self.screen.capabilities.region
         quality = self._quality.get(self.pages[self.index], self.quality)
         curr_key = frame.info.get("neos_media_key")
@@ -823,57 +1105,62 @@ class WidgetRunner:
                     try:
                         for (x, y, _, _), jpeg in zip(cached_rects, cached_jpegs):
                             if not self._still_on(self._sending_page):
-                                return False
+                                return None
                             result = self.screen.show_region(jpeg, x, y)
                             if not result.shown:
-                                return False
+                                return None
                             self.regions += 1
                             self.bytes += len(jpeg)
-                        return True
+                        return frame
                     except FrameRejected as exc:
                         if exc.status != c.FRAME_NO_CANVAS:
                             raise
                         # Fall through to send a full frame when canvas is absent.
                 else:
-                    return self._send(cached_jpegs[0])
+                    return frame if self._send(cached_jpegs[0]) else None
         if region_ok:
-            rects = dirty_regions(shown, frame)
+            if curr_key is None and prev_key is None:
+                rects, canvas = live_regions(shown, frame)
+            else:
+                # Cached media transitions are keyed by exact source frames.
+                rects, canvas = dirty_regions(shown, frame), frame
             if rects == []:
-                return True
+                return canvas
         else:
             if shown is not None and shown.size == frame.size and ImageChops.difference(shown, frame).getbbox() is None:
-                return True
+                return frame
             rects = None
         if rects:
             try:
                 encoded_regions: list[bytes] = []
                 for x, y, w, h in rects:
                     if not self._still_on(self._sending_page):
-                        return False
+                        return None
                     jpeg = encode_jpeg(frame.crop((x, y, x + w, y + h)), quality, optimize=True, max_bytes=region_max)
                     encoded_regions.append(jpeg)
                     result = self.screen.show_region(jpeg, x, y)
                     if not result.shown:
-                        return False
+                        return None
                     self.regions += 1
                     self.bytes += len(jpeg)
                 if cache_key is not None:
                     self._cache_media_encode(cache_key, rects, encoded_regions)
-                return True
+                return canvas
             except FrameRejected as exc:
                 if exc.status != c.FRAME_NO_CANVAS:
                     raise
         full_jpeg = encode_jpeg(frame, quality, optimize=True, max_bytes=full_max)
         if cache_key is not None:
             self._cache_media_encode(cache_key, None, [full_jpeg])
-        return self._send(full_jpeg)
+        return frame if self._send(full_jpeg) else None
 
     def _send(self, jpeg: bytes) -> bool:
-        self.frames += 1
-        self.bytes += len(jpeg)
         if self.out_dir is not None:
             self.out_dir.mkdir(parents=True, exist_ok=True)
-            (self.out_dir / f"{self.frames:04d}_{self.pages[self.index].stem}.jpg").write_bytes(jpeg)
-            return True
-        result = self.screen.show_jpeg(jpeg)
-        return bool(result.shown)
+            (self.out_dir / f"{self.frames + 1:04d}_{self.pages[self.index].stem}.jpg").write_bytes(jpeg)
+        elif not self.screen.show_jpeg(jpeg).shown:
+            return False
+        # Like regions, count a full frame only after confirmation. The mirror uses this as a ready signal.
+        self.frames += 1
+        self.bytes += len(jpeg)
+        return True

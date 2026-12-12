@@ -3,9 +3,22 @@
      Tom Hazledine, https://codepen.io/tomhazledine/pen/RwxeVw (CodePen, MIT): its markup and its stylesheet
      (../widgets/third_party/cassette.css, compiled from ../widgets/src/cassette.scss). Changed: the shell fills
      480x360, handwritten local CJK/Latin labels, optional printed album stamp & cover-accent cassette theme
-     (`cover=theme|stamp|off`), transport and time pad-printed on the shell, tape packs following progress. -->
+     (`cover=0` hides the stamp, `tint=0` keeps the original colours), transport and time pad-printed on the shell. -->
 <html><head><meta charset="utf-8">
-<link rel="stylesheet" href="neos.css">
+<meta name="neos75:title" content="磁带">
+<meta name="neos75:description" content="手写标签配上随播放转动的带轴，封面贴纸和取色可单独开关">
+<meta name="neos75:options" content='[
+  {"key":"cover","type":"bool","label":"显示封面","on":"1","off":"0","default":true,
+   "aliases":{"theme":{"cover":"1","tint":"1"},"stamp":{"cover":"1","tint":"0"},"off":{"cover":"0","tint":"0"}}},
+  {"key":"tint","type":"bool","label":"封面取色","on":"1","off":"0","default":true}
+]'>
+<meta name="neos75:variants" content='[
+  {"label":"封面＋取色","options":{"cover":"1","tint":"1"}},
+  {"label":"仅封面","options":{"cover":"1","tint":"0"}},
+  {"label":"仅取色","options":{"cover":"0","tint":"1"}},
+  {"label":"原版","options":{"cover":"0","tint":"0"}}
+]'>
+<link rel="stylesheet" href="../neos/neos.css">
 <link rel="stylesheet" href="../vendor/fonts/lato/400.css">
 <link rel="stylesheet" href="../vendor/fonts/lato/900.css">
 <link rel="stylesheet" href="../vendor/fonts/shadows-into-light/400.css">
@@ -13,7 +26,7 @@
 <link rel="stylesheet" href="../widgets/third_party/cassette.css">
 <style>
 /* the cassette is the screen: 20em x 15em at 24px (the pen's 20x12em shell, made taller) */
-body { background: #000; }
+body { background: #000; --hub: #39b7c2; --hub-dark: #2a99a3; }
 .cassetteOuter { position: absolute; left: 0; top: 0; margin: 0; width: 480px; height: 360px; font-size: 24px;
   border-radius: .45em;
   /* moulded plastic: a little lighter at the top, darker towards the bottom, a faint sheen across */
@@ -29,16 +42,14 @@ body { background: #000; }
 .sticker .cursive.artist { left: 92px; top: 42px; height: 33px; font-size: 23px; line-height: 33px; color: #5a62b8; }
 .has-art .sticker .cursive { right: 98px; }
 .sticker .stripe { top: 3.6em; border-top-color: var(--ink, #fd6139); }
-.middle { top: 3.8em; }
+/* Center the moving teeth on (144,160) and (336,160), two 32×32 tile-aligned regions. */
+.middle { top: 3.82em; }
 .sticker .c90, .sticker .logo { bottom: .15em; }
-.theme-color { --ink: var(--accent); --hub: var(--accent); --hub-dark: color-mix(in srgb, var(--accent) 78%, black); }
-.circle { background: var(--hub, #39b7c2);
-  box-shadow: inset #bbbbbb 0 0 0 .2em, inset rgb(148.75, 148.75, 148.75) 0 .1em 0 .2em, inset #efeeeb 0 .1em 0 .4em,
-    inset rgb(182.33, 177.79, 164.17) 0 .2em 0 .4em, inset var(--hub-dark, #2a99a3) -.7em 1.5em 0 0; }
-.window { background: var(--hub-dark, #2a99a3); }
-/* A paper print with a small piece of tape, above the reel window. */
+.has-accent { --ink: var(--accent); --hub: var(--accent); --hub-dark: color-mix(in srgb, var(--accent) 78%, black); }
+.window { background: var(--hub-dark); }
+/* Keep the angled print on its own layer so repainting the teeth can't change its edge pixels. */
 #stamp { position: absolute; right: 18px; top: 6px; width: 70px; height: 70px; padding: 3px;
-  background: #fffcf6; transform: rotate(5deg); border-radius: 1px; display: none;
+  background: #fffcf6; transform: rotate(5deg); will-change: transform; border-radius: 1px; display: none;
   box-shadow: 0 1px 2px #21120055, 1px 2px 5px #35290f29; }
 #stamp img { width: 100%; height: 100%; object-fit: cover; display: block; }
 #stamp::after { content: ""; position: absolute; width: 32px; height: 11px; left: 16px; top: -4px;
@@ -52,8 +63,8 @@ body { background: #000; }
 .print.l { left: .35em; } .print.r { right: .35em; }
 .print .cap { display: block; font-size: .5em; font-weight: 900; letter-spacing: .14em; line-height: 1.5em; color: #5c5c5c; }
 .print .t { display: block; font-size: 1.05em; font-weight: 900; line-height: 1.2em; font-variant-numeric: tabular-nums; }
-</style></head><body data-status="off" data-pill="off" data-fps="12" data-quality="80" data-live-options>
-<div class="cassetteOuter" id="tape">
+</style></head><body data-status="off" data-pill="off" data-quality="80" data-live-options>
+<div class="cassetteOuter">
   <span class="screw screw1"><span class="screwInner"></span></span><span class="screw screw2"><span class="screwInner"></span></span>
   <span class="screw screw3"><span class="screwInner"></span></span><span class="screw screw4"><span class="screwInner"></span></span>
   <div class="stickerOuter"><div class="sticker">
@@ -61,10 +72,10 @@ body { background: #000; }
     <div id="stamp"><img id="stampImg" alt=""></div>
     <span class="stripe"></span>
     <span class="c90">D-C90</span><span class="logo">T.F.H.®</span>
-    <div class="middle clearfix">
-      <span class="circle one"><span class="teethBox"><span class="teeth"></span><span class="teeth"></span><span class="teeth"></span></span></span>
+    <div class="middle" id="tape">
+      <span class="circle one" id="leftHub"><span class="teethBox"><span class="teeth"></span><span class="teeth"></span><span class="teeth"></span></span></span>
       <div class="window"><span class="reelOne"></span><span class="reelTwo"></span></div>
-      <span class="circle two"><span class="teethBox"><span class="teeth"></span><span class="teeth"></span><span class="teeth"></span></span></span>
+      <span class="circle two" id="rightHub"><span class="teethBox"><span class="teeth"></span><span class="teeth"></span><span class="teeth"></span></span></span>
     </div>
   </div></div>
   <div class="print l"><span class="cap" id="mode"></span><span class="t" id="pos"></span></div>
@@ -74,18 +85,17 @@ body { background: #000; }
     <span class="holes one"></span><span class="holes two"></span></div>
 </div>
 <script src="../widgets/data.js"></script>
-<script src="music.js"></script>
+<script src="../neos/music.js"></script>
 <script src="../widgets/cassette_deck.js"></script>
 <script>
 window.render = () => {
-  const art = music.cover(stampImg, DATA.options.cover !== "off");
-  const theme = art && DATA.options.cover !== "stamp" && !!DATA.artwork_color;
-  document.body.classList.toggle("theme-color", theme);
+  const art = music.cover(stampImg, DATA.options.cover !== "0", DATA.options.tint !== "0");
   // the tape runs with the song (full at the start, empty at the end), rewinds visibly when it has to go back,
   // and loops a virtual side when the player gives no duration (see cassette_deck.js)
   const deck = tapeDeck(DATA);
-  widgetDOM.style(tape, "--p", deck.p);
-  widgetDOM.style(tape, "--spin", `${deck.spin}deg`);
+  widgetDOM.style(tape, "--p", deck.pack);
+  widgetDOM.style(leftHub, "--spin", `${deck.leftSpin}deg`);
+  widgetDOM.style(rightHub, "--spin", `${deck.rightSpin}deg`);
   music.line(title, DATA.has_media ? DATA.title : "No tape", art ? 20 : 0);
   music.line(artist, DATA.has_media ? DATA.artist || "" : "", art ? 18 : 0);
   // Kana in either field identifies a Japanese track, including a kanji-only artist or title.
@@ -97,4 +107,4 @@ window.render = () => {
 };
 render();
 </script>
-<script src="status.js"></script></body></html>
+<script src="../neos/status.js"></script></body></html>

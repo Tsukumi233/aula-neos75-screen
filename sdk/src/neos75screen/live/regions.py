@@ -15,27 +15,38 @@ FULL_SHARE = 0.45          # changed area above this share of the screen: send a
 MAX_REGIONS = 4            # maximum rectangles sent per update
 MAX_PIXELS = 40960         # firmware limit per region (81920 bytes beside the canvas; the page cache follows)
 _ZERO_TILE_ROW = bytes(TILE * 3)
+# A composited repaint can shift thousands of samples by 1–3. On large HTML
+# updates only, retry below one step of even the finest RGB565 channel (green).
+_IGNORE_ROUNDOFF = bytes(4) + bytes(range(4, 256))
 
 Rect = tuple[int, int, int, int]   # x, y, w, h
 
 
 def changed_tiles(previous: Image.Image, current: Image.Image) -> set[tuple[int, int]]:
     """(column, row) of every 16x16 tile that differs (the last row may be a partial tile)."""
+    return _tiles(_difference(previous, current))
+
+
+def _difference(previous: Image.Image, current: Image.Image) -> Image.Image:
     # RGB, not greyscale: a one-step change in one channel would round to 0 in L
     prev_rgb = previous if previous.mode == "RGB" else previous.convert("RGB")
     curr_rgb = current if current.mode == "RGB" else current.convert("RGB")
-    diff = ImageChops.difference(prev_rgb, curr_rgb)
+    return ImageChops.difference(prev_rgb, curr_rgb)
+
+
+def _tiles(diff: Image.Image, *, ignore_roundoff: bool = False) -> set[tuple[int, int]]:
     box = diff.getbbox()
     if box is None:
         return set()
-    w, h = current.size
+    w, h = diff.size
     c0, r0 = box[0] // TILE, box[1] // TILE
     c1, r1 = -(-box[2] // TILE), -(-box[3] // TILE)
-    if c1 - c0 == 1 and r1 - r0 == 1:
+    if not ignore_roundoff and c1 - c0 == 1 and r1 - r0 == 1:
         return {(c0, r0)}
     x0, y0 = c0 * TILE, r0 * TILE
     x1, y1 = min(w, c1 * TILE), min(h, r1 * TILE)
-    sub = memoryview(diff.crop((x0, y0, x1, y1)).tobytes())
+    pixels = diff.crop((x0, y0, x1, y1)).tobytes()
+    sub = memoryview(pixels.translate(_IGNORE_ROUNDOFF) if ignore_roundoff else pixels)
     stride = (x1 - x0) * 3
     tiles: set[tuple[int, int]] = set()
     for r in range(r0, r1):
@@ -119,15 +130,45 @@ def dirty_regions(previous: Image.Image | None, current: Image.Image) -> list[Re
     """[] if nothing changed, the regions to send, or None when a full frame is the better choice."""
     if previous is None or previous.size != current.size:
         return None
-    tiles = changed_tiles(previous, current)
+    return _regions(changed_tiles(previous, current), current.size)
+
+
+def _regions(tiles: set[tuple[int, int]], size: tuple[int, int]) -> list[Rect] | None:
     if not tiles:
         return []
-    rects = [_rect(group, current.size) for group in _clusters(tiles)]
+    width, height = size
+    if len(tiles) * TILE * TILE > FULL_SHARE * width * height:
+        return None
+    rects = [_rect(group, size) for group in _clusters(tiles)]
     if any(y < 0 or w % TILE or w * h > MAX_PIXELS for _, y, w, h in rects):
         return None
     if len(rects) > 1:
-        rects = _coalesce(rects, current.height)
+        rects = _coalesce(rects, height)
     area = sum(w * h for _, _, w, h in rects)
-    if len(rects) > MAX_REGIONS or area > FULL_SHARE * current.size[0] * current.size[1]:
+    if len(rects) > MAX_REGIONS or area > FULL_SHARE * width * height:
         return None
     return sorted(rects, key=lambda r: (r[1], r[0]))
+
+
+def live_regions(previous: Image.Image | None, current: Image.Image) -> tuple[list[Rect] | None, Image.Image]:
+    """Plan an HTML update and the comparison image to use *only* after it succeeds."""
+    if previous is None or previous.size != current.size:
+        return None, current
+    diff = _difference(previous, current)
+    exact = _regions(_tiles(diff), current.size)
+    area = current.width * current.height if exact is None else sum(w * h for _, _, w, h in exact)
+    if area <= MAX_PIXELS:
+        return exact, current
+
+    # An almost unchanged background can join distant moving objects into one oversized box.
+    rects = _regions(_tiles(diff, ignore_roundoff=True), current.size)
+    if rects is None or sum(w * h for _, _, w, h in rects) >= area:
+        return exact, current
+    if not rects:
+        return [], previous
+    # Keep unsent pixels at their last acknowledged values so slow fades accumulate.
+    # Neither input can be mutated: both can still be in use by the renderer or the mirror.
+    canvas = previous.copy()
+    for x, y, w, h in rects:
+        canvas.paste(current.crop((x, y, x + w, y + h)), (x, y))
+    return rects, canvas

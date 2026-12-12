@@ -13,7 +13,7 @@ body { background: #101218; }
 .page-pill { min-width: 74px; padding: 0 10px; font-size: 14px;
   background: #070b162b; border-color: #ffffff24; color: #f7f9ffed; text-shadow: 0 1px 3px #0006; }
 
-/* Leave the two outside strips free for the page number and live meter. */
+/* Keep the page number and playback state clear of the artwork. */
 #art-frame { left: 114px; top: 16px; width: 252px; height: 252px; border-radius: 8px;
   box-shadow: 0 12px 32px -4px #020308a8, 0 2px 5px #0004; }
 .turntable #art-frame, body:not(.has-art) #art-frame { border-radius: 50%; }
@@ -22,15 +22,12 @@ body { background: #101218; }
   box-shadow: 0 0 0 2px #18191b, 0 3px 1px 2px #07080b; }
 .turntable .platter, body:not(.has-art) .platter { display: block; }
 .platter .vinyl { inset: 4px; }
-.platter .vinyl::before { content: ""; position: absolute; inset: 51px; border-radius: 50%;
+body:not(.has-art) .platter .vinyl::before { content: ""; position: absolute; inset: 51px; border-radius: 50%;
   background: radial-gradient(circle, #343945, #15181e 62%, #41444a 63%, #0d0e12 66%, #0b0c0d 69%, #494b50 70%); }
-.turntable #artImg { position: absolute; inset: 68px; width: 116px; height: 116px;
-  border-radius: 50%; transform: rotate(var(--spin, 0deg)); box-shadow: 0 0 0 1px #101012; }
+/* The artwork spans 68% of the 244px black disc. Keep it centred as it turns. */
+.turntable #artImg { position: absolute; inset: 0; margin: auto; width: 166px; height: 166px;
+  border-radius: 50%; transform: rotate(var(--spin, 0deg)); box-shadow: 0 0 0 4px #09090b; }
 body:not(.has-art) #artImg { display: none; }
-#spindle { position: absolute; inset: calc(50% - 2px); border-radius: 50%; display: none;
-  background: radial-gradient(circle at 35% 30%, white, #8d93a2 48%, #23252c 74%);
-  box-shadow: 0 0 0 1px #101218a6; }
-.turntable #spindle, body:not(.has-art) #spindle { display: block; }
 #arm { display: none; position: absolute; left: 367px; top: 59px; transform-origin: 16px 16px;
   filter: drop-shadow(2px 3px 2px #000b); }
 .turntable #arm { display: block; }
@@ -42,20 +39,19 @@ body:not(.has-art) #artImg { display: none; }
 #state, #mini-spec { position: absolute; top: 20px; right: 20px; width: 74px; height: 25px; }
 #state { font-size: 14px; text-align: right; line-height: 25px; color: #f1f3f9; }
 #mini-spec { display: flex; align-items: center; gap: 2px; visibility: hidden; }
-.playing #mini-spec { visibility: visible; }
+.playing[data-audio] #mini-spec { visibility: visible; }
 #mini-spec i { flex: 1; height: 2px; border-radius: 2px; background: var(--pale, #b6bbc4); }
 #track { left: 20px; right: 20px; top: 344px; }
 time { position: absolute; top: 314px; font-size: 14px; line-height: 20px; color: #c6cbd3; font-variant-numeric: tabular-nums; }
 #pos { left: 20px; }
 #dur { right: 20px; }
 .playing time, .playing #dot { visibility: hidden; }
-</style></head><body class="music" data-status="off" data-fps="12" data-quality="84" data-audio data-live-options>
+</style></head><body class="music" data-status="off" data-fps="12" data-quality="84" data-live-options>
 <img id="backdrop" alt="">
 <div class="shade"></div>
 <div class="sleeve" id="art-frame">
   <div class="platter"><div class="vinyl"></div></div>
   <img id="artImg" alt="">
-  <div id="spindle"></div>
 </div>
 <svg id="arm" width="32" height="164" viewBox="0 0 32 164">
   <defs>
@@ -85,7 +81,7 @@ time { position: absolute; top: 314px; font-size: 14px; line-height: 20px; color
 <script src="music.js"></script>
 <script>
 const miniSpec = document.getElementById("mini-spec");
-const miniBars = Array.from({length: 16}, () => miniSpec.appendChild(document.createElement("i")));
+let miniBars;
 window.render = () => {
   const platter = DATA.options.style === "platter";
   const art = music.cover(artImg);
@@ -99,6 +95,12 @@ window.render = () => {
   music.line(title, DATA.has_media ? DATA.title : "Nothing playing", 19);
   music.line(artist, DATA.artist, 14);
   music.progress();
+  if (platter) {
+    document.body.removeAttribute("data-audio");
+    return;
+  }
+  widgetDOM.attr(document.body, "data-audio", "");
+  miniBars ??= Array.from({length: 16}, () => miniSpec.appendChild(document.createElement("i")));
   const values = DATA.spec || [];
   miniBars.forEach((band, i) => {
     const value = playing ? values[Math.round(i * 23 / 15)] || 0 : 0;

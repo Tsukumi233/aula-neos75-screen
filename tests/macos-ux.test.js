@@ -479,7 +479,7 @@ test("main process notifies service once when a macOS permission transitions fro
 // The renderer uses only these DOM operations for the cards. Run the actual event handlers in a VM.
 class Element {
   constructor(tag) {
-    this.tag = tag; this.children = []; this.dataset = {}; this.textContent = ""; this.classes = new Set();
+    this.tag = tag; this.children = []; this.dataset = {}; this.style = {}; this.textContent = ""; this.classes = new Set();
     this.classList = {
       add: (...c) => c.forEach(x => this.classes.add(x)),
       remove: (...c) => c.forEach(x => this.classes.delete(x)),
@@ -526,6 +526,64 @@ function renderer(platform) {
   const run = code => vm.runInContext(code, context);
   return { run, context, kb: run("KB"), list, panel, hintBar };
 }
+
+test("drawer presets follow both switches and edit the service's normalized options", () => {
+  const { context, run } = renderer("darwin");
+  const nodes = new Map();
+  const get = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, new Element("div"));
+    return nodes.get(selector);
+  };
+  context.document.querySelector = get;
+  context.URLSearchParams = URLSearchParams;
+  context.renderServerDrawerPreview = () => {};
+  const state = run("S");
+  const pairs = [["1", "1"], ["1", "0"], ["0", "1"], ["0", "0"]];
+  state.widgets = [{
+    name: "custom",
+    options: ["a", "b"].map(key => ({ key, type: "bool", on: "1", off: "0", default: true })),
+    variants: pairs.map(([a, b]) => ({ label: a + b, options: { a, b } })),
+  }];
+  const options = { b: "0", extra: "keep" };
+  state.pages = [{ name: "custom", entry: "custom?legacy=old", options }];
+  run('openDrawer({ mode: "edit", index: 0 })');
+  const presets = () => get("#d-variants").querySelectorAll("button");
+  const switches = () => get("#d-options").querySelectorAll("input");
+  function check(label, expected) {
+    const [name, params] = get("#d-entry").textContent.split("?");
+    assert.equal(name, "custom");
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(params)), { ...expected, extra: "keep" });
+    assert.equal(switches().map(s => Number(s.checked)).join(""), label);
+    assert.deepEqual(presets().filter(b => b.classList.contains("active")).map(b => b.text), [label]);
+    for (const button of presets()) assert.equal(button["aria-pressed"], String(button.text === label));
+  }
+  function toggle(index) {
+    const input = switches()[index];
+    input.checked = !input.checked;
+    input.onchange();
+  }
+  check("10", { b: "0" });
+  toggle(0);
+  check("00", { a: "0", b: "0" });
+  toggle(1);
+  check("01", { a: "0" });
+  toggle(0);
+  check("11", {});
+  presets()[1].onclick();
+  check("10", { b: "0" });
+  assert.deepEqual(options, { b: "0", extra: "keep" });
+});
+
+test("empty option values match defaults in combo presets, including an empty bool on-value", () => {
+  const { context } = renderer("win32");
+  const widget = {
+    options: [{ key: "mode", type: "select", default: "light" }, { key: "flag", type: "bool", on: "", off: "0" }],
+    variants: [{ options: { mode: "light", flag: "" } }, { options: { mode: "dark", flag: "0" } }],
+  };
+  assert.equal(context.activeVariantIndex({ mode: "" }, widget), 0);
+  assert.equal(context.activeVariantIndex({ mode: "dark", flag: "0" }, widget), 1);
+  assert.equal(context.activeVariantIndex({ mode: "dark" }, widget), -1);
+});
 
 test("shortcut recorder distinguishes Command from Windows, including modified Escape", () => {
   for (const [platform, mod] of [["darwin", "cmd"], ["win32", "win"]]) {

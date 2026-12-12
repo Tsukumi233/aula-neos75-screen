@@ -2,15 +2,6 @@
   box-sizing: border-box;
 }
 
-.clearfix:before, .clearfix:after {
-  content: " ";
-  display: table;
-}
-
-.clearfix:after {
-  clear: both;
-}
-
 .cassetteOuter {
   position: relative;
   margin: 0em auto;
@@ -195,55 +186,73 @@
 }
 
 .middle {
+  --axis: 4em;
+  --seat: 2.4em;
   position: absolute;
   left: 20%;
   top: 2.75em;
   width: 60%;
+  height: var(--seat);
+  box-sizing: content-box;
   background: #bbbbbb;
-  padding: 0.2em;
+  padding: 0.2em 0;
   border-radius: 0.4em;
   border-top: rgb(212.5, 212.5, 212.5) solid 0.1em;
   border-bottom: rgb(148.75, 148.75, 148.75) solid 0.1em;
   box-shadow: #bbbbbb 0 0 0 0.5em, #888888 0 -1px 0 0.5em;
 }
 
-.circle {
-  display: block;
-  position: relative;
-  float: left;
-  width: 2.3em;
-  height: 2.4em;
+.circle, .reelOne, .reelTwo {
+  position: absolute;
+  top: 50%;
+  width: var(--d);
+  height: var(--d);
   border-radius: 50%;
-  background: #E8A33D;
+  margin-top: calc(var(--d) / -2);
+  margin-left: calc(var(--d) / -2);
+}
+
+.circle.one, .reelOne {
+  left: calc(50% - var(--axis));
+}
+
+.circle.two, .reelTwo {
+  left: calc(50% + var(--axis));
+}
+
+.circle {
+  --d:var(--seat);
+  background: #bbbbbb;
   border-top: rgb(161.5, 161.5, 161.5) solid 0.1em;
   border-bottom: rgb(225.25, 225.25, 225.25) solid 0.1em;
-  box-shadow: inset #bbbbbb 0 0 0 0.2em, inset rgb(148.75, 148.75, 148.75) 0 0.1em 0 0.2em, inset #efeeeb 0 0.1em 0 0.4em, inset rgb(182.3333333333, 177.7916666667, 164.1666666667) 0 0.2em 0 0.4em, inset rgb(216.3502304147, 139.400921659, 25.6497695853) -0.7em 1.5em 0 0;
 }
-.circle.two {
-  float: right;
+
+.circle::before, .teethBox, .teeth {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+
+.circle::before {
+  content: "";
+  width: 1.16em;
+  height: 1.16em;
+  border-radius: 50%;
+  background: var(--hub, #E8A33D);
+  box-shadow: 0 0 0 0.25em #efeeeb, 0 -0.1em 0 0.25em rgb(148.75, 148.75, 148.75), inset 0 0.08em 0 rgb(182.3333333333, 177.7916666667, 164.1666666667), inset -0.45em 0.8em 0 var(--hub-dark, rgb(216.3502304147, 139.400921659, 25.6497695853));
 }
 
 .teethBox {
-  position: absolute;
-  top: 50%;
-  margin-top: -0.75em;
-  left: 50%;
-  margin-left: -0.85em;
-  width: 1.7em;
-  height: 1.7em;
+  width: 1.25em;
+  height: 1.25em;
   transform: rotate(var(--spin, 0deg));
+  will-change: transform;
 }
 
 .teeth {
-  display: block;
-  position: absolute;
-  top: 50%;
-  margin-top: -0.1em;
-  left: 50%;
-  width: 1.7em;
-  margin-left: -0.85em;
-  height: 0.2em;
-  box-shadow: inset #efeeeb 0.25em 0 0 0, inset #efeeeb -0.25em 0 0 0;
+  width: 100%;
+  height: 0.17em;
+  background: linear-gradient(to right, #efeeeb 18%, transparent 18% 82%, #efeeeb 82%);
 }
 .teeth:nth-of-type(2) {
   transform: rotate(60deg);
@@ -255,10 +264,8 @@
 .window {
   position: absolute;
   z-index: 2;
-  top: 0.2em;
-  left: 50%;
-  margin-left: -2.5em;
-  margin-top: 0.3em;
+  inset: 0;
+  margin: auto;
   width: 5em;
   height: 1.8em;
   border-radius: 0.4em;
@@ -278,52 +285,23 @@
   box-shadow: inset rgb(148.75, 148.75, 148.75) 0 0.2em 0 0;
 }
 .window .reelOne {
-  --d: calc(2em * sqrt(4.84 + 16.32 * (1 - var(--p, 0))));
-  position: absolute;
-  left: -1.4em;
-  top: 0.9em;
-  display: block;
-  margin-left: calc(var(--d) / -2);
-  margin-top: calc(var(--d) / -2);
-  width: var(--d);
-  height: var(--d);
-  background: #4d3b3b;
-  border-radius: 50%;
-}
-.window .reelOne:after {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  content: "";
-  width: 4em;
-  height: 4em;
-  margin: -2em 0 0 -2em;
-  border-radius: 50%;
-  background: #efeeeb;
-  border: #efeeeb solid 0.2em;
-  box-shadow: inset #dad8d2 0 0 0 0.2em;
+  --fill:calc(1 - var(--p, 0));
 }
 .window .reelTwo {
-  --d: calc(2em * sqrt(4.84 + 16.32 * var(--p, 0)));
-  position: absolute;
-  right: -1.4em;
-  top: 0.9em;
-  display: block;
-  margin-right: calc(var(--d) / -2);
-  margin-top: calc(var(--d) / -2);
-  width: var(--d);
-  height: var(--d);
-  background: #4d3b3b;
-  border-radius: 50%;
+  --fill:var(--p, 0);
 }
-.window .reelTwo:after {
-  position: absolute;
-  top: 50%;
-  left: 50%;
+.window .reelOne, .window .reelTwo {
+  --d:calc(2em * sqrt(4.84 + 16.32 * var(--fill)));
+  background: #4d3b3b;
+}
+.window .reelOne::after, .window .reelTwo::after {
   content: "";
-  width: 4em;
-  height: 4em;
-  margin: -2em 0 0 -2em;
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  box-sizing: border-box;
+  width: 4.4em;
+  height: 4.4em;
   border-radius: 50%;
   background: #efeeeb;
   border: #efeeeb solid 0.2em;

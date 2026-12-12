@@ -177,7 +177,8 @@ def cmd_pages(args: argparse.Namespace) -> None:
         if not args.items:
             raise CliError("pages options PAGE key=value ...", EXIT_USAGE)
         index = _slot(args.items[0], entries)
-        name, options = catalog.split(entries[index])
+        page = catalog.selection([entries[index]], Settings.load().dirs)[0]
+        name, options = page["name"], page["options"]
         for pair in args.items[1:]:
             key, sep, value = pair.partition("=")
             if not sep:
@@ -886,7 +887,7 @@ def _parser() -> argparse.ArgumentParser:
         cmd.add_argument("--description")
         cmd.add_argument("--layout", default="strip", choices=["strip", "full", "blank"],
                          help="template: strip (left Néos bar), full (stock status bar), blank (480x360 canvas)")
-        cmd.add_argument("--fps", type=float, help="frame rate 0.1..30 (default 1)")
+        cmd.add_argument("--fps", type=float, help="optional starting rate for adaptive rendering (default auto)")
         cmd.add_argument("--audio", action="store_true", help="enable live audio level/spectrum (<body data-audio>)")
         cmd.add_argument("--folder")
         cmd.add_argument("--force", action="store_true")

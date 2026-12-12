@@ -8,7 +8,6 @@ $c90grey:#bbbbbb; $c90red:#dd342f; $c90green:#4b9121; $screwGrey:#5e5f5a; $red:#
 $bold:900; $sans:'Lato', sans-serif; $cursive:'Shadows Into Light', cursive; $dur:1s;
 $shadow:#0b0704;
 $cassetteShadow1:-.9em; $cassetteShadow2:2em; $cassetteShadow4:.5em;
-.clearfix:before, .clearfix:after { content:" "; display:table; } .clearfix:after {clear:both;}
 .cassetteOuter{ position:relative; margin:0em auto; background:$c90grey; border-radius:.7em; width:20em; height:12em;
  box-shadow: darken($c90grey,15%) 0 .6em 0 0, $shadow $cassetteShadow1 $cassetteShadow2 0 $cassetteShadow4; padding:1em;
  border-top:lighten($c90grey,10%) solid .1em; border-bottom:darken($c90grey,10%) solid .1em; font-family:$sans; line-height:1.4em; color:$black;
@@ -27,22 +26,48 @@ $cassetteShadow1:-.9em; $cassetteShadow2:2em; $cassetteShadow4:.5em;
  .stripe{ display:block; position:absolute; top:40%; width:100%; border-top:$red solid .3em; border-bottom:$black solid .3em; }
  .c90{ position:absolute; bottom:-.1em; left:3.5em; color:$c90green; font-weight:$bold; }
  .logo{ position:absolute; bottom:-.1em; right:3.5em; font-weight:$bold; } }
-.middle{ position:absolute; left:20%; top:2.75em; width:60%; background:$c90grey; padding:.2em; border-radius:.4em; border-top:lighten($c90grey,10%) solid .1em; border-bottom:darken($c90grey,15%) solid .1em; box-shadow: $c90grey 0 0 0 .5em, darken($c90grey,20%) 0 -1px 0 .5em; }
-.circle{ display:block; position:relative; float:left; &.two{float:right;} width:2.3em; height:2.4em; border-radius:50%; background:$primary; border-top:darken($c90grey,10%) solid .1em; border-bottom:lighten($c90grey,15%) solid .1em;
- box-shadow: inset $c90grey 0 0 0 .2em, inset darken($c90grey,15%) 0 .1em 0 .2em, inset $cream 0 .1em 0 .4em, inset darken($cream,25%) 0 .2em 0 .4em, inset darken($primary,10%) -.7em 1.5em 0 0; }
-.teethBox{ position:absolute; top:50%; margin-top:-0.75em; left:50%; margin-left:-0.85em; width:1.7em; height:1.7em; transform:rotate(var(--spin, 0deg)); }
-.teeth{ display:block; position:absolute; top:50%; margin-top:-.1em; left:50%; width:1.7em; margin-left:-.85em; height:.2em; box-shadow: inset $cream .25em 0 0 0, inset $cream -.25em 0 0 0;
+.middle{
+ --axis: 4em;
+ --seat: 2.4em;
+ position:absolute; left:20%; top:2.75em; width:60%; height:var(--seat); box-sizing:content-box;
+ background:$c90grey; padding:.2em 0; border-radius:.4em; border-top:lighten($c90grey,10%) solid .1em; border-bottom:darken($c90grey,15%) solid .1em; box-shadow: $c90grey 0 0 0 .5em, darken($c90grey,20%) 0 -1px 0 .5em;
+}
+// The shell and its window share a center. Locate each hub and tape pack from that
+// center so the window only crops the reels, regardless of border width or fill.
+.circle, .reelOne, .reelTwo{
+ position:absolute; top:50%; width:var(--d); height:var(--d); border-radius:50%;
+ margin-top:calc(var(--d) / -2); margin-left:calc(var(--d) / -2);
+}
+.circle.one, .reelOne{ left:calc(50% - var(--axis)); }
+.circle.two, .reelTwo{ left:calc(50% + var(--axis)); }
+.circle{ --d:var(--seat); background:$c90grey; border-top:darken($c90grey,10%) solid .1em; border-bottom:lighten($c90grey,15%) solid .1em; }
+// Keep the rim, opening and teeth concentric. Only the opening carries the accent color.
+.circle::before, .teethBox, .teeth{ position:absolute; inset:0; margin:auto; }
+.circle::before{ content:""; width:1.16em; height:1.16em; border-radius:50%; background:var(--hub, $primary);
+ box-shadow:0 0 0 .25em $cream, 0 -.1em 0 .25em darken($c90grey,15%),
+  inset 0 .08em 0 darken($cream,25%), inset -.45em .8em 0 var(--hub-dark, darken($primary,10%)); }
+// The tooth roots overlap the rim slightly, even between pixels during rotation.
+.teethBox{ width:1.25em; height:1.25em; transform:rotate(var(--spin, 0deg)); will-change:transform; }
+.teeth{ width:100%; height:.17em; background:linear-gradient(to right, $cream 18%, transparent 18% 82%, $cream 82%);
  &:nth-of-type(2){ transform:rotate(60deg); } &:nth-of-type(3){ transform:rotate(-60deg); } }
-.window{ position:absolute; z-index:2; top:.2em; left:50%; margin-left:-2.5em; margin-top:.3em; width:5em; height:1.8em; border-radius:.4em; overflow:hidden; background:darken($primary,10%);
+.window{ position:absolute; z-index:2; inset:0; margin:auto; width:5em; height:1.8em; border-radius:.4em; overflow:hidden; background:darken($primary,10%);
  border-top:darken($c90grey,10%) solid .1em; border-bottom:lighten($c90grey,15%) solid .1em;
  box-shadow: $c90grey 0 0 0 .25em, darken($c90grey,15%) 0 -.1em 0 .2em, lighten($c90grey,15%) 0 .1em 0 .2em;
  &::after{ content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none; z-index:3; box-shadow:inset darken($c90grey,15%) 0 .2em 0 0; }
  // tape pack sizes follow progress, keeping the tape area: the left pack runs from full (9.2em) down to the bare
  // hub (4.4em) while the right one grows the other way; --p is playback progress 0..1
- .reelOne{ --d: calc(2em * sqrt(4.84 + 16.32 * (1 - var(--p, 0)))); position:absolute; left:-1.4em; top:.9em; display:block; margin-left:calc(var(--d) / -2); margin-top:calc(var(--d) / -2); width:var(--d); height:var(--d); background:$brown; border-radius:50%;
-  &:after{ position:absolute; top:50%; left:50%; content:''; width:4em; height:4em; margin:-2em 0 0 -2em; border-radius:50%; background:$cream; border:$cream solid .2em; box-shadow:inset $grey 0 0 0 .2em; } }
- .reelTwo{ --d: calc(2em * sqrt(4.84 + 16.32 * var(--p, 0))); position:absolute; right:-1.4em; top:.9em; display:block; margin-right:calc(var(--d) / -2); margin-top:calc(var(--d) / -2); width:var(--d); height:var(--d); background:$brown; border-radius:50%;
-  &:after{ position:absolute; top:50%; left:50%; content:''; width:4em; height:4em; margin:-2em 0 0 -2em; border-radius:50%; background:$cream; border:$cream solid .2em; box-shadow:inset $grey 0 0 0 .2em; } } }
+ .reelOne{ --fill:calc(1 - var(--p, 0)); }
+ .reelTwo{ --fill:var(--p, 0); }
+ .reelOne, .reelTwo{
+  --d:calc(2em * sqrt(4.84 + 16.32 * var(--fill)));
+  background:$brown;
+  &::after{
+   content:''; position:absolute; inset:0; margin:auto; box-sizing:border-box;
+   width:4.4em; height:4.4em; border-radius:50%; background:$cream;
+   border:$cream solid .2em; box-shadow:inset $grey 0 0 0 .2em;
+  }
+ }
+}
 .cassetteBottom{ position:absolute; left:50%; bottom:0; height:2.2em; width:10em; margin-left:-5em; background:lighten($c90grey,5%); border-top:lighten($c90grey,15%) solid .1em;
  .screw5{ bottom:1em; left:50%; margin-left:-.5em; }
  &:before{ content:''; position:absolute; right:100%; border-right:lighten($c90grey,5%) solid .5em; border-top:transparent solid 2.2em; }

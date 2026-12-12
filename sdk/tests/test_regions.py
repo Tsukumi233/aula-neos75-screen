@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PIL import Image, ImageDraw
 
-from neos75screen.live.regions import FULL_SHARE, MAX_PIXELS, MAX_REGIONS, dirty_regions
+from neos75screen.live.regions import FULL_SHARE, MAX_PIXELS, MAX_REGIONS, dirty_regions, live_regions
 
 
 def canvas() -> Image.Image:
@@ -84,3 +84,38 @@ def test_individual_and_combined_area_limits() -> None:
     draw.rectangle((256, 0, 479, 159), fill="white")
     draw.rectangle((0, 192, 79, 255), fill="white")
     assert dirty_regions(canvas(), img) is None
+
+
+def test_live_regions_keep_tiny_edits_but_reject_widespread_repaint_noise() -> None:
+    base = canvas()
+    assert live_regions(None, base) == (None, base)
+    tiny = base.copy()
+    tiny.putpixel((9, 11), (11, 10, 12))
+    assert live_regions(base, tiny) == ([(0, 0, 16, 16)], tiny)
+
+    # Simulate a moving image, a tiny independent indicator and a composited background.
+    frame = Image.new("RGB", base.size, (9, 12, 11))
+    ImageDraw.Draw(frame).ellipse((157, 59, 322, 224), fill="white")
+    frame.putpixel((444, 39), (10, 10, 16))
+    assert dirty_regions(base, frame) is None
+    rects, shown = live_regions(base, frame)
+    assert rects == [(432, 32, 16, 16), (144, 48, 192, 192)]
+    assert shown.getpixel((444, 39)) == (10, 10, 16)
+    assert shown.getpixel((145, 50)) == (9, 12, 11)  # also copy subtle changes inside each JPEG
+    assert shown.getpixel((0, 0)) == (10, 10, 12)
+    assert frame.getpixel((0, 0)) == (9, 12, 11) and base.getpixel((240, 142)) == (10, 10, 12)
+    assert live_regions(shown, frame) == ([], shown)
+
+
+def test_slow_fade_accumulates_against_last_sent_background() -> None:
+    shown = canvas()
+    for step in range(1, 10):
+        frame = Image.new("RGB", shown.size, (10 + step, 10, 12))
+        frame.putpixel((16, 18), (100 + step * 5, 10, 12))
+        rects, shown = live_regions(shown, frame)
+        if step % 4:
+            assert rects == [(16, 16, 16, 16)]
+        else:
+            assert rects is None and shown is frame
+        assert shown.getpixel((16, 18)) == frame.getpixel((16, 18))
+        assert shown.getpixel((0, 0)) == (10 + step - step % 4, 10, 12)
