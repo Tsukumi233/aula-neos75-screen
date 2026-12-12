@@ -7,6 +7,19 @@ const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
+// Small line icons shared with the keyboard editors.
+function icon(path) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("icon");
+  const line = document.createElementNS(ns, "path");
+  line.setAttribute("d", path);
+  svg.append(line);
+  return svg;
+}
+
 const MAX_PAGES = 8, STOCK = 6;
 const THEMES = [
   { id: "hades",  name: "哈迪斯 · 黑", sub: "电泳黑 · 钴蓝点缀", scheme: "dark" },
@@ -133,7 +146,11 @@ function renderThemeControls() {
       card.setAttribute("role", "radio");
       card.setAttribute("aria-checked", String(active));
       const top = el("div", "theme-card-top");
-      top.append(el("span", `theme-swatch ${t.id}`), active ? el("span", "theme-card-check", "使用中") : el("span"));
+      const sample = el("span", `theme-swatch ${t.id}`);
+      sample.setAttribute("aria-hidden", "true");
+      sample.append(el("i"), el("i"), el("i"));
+      top.append(sample);
+      if (active) top.append(icon("M5 12l4 4L19 6"));
       card.append(top, el("div", "theme-card-name", t.name), el("div", "theme-card-sub", t.sub));
       card.onclick = () => applyTheme(t.id);
       return card;
@@ -394,14 +411,14 @@ function renderStatus() {
   const stockScreen = isStockScreenStatus(s);
   const span = el("span"); setState(span, RUNNER[r.state] || [r.state, ""]);
   const runnerHint = diag ? diag.shortStatus : r.error;
-  $("#f-runner").replaceChildren(span, ...(runnerHint ? [el("span", "dim", `  ${runnerHint}`)] : []));
+  $("#f-runner").replaceChildren(span);
+  $("#f-runner").title = runnerHint || "";
   const dev = el("span");
   setState(dev, stockScreen ? ["已连接（原厂固件）", "warn"] : (DEVICE[d.state] || [d.state, ""]));
   $("#f-device").replaceChildren(dev, d.fake ? el("span", "sim-text", "  模拟设备（不是真实键盘）")
                                             : el("span", "dim", d.model ? `  型号 ${d.model}` : ""));
   $("#f-fps").textContent = r.state === "running" ? `${r.fps.toFixed(1)} fps · 已发送 ${r.frames} 帧` : "—";
   $("#sim-badge").classList.toggle("hidden", !sim);
-  $("#mirror-sim").classList.toggle("hidden", !sim);
   document.title = sim ? "Neos75（模拟设备）" : "Neos75";
   const kb = $("#f-keyboard");
   kb.classList.toggle("sim-text", sim);
@@ -420,23 +437,16 @@ function renderStatus() {
   // the knob from the PC: always on the fake device, on the keyboard when its firmware can (test_knob)
   const pcKnob = !sim && r.state === "running" && !!(d.capabilities && d.capabilities.test_knob);
   $("#knob-sim").classList.toggle("hidden", !(sim || pcKnob));
-  $("#knob-sim-note").textContent = sim ? "（模拟设备）" : "（从电脑转动键盘旋钮）";
   $("#knob-press").classList.toggle("hidden", !sim);
 
-  // the stock status bar
-  const shown = r.state === "running" && r.visible !== false && r.label;
-  $("#sb-page").textContent = shown ? r.label : r.state === "running" ? "原厂页" : "—";
-  const real = k.reported && !sim;      // a simulated keyboard never fills the status bar
-  $("#sb-battery").textContent = real ? `${k.battery}%` : sim ? "模拟" : "Battery";
-  $("#sb-battery").classList.toggle("sim", sim);
-  $("#sb-charge").className = `dot charge${real && k.charging ? " on" : ""}`;
-  $("#sb-bt").classList.toggle("on", !!real && k.connection === "bluetooth");
-  $("#sb-wired").classList.toggle("on", !!real && k.connection === "wired");
-  $("#sb-24g").classList.toggle("on", !!real && k.connection === "2.4g");
+  const running = r.state === "running";
+  const page = running && r.visible !== false && S.pages[r.page_index];
+  $("#mirror-title").textContent = page ? page.title : running && r.visible === false ? "原厂页面" : "实时预览";
+  $("#sb-page").textContent = page ? page.label : "";
 
   // the sidebar's little screen
   const shownLabel = r.state === "running" ? (r.visible === false ? "原厂页" : r.label || "运行中") : null;
-  $("#nav-screen-text").textContent = shownLabel ? `屏幕 · ${shownLabel}` : stockScreen ? "屏幕 · 原厂固件" : `屏幕 · ${(RUNNER[r.state] || [r.state])[0]}`;
+  $("#nav-screen-text").textContent = shownLabel || (stockScreen ? "原厂固件" : (RUNNER[r.state] || [r.state])[0]);
   $("#nav-screen-dot").className = `nav-dot${r.state === "running" ? " on" : (r.state === "error" || (diag && diag.severity === "err")) ? " err" : ""}`;
   $("#nav-mirror").style.opacity = r.state === "running" && r.frames ? (r.visible === false ? ".35" : "1") : "0";
   renderTitleStatus();
@@ -546,10 +556,10 @@ function renderTitleStatus() {
   const sim = !!(s && s.service.fake);
   const items = [];
   const kb = typeof KB !== "undefined" ? KB.state : null;
-  const link = kb ? (kb.simulated ? "模拟键盘" : { wired: "有线", "2.4g": "2.4G" }[kb.connection]) : k.reported && !sim ? LINK[k.connection] : null;
+  const link = kb ? LINK[kb.connection] : k.reported && !sim ? LINK[k.connection] : null;
   const bat = kb && kb.battery ? kb.battery : k.reported && !sim ? { percent: k.battery, charging: k.charging } : null;
-  if (link) items.push(el("span", "tb-pill", link));
-  if (bat) {
+  if (link && !sim) items.push(el("span", "tb-pill linked", link));
+  if (bat && !sim) {
     const p = el("span", `tb-pill battery${bat.charging ? " charging" : ""}`);
     const gauge = el("i"); const fill = el("b"); fill.style.width = `${Math.max(4, bat.percent)}%`; gauge.append(fill);
     p.append(gauge, document.createTextNode(`${bat.percent}%${bat.charging ? " 充电中" : ""}`));
@@ -558,7 +568,7 @@ function renderTitleStatus() {
   if (!items.length) {
     const loadingKb = typeof KB !== "undefined" && !!KB.loading;
     const checked = !!s || (typeof KB !== "undefined" && !!KB.error);
-    if (checked && !loadingKb) items.push(el("span", "tb-pill dim", "键盘未连接"));
+    if (checked && !loadingKb && !sim) items.push(el("span", "tb-pill dim", "键盘未连接"));
   }
   $("#tb-status").replaceChildren(...items);
 }
@@ -607,6 +617,7 @@ async function reloadStatus() {
 // --- knob cycle ------------------------------------------------------------------------------------------
 function renderCycle() {
   // the six stock pages: a compact strip (the knob passes them before yours)
+  const previousScroll = $(".user-grid")?.scrollTop || 0;
   const strip = el("div", "stock-strip");
   const thumbs = el("div", "stock-thumbs");
   for (let n = 1; n <= STOCK; n++) {
@@ -640,27 +651,28 @@ function renderCycle() {
     if (isPage5) mini.append(el("b", null, "离线"));
     thumbs.append(mini);
   }
-  const p5Btn = el("button", "pill stock-page5-btn", "写入离线 Page 5…");
+  const p5Btn = el("button", "pill stock-page5-btn", "设置离线 Page 5");
   p5Btn.type = "button";
   p5Btn.title = "将图片、动图或视频持久化写入键盘外闪 Page 5";
   p5Btn.onclick = () => openPage5Dialog();
   strip.append(el("div", "stock-caption", "原厂 1–6"), thumbs, p5Btn);
 
   const grid = el("div", "user-grid");
+  const previews = new Map($$("#cycle .thumb img:not(.failed)").map(img => [img.src, img.parentElement]));
   S.pages.forEach((p, i) => {
     const slot = el("div", "slot user");
     slot.dataset.index = i;
     slot.draggable = true;
-    const box = thumb(previewUrl(p.entry, p.label, 480), p.title);
-    const tools = el("div", "tools");
-    const opts = el("button", "pill", "⚙\uFE0E"); opts.title = "选项"; opts.setAttribute("aria-label", "选项");
-    opts.onclick = e => { e.stopPropagation(); openDrawer({ mode: "edit", index: i }); };
-    const del = el("button", "pill", "×"); del.title = "从旋钮移除"; del.setAttribute("aria-label", "从旋钮移除");
-    del.onclick = e => { e.stopPropagation(); removePage(i); };
-    tools.append(opts, del);
-    box.append(tools);
+    const grip = el("span", "grip");
+    grip.title = "拖动排序";
+    const edit = el("button", "slot-edit");
+    edit.title = "编辑页面";
+    edit.setAttribute("aria-label", `编辑 ${p.label} ${p.title}`);
+    edit.onclick = () => openDrawer({ mode: "edit", index: i });
+    const src = previewUrl(p.entry, p.label, 240);
+    const box = previews.get(src) || thumb(src);
     const meta = el("div", "meta");
-    meta.append(el("div", "pill page-pill", p.label), el("span", "now", "屏幕上"));
+    const sub = el("div", "slot-sub", p.label);
     const name = el("div", "name");
     if ((p.name === "neos_media" || p.name === "neos_photo") && p.options && p.options.src) {
       renderFilename(name, p.options.src);
@@ -671,31 +683,42 @@ function renderCycle() {
         const idx = w ? activeVariantIndex(p.options || {}, w) : -1;
         return idx >= 0 ? w.variants[idx].label : null;
       })();
-      if (vLabel) name.append(el("span", "dim", `  · ${vLabel}`));
-      else if (Object.keys(p.options).length) name.append(el("span", "dim", "  · 已设置"));
+      if (vLabel) sub.append(el("span", null, vLabel));
+      else if (Object.keys(p.options).length) sub.append(el("span", null, "已设置"));
     }
-    slot.append(box, meta, name);
-    slot.onclick = () => openDrawer({ mode: "edit", index: i });
+    meta.append(name, sub);
+    edit.append(box, meta, el("span", "now", "显示中"), icon("m9 6 6 6-6 6"));
+    const tools = el("div", "tools");
+    for (const offset of [-1, 1]) {
+      const move = el("button", "move-page");
+      move.title = offset < 0 ? "上移" : "下移";
+      move.setAttribute("aria-label", `${move.title} ${p.title}`);
+      move.append(icon(offset < 0 ? "m6 14 6-6 6 6" : "m6 10 6 6 6-6"));
+      move.disabled = i + offset < 0 || i + offset >= S.pages.length;
+      move.onclick = () => movePage(i, i + offset);
+      tools.append(move);
+    }
+    slot.append(grip, edit, tools);
     dragSource(slot, "index", i);
     dropTarget(slot, i);
     grid.append(slot);
   });
-  if (S.pages.length < MAX_PAGES) {
-    const slot = el("div", "slot empty");
-    const box = el("div", "thumb");
-    box.append(el("div", null, "+ 添加页面或媒体"), el("div", "dim", `还可添加 ${MAX_PAGES - S.pages.length} 个`));
-    const meta = el("div", "meta");
-    meta.append(el("div", "pill page-pill ghost-pill", labelOf(S.pages.length)));
-    slot.append(box, meta);
-    slot.onclick = () => addMediaQuick();
-    dropTarget(slot, S.pages.length);
-    grid.append(slot);
-  }
-  $("#cycle").replaceChildren(strip, grid);
+  $("#cycle").replaceChildren(grid, strip);
+  grid.scrollTop = previousScroll;
   $("#cycle-count").textContent = `${S.pages.length} / ${MAX_PAGES}`;
   highlightCurrent();
   renderScreenVariants();
   renderMacScreenHint();
+}
+
+async function movePage(from, to) {
+  if (to === from || to < 0 || to >= S.pages.length) return;
+  const pages = await setPagesFrom(api("POST", "/api/pages/move", { from, to }));
+  if (pages) {
+    const row = $(`.slot[data-index="${to}"]`);
+    row?.querySelector(".slot-edit")?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function optionDefault(opt) {
@@ -796,7 +819,7 @@ function dragSource(node, kind, value) {
   node.addEventListener("dragend", () => { drag = null; node.classList.remove("dragging"); clearDrop(); });
 }
 function clearDrop() {
-  $$(".drop-before, .drop-into, .file-drop-active").forEach(n => n.classList.remove("drop-before", "drop-into", "file-drop-active"));
+  $$(".drop-before, .drop-after, .file-drop-active").forEach(n => n.classList.remove("drop-before", "drop-after", "file-drop-active"));
 }
 
 async function handleDroppedFilesOnCycle(paths, position) {
@@ -835,27 +858,25 @@ async function handleDroppedFilesOnCycle(paths, position) {
   }
 }
 
-function dropTarget(node, position) {
+function dropTarget(node, index) {
+  // Both halves are targets, so even a full cycle allows moving a page to the end.
+  const after = e => e.clientY >= node.getBoundingClientRect().top + node.offsetHeight / 2;
   node.addEventListener("dragover", e => {
-    if (hasExternalFiles(e)) {
-      e.preventDefault();
-      e.stopPropagation();
-      clearDrop();
-      node.classList.add(node.classList.contains("empty") ? "drop-into" : "drop-before");
-      return;
-    }
-    if (!drag) return;
-    if (drag.kind === "entry" && S.pages.length >= MAX_PAGES) return;
+    if (!hasExternalFiles(e) && (!drag || (drag.kind === "entry" && S.pages.length >= MAX_PAGES))) return;
     e.preventDefault();
+    e.stopPropagation();
     clearDrop();
-    node.classList.add(node.classList.contains("empty") ? "drop-into" : "drop-before");
+    node.classList.add(after(e) ? "drop-after" : "drop-before");
   });
-  node.addEventListener("dragleave", () => node.classList.remove("drop-before", "drop-into"));
+  node.addEventListener("dragleave", e => {
+    if (!node.contains(e.relatedTarget)) node.classList.remove("drop-before", "drop-after");
+  });
   node.addEventListener("drop", e => {
     e.preventDefault();
+    e.stopPropagation();
+    const position = index + Number(after(e));
     clearDrop();
     if (hasExternalFiles(e)) {
-      e.stopPropagation();
       handleDroppedFilesOnCycle(extractDroppedPaths(e), position);
       return;
     }
@@ -863,9 +884,7 @@ function dropTarget(node, position) {
     const d = drag; drag = null;
     if (d.kind === "index") {
       const from = d.value;
-      let to = position > from ? position - 1 : position;
-      to = Math.min(to, S.pages.length - 1);
-      if (to !== from) setPagesFrom(api("POST", "/api/pages/move", { from, to }));
+      movePage(from, position > from ? position - 1 : position);
     } else {
       const w = widget(d.value);
       if (isMediaWidget(w)) {
@@ -919,13 +938,17 @@ function removePage(i) {
 }
 
 // --- library ---------------------------------------------------------------------------------------------
+// Keep thumbnails through filtering and reordering. Reloading the catalog gives us fresh widget objects.
+const libraryThumbs = new WeakMap();
 function renderLibrary() {
+  const query = $("#library-search").value.trim().toLowerCase();
   const used = new Map();
   S.pages.forEach(p => { if (!used.has(p.name)) used.set(p.name, []); used.get(p.name).push(p.label); });
   const hasUnifiedMedia = S.widgets.some(w => w.name === "neos_media");
   const items = S.widgets
     .filter(w => {
       if (S.filter !== "all" && w.group !== S.filter) return false;
+      if (query && ![w.title, w.name, w.description].some(s => s?.toLowerCase().includes(query))) return false;
       // Hide legacy duplicate neos_photo card when unified neos_media exists (unless already in cycle).
       if (hasUnifiedMedia && w.name === "neos_photo" && !used.has("neos_photo")) return false;
       return true;
@@ -934,12 +957,22 @@ function renderLibrary() {
   const full = S.pages.length >= MAX_PAGES;
   const cards = items.map(w => {
     const card = el("div", "card");
+    card.dataset.name = w.name;
     const mediaCard = isMediaWidget(w);
     card.draggable = true;
-    card.append(thumb(previewUrl(w.name, "Page 7", 240), w.title));
+    const preview = el("button", "card-preview");
+    preview.setAttribute("aria-label", `预览 ${w.title}`);
+    let image = libraryThumbs.get(w);
+    if (!image || image.querySelector(".failed")) {
+      image = thumb(previewUrl(w.name, "Page 7", 240));
+      libraryThumbs.set(w, image);
+    }
+    preview.append(image);
+    card.append(preview);
     const title = el("div", "title");
     title.append(el("span", null, w.title));
     const add = el("button", "pill add", mediaCard ? "选择文件" : "添加");
+    add.setAttribute("aria-label", mediaCard ? "选择媒体文件" : `添加 ${w.title}`);
     add.disabled = !mediaCard && full;
     add.title = mediaCard
       ? "选择本地图片、动图或视频，添加到旋钮或存入离线 Page 5"
@@ -952,15 +985,22 @@ function renderLibrary() {
     title.append(add);
     const chips = el("div", "chips");
     for (const label of used.get(w.name) || []) chips.append(el("span", "chip on", `在 ${label}`));
-    card.append(title, el("div", "desc", w.description || w.path), chips);
+    card.append(title, chips);
+    card.title = w.description || w.title;
     card.onclick = () => openDrawer({ mode: "add", name: w.name });
     dragSource(card, "entry", w.name);
     return card;
   });
   if (!cards.length) {
-    if (S.filter === "custom") {
+    if (query) {
       const box = el("div", "empty-library-box");
-      box.append(el("div", "dim", `还没有自己的页面。可直接导入 480×360 .html 文件、拖入此区域，或把文件放进 ${S.info?.customDir || "design/custom"}。`));
+      const reset = el("button", "pill", "清空搜索");
+      reset.onclick = () => { $("#library-search").value = ""; renderLibrary(); $("#library-search").focus(); };
+      box.append(el("span", "dim", "当前分类没有匹配的页面"), reset);
+      cards.push(box);
+    } else if (S.filter === "custom") {
+      const box = el("div", "empty-library-box");
+      box.append(el("div", "dim", "导入 HTML 文件，或将它拖到这里。"));
       const acts = el("div", "empty-library-actions");
       const imp = el("button", "pill primary", "导入 HTML…");
       imp.type = "button";
@@ -982,6 +1022,7 @@ function renderLibrary() {
 }
 
 // --- drawer: one page, its options and preview ------------------------------------------------------------
+let drawerOrigin = null;
 function openDrawer(spec) {
   let name, options, label;
   if (spec.mode === "edit") {
@@ -1009,20 +1050,35 @@ function openDrawer(spec) {
   primary.textContent = spec.mode === "edit" ? "保存" : (isMedia ? `添加到旋钮（${label}）` : "添加到旋钮");
   primary.disabled = spec.mode === "add" && S.pages.length >= MAX_PAGES;
   $("#d-remove").classList.toggle("hidden", spec.mode !== "edit");
+  $("#d-remove").disabled = S.pages.length <= 1;
+  if (primary.disabled) $("#d-label").textContent = "旋钮循环已满";
   $("#d-save-page5").classList.toggle("hidden", !isMedia);
   $("#d-dest-hint").classList.toggle("hidden", !(isMedia && spec.mode === "add"));
   $("#d-file").classList.toggle("hidden", !w.path);
   updateDrawerPreview(true);
+  if ($("#drawer").classList.contains("hidden")) drawerOrigin = document.activeElement;
+  $(".shell").inert = $(".titlebar").inert = true;
+  $("#d-details").open = false;
   $("#scrim").classList.remove("hidden");
   $("#drawer").classList.remove("hidden");
+  $("#drawer").scrollTop = 0;
+  $("#d-close").focus({ preventScroll: true });
 }
 function closeDrawer() {
+  if (!S.drawer) return;
+  const { index, name } = S.drawer;
   S.drawer = null;
+  clearTimeout(drawerPreviewTimer);
   if (drawerCrop) drawerCrop.clear();
   $("#d-crop-stage")?.classList.add("hidden");
   $("#d-crop-bar")?.classList.add("hidden");
   $("#drawer").classList.add("hidden");
   $("#scrim").classList.add("hidden");
+  $(".shell").inert = $(".titlebar").inert = false;
+  const fallback = index != null ? $$(".slot-edit")[index] : $$(".card").find(c => c.dataset.name === name)?.querySelector(".card-preview");
+  const target = drawerOrigin?.isConnected ? drawerOrigin : fallback;
+  (target || $("#btn-browse")).focus({ preventScroll: true });
+  drawerOrigin = null;
 }
 
 function clampNum(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
@@ -1472,11 +1528,19 @@ function renderOptions() {
       row.append(sw);
     } else if (opt.type === "select") {
       const seg = el("div", "seg");
-      const current = value ?? opt.default ?? (opt.choices[0] || [""])[0];
+      const current = value || opt.default || (opt.choices[0] || [""])[0];
       for (const [v, text] of opt.choices || []) {
         const b = el("button", `pill${v === current ? " active" : ""}`, text);
         b.type = "button";
-        b.onclick = () => { set(v === opt.default ? "" : v); renderOptions(); };
+        b.setAttribute("aria-pressed", String(v === current));
+        b.onclick = () => {
+          set(v === opt.default ? "" : v);
+          for (const choice of seg.children) {
+            choice.classList.toggle("active", choice === b);
+            choice.setAttribute("aria-pressed", String(choice === b));
+          }
+          renderDrawerVariants();
+        };
         seg.append(b);
       }
       row.append(seg);
@@ -1505,6 +1569,11 @@ function renderOptions() {
       input.placeholder = opt.default != null ? String(opt.default) : "";
       input.onchange = () => set(input.value.trim());
       row.append(input);
+    }
+    const field = row.querySelector("input");
+    if (field) {
+      field.id = "option-" + opt.key;
+      lbl.htmlFor = field.id;
     }
     return row;
   });
@@ -1758,6 +1827,7 @@ function formatSpeed(bytesPerSecond) {
 let updateHighlightTimer = null;
 function jumpToUpdateSection() {
   showView("settings");
+  selectSettings("updates");
   const sec = $("#s-update");
   if (!sec) return;
   sec.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
@@ -2458,6 +2528,14 @@ async function refreshMacPermissions({ retryDenied = false } = {}) {
   }
 }
 
+function selectSettings(group) {
+  for (const button of $$("#settings-nav button")) {
+    const active = button.dataset.settings === group;
+    button.setAttribute("aria-pressed", String(active));
+    document.getElementById(button.getAttribute("aria-controls")).hidden = !active;
+  }
+}
+
 async function openSettings() {
   void refreshMacPermissions();
   const [settings, appSettings] = await Promise.all([api("GET", "/api/settings"), window.neos.appSettings()]);
@@ -3135,7 +3213,7 @@ function renderFaqView() {
   const meta = $("#faq-meta");
   if (meta) {
     const hasFilter = Boolean(S.faqQuery.trim() || S.faqCat !== "all");
-    meta.textContent = hasFilter ? `共找到 ${items.length} / ${FAQ_ITEMS.length} 条相关解答` : `共 ${FAQ_ITEMS.length} 条常见 Q&A，点开任意一条查看排查步骤`;
+    meta.textContent = hasFilter ? `共找到 ${items.length} / ${FAQ_ITEMS.length} 条相关解答` : `共 ${FAQ_ITEMS.length} 个问题`;
   }
 
   const list = $("#faq-list");
@@ -3175,7 +3253,10 @@ function renderFaqView() {
         b.type = "button";
         b.addEventListener("click", () => {
           if (actCfg.action === "copy_diag") copyDiagnosticReport();
-          else if (actCfg.view) showView(actCfg.view);
+          else if (actCfg.view) {
+            showView(actCfg.view);
+            if (item.id === "macos" && actCfg.view === "settings" && window.neos.platform === "darwin") selectSettings("permissions");
+          }
         });
         acts.append(b);
       }
@@ -3216,10 +3297,15 @@ function showView(name) {
   if (name === "settings" && window.neos?.platform === "darwin")
     macProviderTimer = setInterval(refreshMacProviders, 5000);
   localStorage.setItem("view", name);
-  $$(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === name));
+  $$(".nav-item").forEach(b => {
+    const active = b.dataset.view === name;
+    b.classList.toggle("active", active);
+    if (active) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
   $$(".view").forEach(v => v.classList.toggle("active", v.dataset.view === name));
   const navFoot = $(".nav-foot");
-  if (navFoot) navFoot.classList.toggle("hidden", name === "screen");
+  if (navFoot) navFoot.classList.toggle("hidden", name === "screen" || name === "keys");
   $("#views").scrollTop = 0;
   if (name !== "screen") closeDrawer();
   if (KB_VIEWS[name]) showKbView(name);
@@ -3314,13 +3400,22 @@ function wire() {
   $("#btn-restart").onclick = () => act(() => api("POST", "/api/runner/restart")).then(reloadStatus);
   $("#btn-agent-prompt").onclick = () => act(() => window.neos.copyAgentPrompt(), "已复制提示词，粘贴给智能体即可");
   for (const b of $$("[data-knob]")) b.onclick = () => act(() => api("POST", "/api/knob", { direction: Number(b.dataset.knob) }));
+  $("#btn-browse").onclick = () => {
+    $("#library-search").focus({ preventScroll: true });
+    $("#library-section").scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
+  $("#library-search").oninput = renderLibrary;
   $("#filters").onclick = e => {
     const b = e.target.closest("[data-filter]");
     if (!b) return;
     S.filter = b.dataset.filter;
-    $$("#filters .pill").forEach(x => x.classList.toggle("active", x === b));
+    $$("#filters .pill").forEach(x => {
+      x.classList.toggle("active", x === b);
+      x.setAttribute("aria-pressed", String(x === b));
+    });
     renderLibrary();
   };
+  $("#d-options").onsubmit = e => { e.preventDefault(); $("#d-primary").click(); };
   $("#d-close").onclick = closeDrawer;
   $("#scrim").onclick = closeDrawer;
   $("#d-primary").onclick = drawerPrimary;
@@ -3345,7 +3440,7 @@ function wire() {
   // Prevent Electron from navigating when local files are dropped anywhere in the window.
   document.addEventListener("dragover", e => { if (hasExternalFiles(e)) e.preventDefault(); });
   document.addEventListener("drop", e => { if (hasExternalFiles(e)) e.preventDefault(); });
-  const cycleEl = $("#cycle");
+  const cycleEl = $(".cycle-section");
   cycleEl.addEventListener("dragover", e => {
     if (!hasExternalFiles(e)) return;
     e.preventDefault();
@@ -3388,15 +3483,16 @@ function wire() {
   });
   $("#nav").onclick = e => { const b = e.target.closest(".nav-item"); if (b) showView(b.dataset.view); };
   $(".nav-foot").onclick = () => showView("screen");
+  $("#tb-status").onclick = () => showView("device");
+  for (const btn of $$("#settings-nav button")) btn.onclick = () => selectSettings(btn.dataset.settings);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && S.frameWanted != null && S.frameWanted !== S.frameVersion) refreshMirror(S.frameWanted);
   });
   document.addEventListener("keydown", e => {
-    if (e.key !== "Escape" || KB.recording) return;
-    const p5 = $("#page5-dialog");
-    if (p5 && p5.open) return;
+    if (e.key !== "Escape" || e.isComposing || KB.recording || $("dialog[open]")) return;
     if (!$("#drawer").classList.contains("hidden")) { closeDrawer(); return; }
-    if (KB.target || KB.tdTarget || KB.macroPick != null) { KB.target = KB.tdTarget = KB.macroPick = null; renderKb(); }
+    const cancel = $(".view.active .kb-picker-head .round");
+    if (cancel) cancel.click();
   });
   $("#s-autostart").onchange = async e => { S.appSettings = await window.neos.setAppSettings({ autostart: e.target.checked }); toast(S.appSettings.autostart ? "已设为开机启动" : "已取消开机启动"); };
   $("#s-tray").onchange = async e => { S.appSettings = await window.neos.setAppSettings({ closeToTray: e.target.checked }); };
@@ -3569,7 +3665,7 @@ window.__shots = {
   openSettings: () => showView("settings"),
   setTheme: theme => applyTheme(theme, { persist: false }),
   closeAll: () => { closeDrawer(); KB.target = KB.tdTarget = KB.macroPick = null; },
-  scrollLibrary: () => { showView("screen"); $("#content").style.scrollBehavior = "auto"; $("#library-section").scrollIntoView(); },
+  scrollLibrary: () => { showView("screen"); $("#library-section").scrollIntoView(); },
 };
 
 (async function main() {

@@ -7,7 +7,7 @@ const KB = {
   state: null, catalog: null, codeMap: null, knobs: null, view: null, layer: 0, target: null, busy: false, loading: null, error: null,
   pickerGroup: null, pickerQuery: "",
   macroSel: 0, macroDraft: null, macroPick: null, recording: null,
-  tdDraft: null, tdTarget: null,
+  tdSel: 0, tdDraft: null, tdTarget: null,
 };
 const KB_VIEWS = { keys: renderKeys, knobs: renderKnobs, macros: renderMacros, advanced: renderAdvanced,
                    lighting: renderLighting, performance: renderPerformance, device: renderDevice };
@@ -87,7 +87,13 @@ async function loadKnobs() {
 
 async function showKbView(name, force = false) {
   stopRecording();
-  if (KB.view !== name) { KB.target = null; KB.tdTarget = null; KB.macroPick = null; KB.pickerQuery = ""; }
+  if (KB.view !== name || force) {
+    KB.target = null;
+    KB.tdTarget = null;
+    KB.macroPick = null;
+    KB.pickerGroup = null;
+    KB.pickerQuery = "";
+  }
   KB.view = name;
   const body = $(`.view[data-view="${name}"] [data-kb-body]`);
   if (!KB.state || force) {
@@ -128,14 +134,19 @@ function renderKb() {
     return;
   }
   const scroll = $("#views").scrollTop;
+  const listScroll = body.querySelector(".macro-list")?.scrollTop || 0;
   body.replaceChildren(...[KB_VIEWS[name]()].flat().filter(Boolean));
+  const list = body.querySelector(".macro-list");
+  if (list) list.scrollTop = listScroll;
   $("#views").scrollTop = scroll;
 }
 
 function kbTools(name) {
   const out = [];
   if (KB.state && (name === "keys" || name === "knobs")) out.push(layerBar());
+  if (!KB.state) return out;
   const refresh = el("button", "pill ghost", "刷新");
+  refresh.prepend(icon("M20 10a8 8 0 1 0-1 6M20 4v6h-6"));
   refresh.title = "重新读取键盘";
   refresh.onclick = () => showKbView(name, true);
   out.push(refresh);
@@ -144,9 +155,18 @@ function kbTools(name) {
 
 function layerBar() {
   const bar = el("div", "seg kb-layers");
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", "键盘层");
   for (let l = 0; l < KB.state.layers; l++) {
     const b = el("button", `pill${l === KB.layer ? " active" : ""}`, LAYER_NAMES[l] || `第 ${l} 层`);
-    b.onclick = () => { KB.layer = l; KB.target = null; renderKb(); };
+    b.setAttribute("aria-pressed", String(l === KB.layer));
+    b.onclick = () => {
+      if (KB.layer === l || KB.busy) return;
+      KB.layer = l;
+      KB.target = null;
+      renderKb();
+      $(".view.active .kb-layers .active")?.focus({ preventScroll: true });
+    };
     bar.append(b);
   }
   return bar;
@@ -167,6 +187,12 @@ function pickerGroups(opts) {
   const groups = KB.catalog.keycodes.map(g => ({ group: g.group, keys: opts.basicOnly ? g.keys.filter(k => k.code > 0 && k.code <= 0xff) : g.keys }))
     .filter(g => g.keys.length);
   if (!opts.basicOnly) {
+    const common = groups.find(g => g.group === "常用");
+    if (common) {
+      // Only surface actions offered by this keyboard's catalog.
+      const codes = [0xae, 0xac, 0xab, 0xa8, 0xaa, 0xa9, 0x7e10, 0x7e0f, 0xb2, 0x0106, 0x0119, 0x011d];
+      common.keys = [...codes.map(c => KB.codeMap.get(c)).filter(Boolean), ...common.keys];
+    }
     const s = KB.state;
     if (s.macro_space && !opts.noMacros)
       groups.splice(1, 0, { group: "宏", keys: [...Array(s.macro_space.count)].map((_, n) => describe(QK_MACRO + n)) });
@@ -176,65 +202,128 @@ function pickerGroups(opts) {
   return groups;
 }
 
+function bindingName(code) {
+  if (code === 0) return "禁用按键";
+  if (code === 1) return "沿用下层";
+  if (code >= 0x100 && code < 0x2000 && !KB.codeMap.has(code)) {
+    const modifiers = ["Ctrl", "Shift", "Alt", "Win"].filter((_, i) => code & (0x100 << i));
+    if (!(code & 0x1000)) return [...modifiers, nameOf(code & 0xff)].join(" + ");
+  }
+  return nameOf(code);
+}
+
 function keyPicker(opts) {
-  // opts: {title, current, onPick(code), onClose, basicOnly, noMacros, noTapDance}
+  // Hardware assignments are staged. Macro and advanced key editors already have their own drafts.
   const box = el("div", "kb-picker");
   const head = el("div", "kb-picker-head");
-  head.append(el("span", "kb-picker-title", opts.title));
-  if (opts.current != null) head.append(el("span", "dim", `现在：${nameOf(opts.current)}`));
+  const title = el("span", "kb-picker-title", opts.title);
+  head.append(title);
+  const pending = el("span", "kb-next dim", "选择新功能");
+  const save = el("button", "pill primary", "写入键盘");
+  let selected = opts.current;
+  if (opts.confirm) {
+    const current = el("span", "binding-current", bindingName(opts.current));
+    pending.setAttribute("aria-live", "polite");
+    save.disabled = true;
+    // A held Enter used for shortcut capture must not also confirm the edit.
+    save.onkeydown = e => { if (e.repeat) e.preventDefault(); };
+    save.onclick = () => opts.onPick(selected);
+    head.append(current, icon("M4 12h16m-6-6 6 6-6 6"), pending, save);
+  } else if (opts.current != null) head.append(el("span", "dim", bindingName(opts.current)));
   if (opts.onClose) {
     const close = el("button", "pill ghost round", "×");
-    close.title = "关闭";
+    close.title = "取消";
+    close.setAttribute("aria-label", "取消修改");
     close.onclick = opts.onClose;
     head.append(close);
   }
   box.append(head);
 
+  const groups = pickerGroups(opts);
+  if (KB.pickerGroup !== "" && !groups.some(g => g.group === KB.pickerGroup)) KB.pickerGroup = groups[0].group;
   const bar = el("div", "kb-picker-bar");
-  const rec = el("input", "field kb-record");
-  rec.readOnly = true;
-  rec.placeholder = opts.basicOnly ? "点这里后按一个键" : "点这里后按一个键（可带 Ctrl/Shift/Alt/Win）";
-  rec.onkeydown = e => {
-    e.preventDefault(); e.stopPropagation();
-    const code = HID[e.code];
-    if (code == null) return;
-    if (opts.basicOnly) { opts.onPick(code); return; }
-    if (code >= 0xe0) return;   // a modifier alone: wait for the key
-    const m = (e.ctrlKey ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
-    opts.onPick(m ? (m << 8) | code : code);
-  };
+  const category = el("select", "field");
+  category.setAttribute("aria-label", "按键分类");
+  const all = el("option", null, "全部分类");
+  all.value = "";
+  category.append(all, ...groups.map(g => el("option", null, g.group)));
   const search = el("input", "field kb-search");
-  search.placeholder = "搜索：音量、F5、宏…";
+  search.type = "search";
+  search.setAttribute("aria-label", "搜索所有按键和功能");
+  search.placeholder = "搜索按键、功能或宏";
   search.value = KB.pickerQuery;
-  bar.append(rec, search);
+  const rec = el("button", "pill kb-record");
+  function arm(on) {
+    rec.classList.toggle("active", on);
+    rec.setAttribute("aria-pressed", String(on));
+    rec.textContent = on ? "请按键，Esc 取消" : opts.basicOnly ? "录入按键" : "录入快捷键";
+    rec.prepend(icon("M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM6 10h1m3 0h1m3 0h1m3 0h.1M8 14h8"));
+  }
+  arm(false);
+  rec.onclick = () => arm(!rec.classList.contains("active"));
+  rec.onblur = () => arm(false);
+  rec.onkeydown = e => {
+    if (!rec.classList.contains("active")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat) return;
+    const m = (e.ctrlKey ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
+    if (e.key === "Escape" && (!m || opts.basicOnly)) { arm(false); return; }
+    const code = HID[e.code];
+    if (code == null || (!opts.basicOnly && code >= 0xe0)) return;
+    arm(false);
+    choose(!opts.basicOnly && m ? (m << 8) | code : code);
+    if (opts.confirm && !save.disabled) save.focus({ preventScroll: true });
+  };
+  bar.append(category, search, rec);
   box.append(bar);
 
-  const groups = pickerGroups(opts);
-  if (!groups.find(g => g.group === KB.pickerGroup)) KB.pickerGroup = groups[0].group;
-  const tabs = el("div", "kb-group-tabs");
   const list = el("div", "kb-group-keys");
+  function choose(code) {
+    if (!opts.confirm) { opts.onPick(code); return; }
+    selected = code;
+    pending.textContent = bindingName(code);
+    pending.classList.remove("dim");
+    save.disabled = KB.busy || (code === opts.current && !opts.override);
+    for (const button of list.querySelectorAll("button")) {
+      const active = Number(button.dataset.code) === selected;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+  }
   const draw = () => {
     const q = KB.pickerQuery.trim().toLowerCase();
-    tabs.replaceChildren(...groups.map(g => {
-      const b = el("button", `kb-tab${!q && g.group === KB.pickerGroup ? " active" : ""}`, g.group);
-      b.onclick = () => { KB.pickerGroup = g.group; KB.pickerQuery = ""; search.value = ""; draw(); };
-      return b;
-    }));
-    const keys = q ? groups.flatMap(g => g.keys).filter(k => `${k.label} ${k.name}`.toLowerCase().includes(q))
-                   : groups.find(g => g.group === KB.pickerGroup).keys;
+    category.value = q ? "" : KB.pickerGroup;
+    list.classList.toggle("common", category.value === "常用");
+    const keys = category.value ? groups.find(g => g.group === category.value).keys
+      : groups.flatMap(g => g.keys).filter(k => `${k.label} ${k.name} ${bindingName(k.code)}`.toLowerCase().includes(q));
     const seen = new Set();
     list.replaceChildren(...keys.filter(k => !seen.has(k.code) && seen.add(k.code)).map(k => {
-      const b = el("button", `pill kb-code${k.code === opts.current ? " active" : ""}`, k.label || "无");
+      const b = el("button", `pill kb-code${k.code === selected ? " active" : ""}`, bindingName(k.code));
+      b.dataset.code = k.code;
       b.title = k.name;
-      b.onclick = () => opts.onPick(k.code);
+      b.setAttribute("aria-pressed", String(k.code === selected));
+      b.onclick = () => choose(k.code);
       return b;
     }));
-    if (!list.children.length) list.append(el("span", "dim", "没有找到"));
+    list.scrollTop = 0;
+    if (!list.children.length) list.append(el("span", "dim", "没有匹配的功能，试试其他关键词"));
   };
   search.oninput = () => { KB.pickerQuery = search.value; draw(); };
+  search.onkeydown = e => { if (e.key === "Escape" && search.value) e.stopPropagation(); };
+  category.onchange = () => {
+    KB.pickerGroup = category.value;
+    KB.pickerQuery = search.value = "";
+    draw();
+    box.scrollIntoView({ block: "nearest" });
+  };
   draw();
-  box.append(tabs, list);
-  setTimeout(() => box.scrollIntoView({ block: "nearest", behavior: "smooth" }), 0);
+  box.append(list);
+  requestAnimationFrame(() => {
+    if (!box.isConnected) return;
+    box.scrollIntoView({ block: "nearest" });
+    if (document.activeElement === document.body) search.focus({ preventScroll: true });
+  });
   return box;
 }
 
@@ -281,6 +370,10 @@ function makeKeyBtn(k, code, extraCls, opts, displayLabel) {
   const knobNote = k.encoder != null
     ? `（${k.encoder === 1 ? "屏幕" : "音量"}旋钮按下；转动在「旋钮」页设置）` : "";
   btn.title = `${d.name || d.label || "无"}${knobNote}  [${k.row},${k.col}]`;
+  btn.dataset.key = `${k.row}-${k.col}`;
+  btn.dataset.binding = `${d.label} ${d.name} ${bindingName(code)}`;
+  btn.setAttribute("aria-label", bindingName(code) + knobNote);
+  btn.setAttribute("aria-pressed", String(!!opts.selected(k)));
   btn.onclick = () => opts.onKey(k, code);
   return btn;
 }
@@ -340,11 +433,8 @@ function board(opts) {
     const code = keymap[row]?.[col] ?? 0;
     const d = describe(code);
     const glyph = MEDIA_GLYPHS[code] || d.label || "—";
-    const btn = el("button", `kb-key neos-media ${cls}${opts.selected(k) ? " sel" : ""}${code === 1 ? " trns" : ""}${isSpecialCode(code) ? " special" : ""}`);
-    btn.type = "button";
-    btn.append(el("span", "media-disc", glyph));
-    btn.title = `${d.name || d.label || "无"}  [${row},${col}]`;
-    btn.onclick = () => opts.onKey(k, code);
+    const btn = makeKeyBtn(k, code, `neos-media ${cls}`, opts);
+    btn.replaceChildren(el("span", "media-disc", glyph));
     mediaStrip.append(btn);
   }
 
@@ -381,35 +471,60 @@ function board(opts) {
 
 function renderKeys() {
   const t = KB.target && KB.target.kind === "key" ? KB.target : null;
-  const parts = [board({
+  const stage = board({
     layer: KB.layer,
     selected: k => t && t.row === k.row && t.col === k.col,
-    onKey: (k, code) => { KB.target = { kind: "key", row: k.row, col: k.col, code, encoder: k.encoder }; renderKb(); },
-  })];
+    onKey: (k, code) => {
+      if (KB.busy) return;
+      KB.pickerQuery = "";
+      KB.target = t && t.row === k.row && t.col === k.col ? null :
+        { kind: "key", row: k.row, col: k.col, code, encoder: k.encoder };
+      renderKb();
+    },
+  });
+  const parts = [stage];
   if (t) {
     const knob = t.encoder != null ? ` · ${t.encoder === 1 ? "屏幕" : "音量"}旋钮按下` : "";
-    const goKnob = t.encoder != null ? el("button", "pill ghost", "旋钮的转动 →") : null;
-    if (goKnob) goKnob.onclick = () => showView("knobs");
     const picker = keyPicker({
-      title: `${LAYER_NAMES[KB.layer]} · 键 ${t.row},${t.col}${knob}`, current: t.code,
-      onClose: () => { KB.target = null; renderKb(); },
+      title: LAYER_NAMES[KB.layer] + knob, current: t.code, confirm: true,
+      onClose: () => {
+        KB.target = null;
+        renderKb();
+        $(`.view.active [data-key="${t.row}-${t.col}"]`)?.focus({ preventScroll: true });
+      },
       onPick: code => writeKey(t, code),
     });
-    if (goKnob) picker.querySelector(".kb-picker-head").insertBefore(goKnob, picker.querySelector(".kb-picker-head .round"));
+    if (t.encoder != null) {
+      const goKnob = el("button", "pill ghost", "设置转动");
+      goKnob.onclick = () => showView("knobs");
+      picker.querySelector(".kb-picker-head").insertBefore(goKnob, picker.querySelector(".pill.primary"));
+    }
     parts.push(picker);
   } else {
     const legend = el("div", "kb-legend");
-    const item = (dotCls, text) => {
-      const span = el("span", "kb-legend-item");
-      if (dotCls) span.append(el("i", `kb-legend-dot ${dotCls}`));
-      span.append(document.createTextNode(text));
-      return span;
+    const find = el("input", "field key-find");
+    find.type = "search";
+    find.placeholder = "在当前层查找键位，如「静音」";
+    find.setAttribute("aria-label", "查找当前层已绑定的功能");
+    const result = el("span", "dim");
+    result.setAttribute("role", "status");
+    const keys = [...stage.querySelectorAll("[data-binding]")];
+    find.oninput = () => {
+      const q = find.value.trim().toLowerCase();
+      let count = 0;
+      for (const key of keys) {
+        const hit = !!q && key.dataset.binding.toLowerCase().includes(q);
+        key.classList.toggle("match", hit);
+        if (hit) count++;
+      }
+      result.textContent = q ? count ? `找到 ${count} 个键位` : "当前层没有匹配的键位" : "";
     };
-    legend.append(
-      item("sel", "点击任意按键即可改键"),
-      item("special", "金色边框：宏 / 高级键"),
-      item("", "▽：沿用下层"),
-    );
+    find.onkeydown = e => {
+      if (e.key === "Enter" && !e.isComposing) stage.querySelector(".match")?.click();
+    };
+    legend.append(find, result);
+    if (stage.querySelector(".special")) legend.append(el("span", "legend-special", "金色边框代表宏或高级键"));
+    if (stage.querySelector(".trns")) legend.append(el("span", null, "▽ 沿用下层"));
     parts.push(legend);
   }
   return parts;
@@ -419,12 +534,13 @@ async function writeKey(t, code) {
   if (KB.busy) return;
   KB.busy = true;
   try {
-    const d = await api("PUT", "/api/keyboard/via/key", { layer: KB.layer, row: t.row, col: t.col, keycode: code });
+    const layer = KB.layer;
+    const d = await api("PUT", "/api/keyboard/via/key", { layer, row: t.row, col: t.col, keycode: code });
     KB.state.names[d.code] = d;
-    KB.state.keymap[KB.layer][t.row][t.col] = d.code;
-    if (t.encoder != null) KB.state.encoders[KB.layer][t.encoder].press = d.code;
+    KB.state.keymap[layer][t.row][t.col] = d.code;
+    if (t.encoder != null) KB.state.encoders[layer][t.encoder].press = d.code;
     toast(`已写进键盘：${nameOf(d.code)}`);
-    KB.target = null;
+    if (KB.target === t) KB.target = null;
   } catch (e) { toast(errMessage(e), true); }
   KB.busy = false;
   renderKb();
@@ -579,10 +695,9 @@ function renderKnobs() {
   const s = KB.state;
   const parts = [];
 
-  const master = el("div", "panel knob-master");
+  const master = el("div", "knob-master");
   const text = el("div");
-  text.append(el("div", null, "电脑端动作"),
-              el("div", "dim", "关闭后将恢复使用键盘当前层键值"));
+  text.append(el("span", null, "电脑端动作"), el("span", "dim", "关闭后使用键盘当前层的设置"));
   const sw = el("label", "switch");
   const input = el("input"); input.type = "checkbox"; input.disabled = !pcInput; input.checked = pcInput && config.enabled;
   input.setAttribute("aria-label", "电脑端动作");
@@ -625,7 +740,11 @@ function renderKnobs() {
   for (const knob of catalog.knobs) {
     const enc = KNOB_ENCODER[knob.id];
     const card = el("div", "knob-card");
-    card.append(el("h4", null, knob.label));
+    const heading = el("h3", null, knob.label);
+    const dial = el("i", "dial");
+    dial.setAttribute("aria-hidden", "true");
+    heading.prepend(dial);
+    card.append(heading);
     for (const g of catalog.gestures) {
       const pc = config[knob.id][g.id];
       const supported = supportsGesture(caps, knob.id, g.id);
@@ -638,10 +757,16 @@ function renderKnobs() {
       row.dataset.gesture = `${knob.id}.${g.id}`;
       let value, badge;
       if (pcOn) { value = pcActionLabel(pc); badge = ["pc", "电脑端"]; }
-      else if (inKb) { value = nameOf(code); badge = ["kb", `键盘 · ${LAYER_NAMES[KB.layer]}`]; }
+      else if (inKb) { value = bindingName(code); badge = ["kb", "键盘"]; }
       else { value = "同普通转动"; badge = ["off", "未设置"]; }
-      row.append(el("span", "g-name", g.label), el("span", "g-value", value), el("span", `badge ${badge[0]}`, badge[1]));
+      const direction = g.id === "press" ? "M12 3v12m-5-5 5 5 5-5M5 20h14"
+        : g.id.endsWith("ccw") ? "M4 10a8 8 0 1 1 1 6M4 4v6h6" : "M20 10a8 8 0 1 0-1 6M20 4v6h-6";
+      const gesture = el("span", "g-name", g.label);
+      gesture.prepend(icon(direction));
+      row.setAttribute("aria-expanded", String(!!sel));
+      row.append(gesture, el("span", "g-value", value), el("span", `badge ${badge[0]}`, badge[1]), icon("m9 6 6 6-6 6"));
       row.onclick = () => {
+        KB.pickerQuery = "";
         KB.target = sel ? null : { kind: "knob", knob: knob.id, gesture: g.id, tab: pcOn || !inKb ? "pc" : "kb" };
         renderKb();
       };
@@ -651,7 +776,7 @@ function renderKnobs() {
   }
   parts.push(cards);
   if (KB.target && KB.target.kind === "knob") parts.push(knobEditor());
-  else parts.push(el("div", "dim kb-hint", "点击任意动作即可修改；「按住转动」仅支持电脑端动作。"));
+  else parts.push(el("div", "dim kb-hint", "按住转动时的动作需要在电脑端设置。"));
   if (caps.platform === "darwin" || status.via_enhanced?.active || ["conflict", "pending"].includes(status.via_enhanced?.status)) {
     const tx = status.via_enhanced;
     const fold = el("details", "panel knob-enhance-fold");
@@ -670,26 +795,30 @@ function knobEditor() {
   const caps = knobCapabilities(KB.knobs.status);
   const supported = supportsGesture(caps, t.knob, t.gesture);
   const box = el("div", "knob-editor");
+  if (t.tab === "pc") requestAnimationFrame(() => box.scrollIntoView({ block: "nearest" }));
   const head = el("div", "kb-picker-head");
   head.append(el("span", "kb-picker-title", `${knob.label} · ${gesture.label}`));
   const seg = el("div", "seg");
-  for (const [id, label] of [["kb", "写进键盘"], ["pc", "电脑端动作"]]) {
+  for (const [id, label] of [["kb", "键盘按键"], ["pc", "电脑端动作"]]) {
     const b = el("button", `pill${t.tab === id ? " active" : ""}`, label);
     b.disabled = id === "kb" ? !inKb : !supported;
+    b.setAttribute("aria-pressed", String(t.tab === id));
     b.title = id === "kb" && !inKb ? "按住转动只能由电脑端处理" : "";
     b.onclick = () => { t.tab = id; renderKb(); };
     seg.append(b);
   }
   const close = el("button", "pill ghost round", "×");
+  close.setAttribute("aria-label", "关闭旋钮设置");
   close.onclick = () => { KB.target = null; renderKb(); };
   head.append(seg, close);
   box.append(head);
 
   if (t.tab === "kb") {
     const pcOn = supported && config.enabled && config[t.knob][t.gesture].action !== "default";
-    if (pcOn) box.append(el("div", "note warn", "这个动作现在由电脑端处理；选一个键写进键盘后，电脑端的设置会清除。"));
+    if (pcOn) box.append(el("div", "note warn", "写入后，这个手势的电脑端动作会被清除。"));
     box.append(keyPicker({
-      title: `写进键盘（${LAYER_NAMES[KB.layer]}）`, current: KB.state.encoders[KB.layer][enc][t.gesture],
+      title: LAYER_NAMES[KB.layer], current: KB.state.encoders[KB.layer][enc][t.gesture],
+      confirm: true, override: pcOn,
       onPick: code => writeKnobKey(t, enc, code),
     }));
     return box;
@@ -760,7 +889,7 @@ function knobEditor() {
   drawArg();
   form.append(select, arg);
   box.append(form, el("div", "dim kb-hint",
-    "电脑端动作需要本应用在运行（可在「应用设置」里设为开机启动、关闭时隐藏到托盘）。快捷键：点输入框后直接按组合键。"));
+    "电脑端动作自动保存，在应用运行时生效。"));
   return box;
 }
 
@@ -768,17 +897,18 @@ async function writeKnobKey(t, enc, code) {
   if (KB.busy) return;
   KB.busy = true;
   try {
-    const d = await api("PUT", "/api/keyboard/via/knob", { layer: KB.layer, encoder: enc, gesture: t.gesture, keycode: code });
+    const layer = KB.layer;
+    const d = await api("PUT", "/api/keyboard/via/knob", { layer, encoder: enc, gesture: t.gesture, keycode: code });
     KB.state.names[d.code] = d;
-    KB.state.encoders[KB.layer][enc][t.gesture] = d.code;
+    KB.state.encoders[layer][enc][t.gesture] = d.code;
     if (t.gesture === "press") {
       const [r, c] = enc === 0 ? [6, 8] : [5, 8];
-      KB.state.keymap[KB.layer][r][c] = d.code;
+      KB.state.keymap[layer][r][c] = d.code;
     }
     if (KB.knobs.config[t.knob][t.gesture].action !== "default")
       await saveKnobConfig(c => { c[t.knob][t.gesture] = { action: "default" }; }, false);
     toast(`已写进键盘：${nameOf(d.code)}`);
-    KB.target = null;
+    if (KB.target === t) KB.target = null;
   } catch (e) { toast(errMessage(e), true); }
   KB.busy = false;
   renderKb();
@@ -827,7 +957,7 @@ function macroSummary(actions) {
 
 function renderMacros() {
   const s = KB.state;
-  if (!s.macros) return el("div", "note warn", "键盘没有回应宏的读取。");
+  if (!s.macros) return el("div", "note warn", "未能读取宏，请刷新重试。");
   KB.macroDraft = KB.macroDraft || structuredClone(s.macros);
   const draft = KB.macroDraft, sel = KB.macroSel;
   const dirty = JSON.stringify(draft) !== JSON.stringify(s.macros);
@@ -839,11 +969,12 @@ function renderMacros() {
     const item = el("button", `macro-item${n === sel ? " active" : ""}`);
     const name = labelOfSlot("macros", n);
     const changed = JSON.stringify(m) !== JSON.stringify(s.macros[n]);
-    item.append(el("div", "macro-title", `宏 ${n + 1}${name ? ` · ${name}` : ""}${changed ? " •" : ""}`),
-                el("div", "dim macro-sum", macroSummary(m)));
+    item.setAttribute("aria-pressed", String(n === sel));
+    item.append(el("div", "macro-title", `宏 ${n + 1}${name ? ` · ${name}` : ""}${changed ? " •" : ""}`));
+    if (m.length) item.append(el("div", "dim macro-sum", macroSummary(m)));
     const bound = where(QK_MACRO + n);
     if (bound.length) item.append(el("div", "macro-bound", `在 ${bound.join("、")}`));
-    item.onclick = () => { stopRecording(); KB.macroSel = n; KB.macroPick = null; renderKb(); };
+    item.onclick = () => { stopRecording(); KB.pickerQuery = ""; KB.macroSel = n; KB.macroPick = null; renderKb(); };
     list.append(item);
   });
 
@@ -851,7 +982,8 @@ function renderMacros() {
   const actions = draft[sel];
   const head = el("div", "macro-head");
   const nameInput = el("input", "field macro-name");
-  nameInput.placeholder = `宏 ${sel + 1} 的名字（只存在本机）`;
+  nameInput.placeholder = "本机名称";
+  nameInput.setAttribute("aria-label", `宏 ${sel + 1} 的名称`);
   nameInput.value = labelOfSlot("macros", sel);
   nameInput.onchange = () => saveLabel("macros", sel, nameInput.value);
   head.append(el("h3", null, `宏 ${sel + 1}`), nameInput);
@@ -859,7 +991,7 @@ function renderMacros() {
 
   const rows = el("div", "macro-rows");
   actions.forEach((a, i) => rows.append(macroRow(actions, a, i)));
-  if (!actions.length) rows.append(el("div", "dim macro-empty", "还没有动作。点“录制”在键盘上按一遍，或用下面的按钮添加。"));
+  if (!actions.length) rows.append(el("div", "dim macro-empty", "点击「录制」开始，或逐步添加按键、延时和文字。"));
   ed.append(rows);
   if (KB.macroPick != null && actions[KB.macroPick]) {
     ed.append(keyPicker({
@@ -883,6 +1015,7 @@ function renderMacros() {
   const addText = el("button", "pill", "+ 文字");
   addText.onclick = () => { actions.push({ type: "text", text: "" }); renderKb(); };
   const clear = el("button", "pill ghost", "清空");
+  clear.disabled = !actions.length;
   clear.onclick = () => { draft[sel] = []; KB.macroPick = null; renderKb(); };
   add.append(rec, delays, addKey, addDelay, addText, clear);
   ed.append(add);
@@ -893,7 +1026,7 @@ function renderMacros() {
   bar.style.width = `${Math.min(100, used / s.macro_space.size * 100)}%`;
   meter.append(bar);
   meter.classList.toggle("over", used > s.macro_space.size);
-  const save = el("button", "pill primary", "写进键盘");
+  const save = el("button", "pill primary", "写入键盘");
   save.disabled = !dirty || used > s.macro_space.size;
   save.onclick = saveMacros;
   const revert = el("button", "pill ghost", "撤销修改");
@@ -901,7 +1034,7 @@ function renderMacros() {
   revert.onclick = () => { KB.macroDraft = null; KB.macroPick = null; renderKb(); };
   foot.append(el("span", "dim", `空间 ${used} / ${s.macro_space.size} 字节`), meter, revert, save);
   ed.append(foot);
-  ed.append(el("div", "dim kb-hint", "文字仅支持英文与符号；点「写进键盘」保存全部 16 组宏。"));
+  ed.append(el("div", "dim kb-hint", `写入时会一起保存全部 ${draft.length} 组宏。`));
   wrap.append(list, ed);
   return wrap;
 }
@@ -911,9 +1044,11 @@ function macroRow(actions, a, i) {
   row.append(el("span", "macro-step dim", String(i + 1)));
   const type = el("select", "field macro-type");
   for (const [id, label] of MACRO_TYPES) { const o = el("option", null, label); o.value = id; type.append(o); }
+  type.setAttribute("aria-label", `第 ${i + 1} 步动作`);
   type.value = a.type;
   type.onchange = () => {
     const t = type.value;
+    KB.macroPick = null;
     actions[i] = t === "delay" ? { type: t, ms: 100 } : t === "text" ? { type: t, text: "" } : { type: t, code: a.code || 0x04 };
     renderKb();
   };
@@ -945,6 +1080,9 @@ function macroRow(actions, a, i) {
   down.onclick = () => { [actions[i + 1], actions[i]] = [actions[i], actions[i + 1]]; KB.macroPick = null; renderKb(); };
   const del = el("button", "pill ghost round", "×");
   del.onclick = () => { actions.splice(i, 1); KB.macroPick = null; renderKb(); };
+  up.setAttribute("aria-label", "上移一步");
+  down.setAttribute("aria-label", "下移一步");
+  del.setAttribute("aria-label", "移除这一步");
   tools.append(up, down, del);
   row.append(tools);
   return row;
@@ -1023,55 +1161,70 @@ async function saveLabel(kind, index, name) {
 // --- advanced keys (Vial tap dance) ------------------------------------------------------------------
 function renderAdvanced() {
   const s = KB.state;
-  if (!s.tap_dances) return el("div", "note warn", "键盘没有回应高级键的读取。");
+  if (!s.tap_dances) return el("div", "note warn", "未能读取高级键，请刷新重试。");
   KB.tdDraft = KB.tdDraft || structuredClone(s.tap_dances);
-  const cards = el("div", "td-cards");
-  KB.tdDraft.forEach((td, n) => {
-    const orig = s.tap_dances[n];
-    const dirty = JSON.stringify(td) !== JSON.stringify(orig);
-    const card = el("div", `panel td-card${KB.tdTarget && KB.tdTarget.index === n ? " active" : ""}`);
-    const head = el("div", "td-head");
-    const name = el("input", "field td-name");
-    name.placeholder = "名字（只存在本机）";
-    name.value = labelOfSlot("tap_dances", n);
-    name.onchange = () => saveLabel("tap_dances", n, name.value);
-    head.append(el("h3", null, `高级键 ${n + 1}`), name);
-    card.append(head);
-    for (const [f, label] of TD_FIELDS) {
-      const sel = KB.tdTarget && KB.tdTarget.index === n && KB.tdTarget.field === f;
-      const row = el("div", `td-row${sel ? " sel" : ""}`);
-      const b = el("button", "pill td-key", td[f] ? describe(td[f]).label : "—");
-      b.title = td[f] ? nameOf(td[f]) : "未设置";
-      b.onclick = () => { KB.tdTarget = sel ? null : { index: n, field: f }; renderKb(); };
-      const x = el("button", "pill ghost round", "×");
-      x.title = "清除";
-      x.disabled = !td[f];
-      x.onclick = () => { td[f] = 0; renderKb(); };
-      row.append(el("span", "td-label", label), b, x);
-      card.append(row);
-    }
-    const term = el("div", "td-row");
-    const slider = el("input", "kb-slider"); slider.type = "range"; slider.min = 100; slider.max = 1000; slider.step = 10;
-    slider.value = td.term || 200;
-    const val = el("span", "td-term", `${td.term || 200} ms`);
-    slider.oninput = () => { val.textContent = `${slider.value} ms`; };
-    slider.onchange = () => { td.term = Number(slider.value); renderKb(); };
-    term.append(el("span", "td-label", "判定时间"), slider, val);
-    card.append(term);
-    const bound = where(QK_TD + n);
-    card.append(el("div", "dim td-bound", bound.length ? `已绑定：${bound.join("、")}` : "未绑定"));
-    const foot = el("div", "td-foot");
-    const revert = el("button", "pill ghost", "撤销");
-    revert.disabled = !dirty;
-    revert.onclick = () => { KB.tdDraft[n] = structuredClone(orig); renderKb(); };
-    const save = el("button", "pill primary", "写进键盘");
-    save.disabled = !dirty;
-    save.onclick = () => saveTapDance(n);
-    foot.append(revert, save);
-    card.append(foot);
-    cards.append(card);
+  const wrap = el("div", "macro-layout");
+  const list = el("div", "macro-list");
+  KB.tdDraft.forEach((td, i) => {
+    const item = el("button", `macro-item${KB.tdSel === i ? " active" : ""}`);
+    const name = labelOfSlot("tap_dances", i);
+    const changed = JSON.stringify(td) !== JSON.stringify(s.tap_dances[i]);
+    const gestures = TD_FIELDS.filter(([field]) => td[field]).map(([, label]) => label);
+    item.setAttribute("aria-pressed", String(i === KB.tdSel));
+    item.append(el("div", "macro-title", `高级键 ${i + 1}${name ? ` · ${name}` : ""}${changed ? " •" : ""}`),
+                el("div", "dim macro-sum", gestures.join("、") || "未设置"));
+    item.onclick = () => { KB.tdSel = i; KB.tdTarget = null; KB.pickerQuery = ""; renderKb(); };
+    list.append(item);
   });
-  const parts = [cards];
+
+  const n = KB.tdSel, td = KB.tdDraft[n], orig = s.tap_dances[n];
+  const dirty = JSON.stringify(td) !== JSON.stringify(orig);
+  const card = el("div", "panel td-card");
+  const head = el("div", "macro-head");
+  const name = el("input", "field macro-name");
+  name.placeholder = "本机名称";
+  name.setAttribute("aria-label", `高级键 ${n + 1} 的名称`);
+  name.value = labelOfSlot("tap_dances", n);
+  name.onchange = () => saveLabel("tap_dances", n, name.value);
+  head.append(el("h3", null, `高级键 ${n + 1}`), name);
+  card.append(head);
+  for (const [f, label] of TD_FIELDS) {
+    const sel = KB.tdTarget?.field === f;
+    const row = el("div", `td-row${sel ? " sel" : ""}`);
+    const b = el("button", "pill td-key", td[f] ? bindingName(td[f]) : "选择按键");
+    b.setAttribute("aria-label", `${label} · ${b.textContent}`);
+    b.setAttribute("aria-expanded", String(sel));
+    b.append(icon("m8 10 4 4 4-4"));
+    b.onclick = () => { KB.tdTarget = sel ? null : { index: n, field: f }; renderKb(); };
+    const x = el("button", "pill ghost round", "×");
+    x.title = `清除${label}`;
+    x.setAttribute("aria-label", x.title);
+    x.disabled = !td[f];
+    x.onclick = () => { td[f] = 0; KB.tdTarget = null; renderKb(); };
+    row.append(el("span", "td-label", label), b, x);
+    card.append(row);
+  }
+  const term = el("div", "td-row");
+  const slider = el("input", "kb-slider"); slider.type = "range"; slider.min = 100; slider.max = 1000; slider.step = 10;
+  slider.setAttribute("aria-label", "判定时间（毫秒）");
+  slider.value = td.term || 200;
+  const val = el("span", "td-term", `${td.term || 200} ms`);
+  slider.oninput = () => { val.textContent = `${slider.value} ms`; };
+  slider.onchange = () => { td.term = Number(slider.value); renderKb(); };
+  term.append(el("span", "td-label", "判定时间"), slider, val);
+  card.append(term);
+  const bound = where(QK_TD + n);
+  const foot = el("div", "td-foot");
+  const revert = el("button", "pill ghost", "撤销修改");
+  revert.disabled = !dirty;
+  revert.onclick = () => { KB.tdDraft[n] = structuredClone(orig); KB.tdTarget = null; renderKb(); };
+  const save = el("button", "pill primary", "写入键盘");
+  save.disabled = !dirty;
+  save.onclick = () => saveTapDance(n);
+  foot.append(el("div", "dim td-bound", bound.length ? `已绑定到 ${bound.join("、")}` : "保存后可在「按键映射」绑定"), revert, save);
+  card.append(foot);
+  wrap.append(list, card);
+  const parts = [wrap];
   if (KB.tdTarget) {
     const t = KB.tdTarget, td = KB.tdDraft[t.index];
     parts.push(keyPicker({
@@ -1098,30 +1251,56 @@ async function saveTapDance(n) {
 // --- lighting --------------------------------------------------------------------------------------------
 function renderLighting() {
   const L = KB.state.lighting;
-  const effect = KB.catalog.effects.find(e => e.id === L.effect) || { speed: true, color: true };
-  const panel = el("div", "panel");
-  const grid = el("div", "effect-grid");
+  const effect = KB.catalog.effects.find(e => e.id === L.effect) || { name: "当前灯效", speed: true, color: true };
+  const panel = el("div", "effects");
+  const groups = new Map(["基础", "动态", "按键互动"].map(name => [name, el("div", "effect-grid")]));
   for (const e of KB.catalog.effects) {
     const b = el("button", `effect${e.id === L.effect ? " active" : ""}`, e.name);
+    b.setAttribute("aria-pressed", String(e.id === L.effect));
     b.onclick = () => setLight({ effect: e.id });
-    grid.append(b);
+    // Effect IDs follow the keyboard's fixed RGB matrix table in via.py.
+    const group = e.id <= 6 ? "基础" : e.id === 32 || e.id >= 34 ? "按键互动" : "动态";
+    groups.get(group).append(b);
   }
-  panel.append(el("div", "section-label", "灯效"), grid);
+  for (const [name, grid] of groups) if (grid.childElementCount) panel.append(el("h3", null, name), grid);
+
   const form = el("div", "panel kb-form");
-  form.append(row("亮度", slider(L.brightness, 0, 255, v => setLight({ brightness: v }))));
-  if (effect.speed) form.append(row("速度", slider(L.speed, 0, 255, v => setLight({ speed: v }))));
-  if (effect.color) {
-    const hue = slider(L.hue, 0, 255, v => setLight({ hue: v }));
-    hue.classList.add("hue");
-    form.append(row("颜色", hue));
-    form.append(row("饱和度", slider(L.saturation, 0, 255, v => setLight({ saturation: v }))));
-    const sw = el("div", "kb-swatch");
-    sw.style.background = `hsl(${L.hue / 255 * 360}, ${L.saturation / 255 * 100}%, 50%)`;
-    form.append(row("", sw));
-  } else {
-    form.append(el("div", "dim kb-hint", "这个灯效自带颜色，不能调色。"));
+  const current = el("h3", null, effect.name);
+  const sw = el("span", "kb-swatch");
+  const draft = { ...L };
+  form.append(current);
+  function addSlider(label, key) {
+    const line = el("label", "light-adjust");
+    const input = el("input", "kb-slider");
+    input.type = "range"; input.min = "0"; input.max = "255"; input.value = L[key];
+    input.classList.toggle("hue", key === "hue");
+    const value = el("span", "dim");
+    const update = () => {
+      draft[key] = Number(input.value);
+      value.textContent = key === "hue" ? `${Math.round(draft[key] * 360 / 255)}°` : `${Math.round(draft[key] * 100 / 255)}%`;
+      input.setAttribute("aria-valuetext", value.textContent);
+      sw.style.background = `hsl(${draft.hue * 360 / 255} ${draft.saturation * 100 / 255}% 50%)`;
+    };
+    input.oninput = update;
+    input.onchange = () => setLight({ [key]: Number(input.value) });
+    update();
+    line.append(el("span", null, label), value, input);
+    form.append(line);
   }
-  return [panel, form];
+  if (L.effect === 0) {
+    form.append(el("p", "dim kb-hint", "选择任意灯效即可开启背光。"));
+  } else {
+    addSlider("亮度", "brightness");
+    if (effect.speed) addSlider("速度", "speed");
+    if (effect.color) {
+      current.append(sw);
+      addSlider("色相", "hue");
+      addSlider("饱和度", "saturation");
+    }
+  }
+  const layout = el("div", "light-layout");
+  layout.append(panel, form);
+  return layout;
 }
 function row(label, control, hint) {
   const r = el("div", "setting");
@@ -1130,11 +1309,6 @@ function row(label, control, hint) {
   if (hint) text.append(el("div", "dim", hint));
   r.append(text, control);
   return r;
-}
-function slider(value, min, max, onchange) {
-  const s = el("input", "kb-slider"); s.type = "range"; s.min = min; s.max = max; s.value = value;
-  s.onchange = () => onchange(Number(s.value));
-  return s;
 }
 async function setLight(changes) {
   const L = await act(() => api("PUT", "/api/keyboard/via/lighting", changes));
@@ -1162,6 +1336,7 @@ function renderPerformance() {
       control = el("div", "seg");
       for (const o of item.options) {
         const b = el("button", `pill${s.system[item.item] === o.value ? " active" : ""}`, o.label);
+        b.setAttribute("aria-pressed", String(s.system[item.item] === o.value));
         b.onclick = () => save(o.value);
         control.append(b);
       }
@@ -1171,6 +1346,7 @@ function renderPerformance() {
       control.value = s.system[item.item];
       control.onchange = () => save(Number(control.value));
     }
+    control.setAttribute("aria-label", item.label);
     panel.append(row(item.label, control, SYSTEM_HINTS[item.item]));
   }
   return panel;
@@ -1189,7 +1365,7 @@ function renderDevice() {
   add("按键", `${s.layers} 层 · 矩阵 ${s.rows}×${s.cols} · 内置 Neos75 实物布局`);
   add("宏", s.macro_space ? `${s.macro_space.count} 个 · 已用 ${s.macro_space.used} / ${s.macro_space.size} 字节` : "—");
   add("高级键", s.tap_dances ? `${s.tap_dances.length} 个` : "—");
-  add("固件版本", "键盘不提供读取（官方驱动也读不到）");
+  add("固件版本", "键盘不支持读取");
   kbCard.append(facts);
 
   const scCard = el("div", "panel info-card");
@@ -1203,7 +1379,7 @@ function renderDevice() {
     ? "已连接（原厂固件，尚未解锁实时显示）"
     : ({ connected: "已连接", connecting: "连接中", absent: "没找到（2.4G/蓝牙下电脑看不到屏幕）", idle: "已释放", error: "通信异常" }[d.state] || d.state || "—");
   add2("状态", stateLabel);
-  if (d.model) add2("型号", `${d.model}（屏幕硬件型号）`);
+  if (d.model) add2("型号", d.model);
   if (d.build) add2("固件构建", d.build);
   if (d.error && !stockScreen) add2("异常信息", d.error);
   const fwUpgrade = typeof getFirmwareUpgradeInfo === "function"
@@ -1215,7 +1391,7 @@ function renderDevice() {
     if (fwUpgrade) {
       patchNode.append(el("span", "fw-inline-chip", `第 ${fwUpgrade.latestVersion} 版可用`));
     }
-    sf.append(el("dt", null, "我们的补丁"), el("dd", null, ""));
+    sf.append(el("dt", null, "实时固件"), el("dd", null, ""));
     sf.lastElementChild.append(patchNode);
     const names = { knob: "旋钮事件", host_pages: "多页", telemetry: "键盘状态", region: "局部刷新", knob_takeover: "旋钮接管", test_knob: "电脑转旋钮" };
     add2("实时功能", Object.entries(names).filter(([k]) => c[k]).map(([, v]) => v).join("、") || "—");
@@ -1226,11 +1402,11 @@ function renderDevice() {
   const fwBtn = el(
     "button",
     fwUpgrade ? "pill fw-cta" : "pill",
-    fwUpgrade ? `升级至第 ${fwUpgrade.latestVersion} 版` : "屏幕固件 →"
+    fwUpgrade ? `升级至第 ${fwUpgrade.latestVersion} 版` : "屏幕固件"
   );
   fwBtn.type = "button";
   fwBtn.onclick = () => (typeof jumpToFirmwareUpgrade === "function" ? jumpToFirmwareUpgrade() : showView("firmware"));
-  const faqBtn = el("button", "pill ghost", "常见 Q&A 与排障");
+  const faqBtn = el("button", "pill ghost", "常见问题");
   faqBtn.type = "button";
   faqBtn.onclick = () => { if (typeof openFaq === "function") openFaq(screenDiag ? screenDiag.faqId : "zg06"); };
   scBtns.append(fwBtn, faqBtn);

@@ -71,7 +71,7 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 ### 4. 编排页面与 AI 生成
 
 - 在 **「屏幕页面」** 拖动排序，或直接把图片、动图、视频与 480×360 HTML 拖进窗口，1 秒内热更新上屏（也支持将动图/视频持久化写入原厂离线 **Page 5**）。
-- 点击左侧 **「AI 智能体 → 复制提示词」** 粘贴给 Claude Code、Codex 或 Cursor，即可直接创建、检查并热重载专属屏幕页，或通过 `neos75ctl` 读写键盘配置。
+- 在「屏幕页面」的页面库点击 **「复制 AI 提示词」**，粘贴给 Claude Code、Codex 或 Cursor，即可创建、检查并热重载专属屏幕页，或通过 `neos75ctl` 读写键盘配置。
 
 ---
 
@@ -155,7 +155,7 @@ USB 有线与 2.4G 接收器均支持 VIA / Vial 改键、宏、双旋钮和 RGB
 <details>
 <summary>如何为狼蛛 Neos75 小屏制作自定义页面（歌词、监控、动图/视频）？</summary>
 
-在桌面端「屏幕页面」可直接拖入图片、GIF、WebP、视频或任意 480×360 HTML 页面实时上屏；也可以在「AI 智能体」页一键复制内置 Skill 提示词，交给 Claude Code、Codex 或 Cursor 生成并热重载专属页面。
+在桌面端「屏幕页面」可直接拖入图片、GIF、WebP、视频或任意 480×360 HTML 页面实时上屏。也可以在页面库点击「复制 AI 提示词」，交给 Claude Code、Codex 或 Cursor 生成并热重载专属页面。
 
 </details>
 

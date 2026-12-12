@@ -494,6 +494,8 @@ class Element {
   get className() { return [...this.classes].join(" "); }
   set className(value) { this.classes = new Set(String(value || "").split(/\s+/).filter(Boolean)); }
   append(...nodes) { this.children.push(...nodes); }
+  prepend(...nodes) { this.children.unshift(...nodes); }
+  focus() {}
   replaceChildren(...nodes) { this.children = [...nodes]; }
   setAttribute(key, value) { this[key] = value; }
   *nodes() {
@@ -502,7 +504,9 @@ class Element {
   }
   get text() { return this.textContent + this.children.map(child => child.text ?? child).join(" "); }
   querySelector(selector) { return this.children.find(child => selector === `[data-pane="${child.dataset.pane}"]`); }
-  querySelectorAll(selector) { return [...this.nodes()].filter(e => e.className?.split(" ").includes(selector.slice(1))); }
+  querySelectorAll(selector) {
+    return [...this.nodes()].filter(e => selector.startsWith(".") ? e.classes.has(selector.slice(1)) : e.tag === selector);
+  }
 }
 
 function renderer(platform) {
@@ -510,7 +514,9 @@ function renderer(platform) {
   const panel = new Element("section");
   const hintBar = new Element("div");
   const context = vm.createContext({
+    requestAnimationFrame() {},
     document: { documentElement: { dataset: {} }, createElement: tag => new Element(tag),
+      createElementNS: (_ns, tag) => new Element(tag),
       querySelector: selector => selector === "#s-mac-perms" ? list : selector === "#s-mac-panel" ? panel
         : selector === "#mac-screen-hint" ? hintBar : null },
     window: { matchMedia: () => ({}), neos: { platform, info: () => new Promise(() => {}) } },
@@ -528,6 +534,50 @@ test("shortcut recorder distinguishes Command from Windows, including modified E
     assert.equal(run('shortcutFrom({code:"Escape", metaKey:true})'), mod + "+esc");
     assert.equal(run('shortcutFrom({code:"MetaLeft", metaKey:true})'), null);
   }
+});
+
+test("key and dial assignments require explicit confirmation, while editing a macro only changes its draft", () => {
+  const { run, context, kb } = renderer("darwin");
+  const chosen = [];
+  context.pick = code => chosen.push(code);
+  kb.state = {};
+  const disable = { code: 0, label: "", name: "无" };
+  const a = { code: 4, label: "A", name: "A" };
+  const mute = { code: 0xa8, label: "Mute", name: "静音" };
+  kb.catalog = { keycodes: [{ group: "常用", keys: [disable] }, { group: "媒体与系统", keys: [mute, a] }] };
+  kb.codeMap = new Map([disable, a, mute].map(k => [k.code, k]));
+  const picker = run('keyPicker({ current: 4, title: "基础层", confirm: true, onPick: pick })');
+  const save = picker.querySelectorAll(".primary")[0];
+  assert.equal(save.disabled, true);
+  picker.querySelectorAll(".kb-code").find(b => b.dataset.code == mute.code).onclick();
+  assert.equal(save.disabled, false);
+  assert.deepEqual(chosen, []);
+  assert.equal(picker.querySelectorAll(".kb-next")[0].text, "静音");
+  save.onclick();
+  assert.deepEqual(chosen, [0xa8]);
+  const record = picker.querySelectorAll(".kb-record")[0];
+  const event = { code: "KeyA", key: "a", ctrlKey: true, stopPropagation() {}, preventDefault() {} };
+  record.onkeydown(event);
+  assert.equal(picker.querySelectorAll(".kb-next")[0].text, "静音");
+  record.onclick();
+  record.onkeydown(event);
+  assert.deepEqual(chosen, [0xa8]);
+  assert.equal(picker.querySelectorAll(".kb-next")[0].text, "Ctrl + A");
+  save.onclick();
+  assert.deepEqual(chosen, [0xa8, 0x104]);
+  record.onclick();
+  record.onkeydown({ ...event, code: "Escape", key: "Escape", ctrlKey: false });
+  assert.equal(picker.querySelectorAll(".kb-next")[0].text, "Ctrl + A");
+  record.onclick();
+  record.onkeydown({ ...event, code: "Escape", key: "Escape" });
+  let prevented = false;
+  save.onkeydown({ key: "Enter", repeat: true, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  save.onclick();
+  assert.deepEqual(chosen, [0xa8, 0x104, 0x129]);
+  const draft = run('keyPicker({ current: 4, title: "宏", basicOnly: true, onPick: pick })');
+  draft.querySelectorAll(".kb-code").find(b => b.dataset.code == a.code).onclick();
+  assert.deepEqual(chosen, [0xa8, 0x104, 0x129, 4]);
 });
 
 test("knob UI confirms exact writes, reloads both models, preserves conflicts and explicitly forces restore", async () => {
