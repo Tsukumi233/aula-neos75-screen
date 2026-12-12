@@ -1,5 +1,210 @@
 [
   {
+    "tag_name": "v1.8.3",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-12T10:10:49Z",
+    "body": "### 音乐页支持专辑封面，旋钮可切换页面样式\n\n- **正在播放**默认展示半出黑胶。唱片上的小封面随播放旋转，暂停时定格。也可以换成精装方封或原版布局。\n- 新增**沉浸封面**，可在大封套和黑胶唱盘之间切换。背景跟随封面变色，右上角显示实时频谱。\n- **Hi-Fi 播放器**在左侧圆环的位置显示封面，保留右侧完整频谱。**磁带**新增封面贴纸，色带和带轴可随封面配色。播放器没有提供封面时，原有三个音乐页会自动恢复原版布局。\n- 在桌面端的屏幕预览下方切换样式，也可以给旋钮绑定「切换当前页样式」。自定义页面支持声明样式预设。\n- 支持从 Windows 系统媒体会话、macOS 系统媒体信息和 Apple Music 读取封面。外部播放器也可通过本地接口随曲目发送封面。\n\n本次更新无需重刷屏幕固件。\n",
+    "assets": [
+      {
+        "name": "latest.yml",
+        "size": 537
+      },
+      {
+        "name": "Neos75Screen-1.8.3-arm64.dmg",
+        "size": 163541475
+      },
+      {
+        "name": "Neos75Screen-1.8.3-arm64.zip",
+        "size": 159367998
+      },
+      {
+        "name": "Neos75Screen-1.8.3-x64.dmg",
+        "size": 171488011
+      },
+      {
+        "name": "Neos75Screen-1.8.3-x64.zip",
+        "size": 167277076
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.3-arm64.exe",
+        "size": 138494890
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.3-arm64.exe.blockmap",
+        "size": 145656
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.3-x64.exe",
+        "size": 147139163
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.3-x64.exe.blockmap",
+        "size": 153088
+      }
+    ]
+  },
+  {
+    "tag_name": "v1.8.2",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-11T19:45:55Z",
+    "body": "### 第 4 版抗花屏实时屏幕固件、全新极简固件更新体验、Windows 音乐进度补全与磁带字体统一\r\n- **第 4 版实时屏幕固件（`patch_version = 4`）与硬件可靠性优化**：\r\n  - 硬件 JPEG 解码失败或超时后立即自动复位硬件解码引擎，彻底消除动态传输中偶发坏帧或超时引发的连续花屏与假死黑屏；缓存页解码失败自动失效，避免切回反复异常。\r\n  - 拦截 SWM341 硬件不兼容的 1 符号 DC Huffman 表（SDK 发送端同步无损补齐）；引入 256 项 CRC-32 查表与 32 位对齐块拷贝，缓存页写入耗时减半（约 22 ms → 9–10 ms），旋钮切页更顺滑。\r\n  - 加固 SDK 推帧字节预算、异常隔离与切页缓存代际串行化，防止旧页面帧越界串帧。\r\n- **全新固件更新体验、原地平滑升级与未知原厂云端兜底（方案 C）**：\r\n  - 重构「屏幕固件」页面与全局提醒体系：当检测到新版屏幕固件（如第 3 版可升第 4 版）时，自动在全视图顶部呈现单行更新横幅并让软件更新提示自然退让；固件页聚焦单一状态卡、人话更新说明、原位进度与精简确认，还原出厂与技术校验细节按需折叠。\r\n  - 支持已登记旧版补丁免本机备份、免工具链原地升级至第 4 版，新旧固件与软件双向兼容。\r\n  - 遇到未内置的新批次原厂固件时，在严格校验已知 Bootloader、进入 DFU 前实时 HID 身份与全量 USB DFU 1.1 CRC-32 并先归档用户自有原厂备份与独立可信登记簿的前提下，自动拉取校验狼蛛官方云端基线合并纯开源 `v4` 补丁，随时可显式还原回用户自有原厂版本。\r\n- **Windows 系统媒体（SMTC）时间轴修复与网易云音乐 3.x 进度补全**：\r\n  - 修复 Windows SMTC 外推播放进度回弹或卡在 `0:00` 的问题，优化多会话选择，未知总时长时统一隐藏空进度条。\r\n  - 新增原版网易云音乐 3.x 只读日志增量解析（无注入、不读内存），最小化到托盘后仍可准确同步总时长、实时进度、暂停与拖动。\r\n- **磁带页面手写字体统一与双端发布追踪隔离**：\r\n  - 将 `neos_cassette` 与 `retro_player` 的中日文手写字体统一切换为开源 **Yozai 悠哉字体**（SIL OFL 1.1），简繁中文与日文风格一致且体积更精简。\r\n  - 自动更新与官方下载页按 Windows / macOS 平台独立追踪各端最新可用版本，补齐站点 Open Graph、JSON-LD 与双语 SEO 元信息。\r\n",
+    "assets": [
+      {
+        "name": "latest.yml",
+        "size": 537
+      },
+      {
+        "name": "Neos75Screen-1.8.2-arm64.dmg",
+        "size": 163473415
+      },
+      {
+        "name": "Neos75Screen-1.8.2-arm64.zip",
+        "size": 159323953
+      },
+      {
+        "name": "Neos75Screen-1.8.2-x64.dmg",
+        "size": 171444859
+      },
+      {
+        "name": "Neos75Screen-1.8.2-x64.zip",
+        "size": 167232028
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-arm64.exe",
+        "size": 138461661
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-arm64.exe.blockmap",
+        "size": 145700
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-x64.exe",
+        "size": 147105965
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-x64.exe.blockmap",
+        "size": 153142
+      }
+    ]
+  },
+  {
+    "tag_name": "v1.8.2-beta.3",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2026-12-11T19:14:21Z",
+    "body": "### 屏幕固件更新全局强提示（测试版）\r\n- **固件更新视觉优先级全面高于软件更新**：\r\n  - 检测到键盘运行旧版实时固件（如第 3 版可升级至第 4 版）时，应用启动即自动识别并在四处联动高亮：\r\n    1. **标题栏首位高对比琥珀胶囊**（排在软件更新胶囊左侧），点击直达固件页并聚焦升级按钮；\r\n    2. **全视图顶部紧凑横幅**（除固件页自身外所有页面可见），一键直达升级或点击「稍后」仅收起本次横幅；\r\n    3. **侧边栏「屏幕固件」高亮角标**（显示目标版本号、刷写中或原厂可解锁状态）；\r\n    4. **「设备与备份」与「屏幕固件」页主视觉强化**，同步适配四套硬件配色、减少动态偏好与高对比度模式。\r\n  - 已在最新固件或模拟模式下零多余占位；测试套件新增版本号强同步校验，防止固件与应用目标版本漂移。\r\n",
+    "assets": [
+      {
+        "name": "beta.yml",
+        "size": 565
+      },
+      {
+        "name": "latest.yml",
+        "size": 565
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-beta.3-arm64.exe",
+        "size": 138461246
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-beta.3-arm64.exe.blockmap",
+        "size": 145664
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-beta.3-x64.exe",
+        "size": 147105352
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-beta.3-x64.exe.blockmap",
+        "size": 153268
+      }
+    ]
+  },
+  {
+    "tag_name": "v1.8.2-beta.2",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2026-12-11T18:52:53Z",
+    "body": "### 第 4 版实时屏幕固件（抗花屏与硬解自愈）、原地平滑升级与未知原厂云端兜底（测试版）\r\n- **第 4 版实时屏幕固件（`patch_version = 4`）与硬件可靠性优化**：\r\n  - 硬件 JPEG 解码失败或超时后立即自动复位硬件解码引擎（`JPEG->CR |= 8`），彻底消除局部坏帧或超时引发的连续花屏与假死黑屏；缓存页解码失败时自动失效该槽位，避免切回反复出错。\r\n  - 拦截 SWM341 硬件 JPEG 不兼容的 1 符号 DC Huffman 表（保留合法 1 符号 AC）；引入 256 项 IEEE 802.3 CRC-32 查表与 32 位对齐块拷贝，缓存页写入耗时减半（~22 ms → ~9–10 ms）。\r\n  - SDK 发送端同步无损补齐 1 符号 DC Huffman 表、为推帧路径补充字节预算与异常隔离、严格要求 `result.shown` 后才推进差分基准，并加固页面切换时的缓存代际串行化，防止旧页面帧越界串帧。\r\n- **固件原地平滑升级与未知原厂云端兜底（方案 C）**：\r\n  - 桌面端「屏幕固件」页面与刷写器自动识别旧版补丁（`v3 < v4`），直接展示「一键升级至第 4 版固件」，支持免本机旧备份、免工具链、免勾选强制重刷原地升级，且新旧固件与软件双向兼容。\r\n  - 遇到未内置的新批次 AULA Neos75 原厂固件时，在严格校验已知安全 Bootloader、进入 DFU 前实时 HID 身份与构建串、全量 USB DFU 1.1 CRC-32 校验尾，并先完整归档用户自有原厂备份及独立可信登记簿的前提下，自动拉取并校验狼蛛官方云端原厂基线合并纯开源 `v4` 补丁；支持通过明确选择备份无损还原回用户自有原厂固件。\r\n- **磁带页面手写字体统一**：\r\n  - 将 `neos_cassette` 与 `retro_player` 的中日文手写字统一切换为开源 **Yozai 悠哉字体**（SIL OFL 1.1），简繁中文与日文假名汉字风格一致且体积更精简。\r\n",
+    "assets": [
+      {
+        "name": "beta.yml",
+        "size": 565
+      },
+      {
+        "name": "latest.yml",
+        "size": 565
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-beta.2-arm64.exe",
+        "size": 138459329
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-beta.2-arm64.exe.blockmap",
+        "size": 145677
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-beta.2-x64.exe",
+        "size": 147103397
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-beta.2-x64.exe.blockmap",
+        "size": 153239
+      }
+    ]
+  },
+  {
+    "tag_name": "v1.8.2-beta.1",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2026-12-11T15:12:59Z",
+    "body": "### Windows 音乐进度外推、网易云进度补全与双端发布隔离（测试版）\r\n- **Windows 系统媒体（SMTC）时间轴修复与多会话选择**：\r\n  - 结合 `LastUpdatedTime`、`PlaybackRate` 与 `StartTime` 外推实时播放位置，修复播放器只报起播锚点时进度每秒回弹或卡死在 `0:00` 的问题；支持暂停/恢复/倍速无跳变与回退拖动同步。\r\n  - 枚举全部系统媒体会话，优先选中正在播放的音乐客户端并按需带超时读取元数据，避免后台暂停或卡顿标签页遮挡当前曲目。\r\n  - 未知总时长时，播放器页面（`neos_player`、`neos_hifi_player`、`hifi_player`）统一隐藏空进度条并显示 `--:--`，不再误标为 `LIVE`。\r\n- **网易云音乐 3.x Windows 零注入进度补全**：\r\n  - 针对原版网易云音乐 3.x 向 Windows SMTC 仅报歌名/状态而不报时间轴的问题，新增只读日志增量解析（`cloudmusic.elog`），无注入、不读内存、最小化到托盘后仍可准确同步总时长、实时进度、暂停与拖动；若用户已装 SMTC 插件则自动优先采用系统时间轴。\r\n- **Windows / macOS 发布追踪隔离与站点改进**：\r\n  - 自动更新与官方下载页按平台独立追踪各端最新可用版本，避免单端发布互相干扰；补齐站点 Open Graph、JSON-LD 与双语 SEO 元信息。\r\n",
+    "assets": [
+      {
+        "name": "beta.yml",
+        "size": 565
+      },
+      {
+        "name": "latest.yml",
+        "size": 565
+      },
+      {
+        "name": "Neos75Screen-1.8.2-beta.1-arm64.dmg",
+        "size": 163953915
+      },
+      {
+        "name": "Neos75Screen-1.8.2-beta.1-arm64.zip",
+        "size": 159799799
+      },
+      {
+        "name": "Neos75Screen-1.8.2-beta.1-x64.dmg",
+        "size": 171889595
+      },
+      {
+        "name": "Neos75Screen-1.8.2-beta.1-x64.zip",
+        "size": 167707921
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-beta.1-arm64.exe",
+        "size": 138891885
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-beta.1-arm64.exe.blockmap",
+        "size": 146487
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-beta.1-x64.exe",
+        "size": 147535957
+      },
+      {
+        "name": "Neos75Screen-Setup-1.8.2-beta.1-x64.exe.blockmap",
+        "size": 154438
+      }
+    ]
+  },
+  {
     "tag_name": "v1.8.1",
     "draft": false,
     "prerelease": false,
