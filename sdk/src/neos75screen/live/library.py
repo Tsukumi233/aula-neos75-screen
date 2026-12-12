@@ -30,7 +30,7 @@ ROOT = Path(os.environ.get("NEOS75_ROOT") or Path(__file__).resolve().parents[4]
 CUSTOM_DIR = Path(os.environ.get("NEOS75_CUSTOM") or ROOT / "design" / "custom")
 # Néos pages, the classic set, then your own pages
 LIBRARY_DIRS = [ROOT / "design" / "neos", ROOT / "design" / "widgets", CUSTOM_DIR]
-DEFAULT_PAGES = ["neos_hifi_player", "neos_cassette", "neos_hifi_meters", "neos_hifi_clock"]
+DEFAULT_PAGES = ["neos_cassette", "neos_hifi_player", "neos_player", "neos_cover", "neos_hifi_meters"]
 STOCK_PAGES = 6                                      # the first host page is "Page 7"
 
 

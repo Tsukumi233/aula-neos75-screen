@@ -77,15 +77,17 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 
 ## 内置页面
 
-| 页面 | 说明 |
-|---|---|
-| `neos_hifi_player` | 正在播放 + 24 段实时系统音频频谱 |
-| `neos_hifi_meters` | CPU / GPU 指针 VU 表与四路系统推子 |
-| `neos_hifi_clock` | 镀铬表圈指针时钟与日期窗 |
-| `neos_cassette` | 全屏磁带播放器，带轴旋转与进度卷带 |
-| `neos_nixie` | 玻璃胶囊千禧年辉光管时钟 |
-| `neos_clock` / `neos_system` / `neos_player` | 沿用原厂风格的时钟、系统监控与正在播放 |
-| `neos_media` | 本地图片 / GIF / WebP / 视频播放，支持写入离线 Page 5 |
+原厂 6 页之后，屏幕旋钮默认按下表顺序切换。已保存的页面和顺序会保留。
+
+| 页码 | 页面 | 默认效果 |
+|---|---|---|
+| Page 7 | 磁带 `neos_cassette` | 色带和带轴随专辑封面变色 |
+| Page 8 | Hi-Fi 播放器 `neos_hifi_player` | 专辑封面与 24 段实时音频频谱 |
+| Page 9 | 正在播放 `neos_player` | 播放时半露的黑胶旋转，保留键盘状态栏 |
+| Page 10 | 沉浸封面 `neos_cover` | 居中展示大封套，背景跟随封面配色 |
+| Page 11 | Hi-Fi 电平表 `neos_hifi_meters` | CPU / GPU 指针 VU 表与四路系统推子 |
+
+页面库还提供 Hi-Fi 表盘（`neos_hifi_clock`）、数码管时钟（`neos_nixie`）、时钟（`neos_clock`）、系统监控（`neos_system`）和本地图片、动图与视频播放（`neos_media`）。
 
 渲染器仅发送发生变化的 16×16 区域块并配合 RAM 页缓存：小区域动效约 **47 FPS**，24 段频谱约 **13–17 FPS**，切页约 **5 ms**。
 

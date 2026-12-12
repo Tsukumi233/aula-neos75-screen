@@ -11,9 +11,10 @@ ring sequence, the default wallpaper). Official artwork stays out of git.
 | `neos_system.html` | Page 1 | CPU, GPU, memory with chrome hairlines; GPU temperature, disk, download |
 | `neos_player.html` | Page 4 | 默认为半出黑胶，可切换到精装方封或原版（`cover=vinyl\|card\|off`）。保留键盘状态栏，显示曲目信息和播放进度 |
 
-Run: `sdk/.venv/Scripts/python -m neos75screen.cli widgets` (theme `neos` is the default). With firmware that
-has host pages each widget is its own page of the screen knob's cycle (stock page 6 → clock → system → player →
-stock page 1), turned to like a stock page; on older firmware they share one slot and a press switches.
+Use `sdk/.venv/Scripts/python -m neos75screen.cli widgets --pages neos_clock,neos_system,neos_player` to try these
+three pages for one session. Without `--pages`, the runner uses your saved selection or the
+[default rotation](../../README.en.md#built-in-pages). Each widget follows the stock pages in the screen knob's cycle.
+On older firmware they share one slot and a press switches between them.
 
 All three keep the stock status bar alive (`status.js`): keyboard battery percent, a green dot while charging
 and a red dot under the active connection (Bluetooth / wired / 2.4G), at the stock positions and colours. The

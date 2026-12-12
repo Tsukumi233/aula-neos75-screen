@@ -73,15 +73,17 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 
 ## Built-In Pages
 
-| Page | Description |
-|---|---|
-| `neos_hifi_player` | Now Playing + live 24-band system audio spectrum |
-| `neos_hifi_meters` | Analog CPU / GPU VU meters and system faders |
-| `neos_hifi_clock` | Chrome-bezel analog clock with date window |
-| `neos_cassette` | Full-screen cassette deck with animated reels and tape packs |
-| `neos_nixie` | Y2K segment glow clock in the stock glass capsule |
-| `neos_clock` / `neos_system` / `neos_player` | Stock-styled clock, system monitor, and Now Playing |
-| `neos_media` | Local image / GIF / WebP / video player, plus offline Page 5 upload |
+By default, the screen knob cycles through these pages after the six stock pages. Saved selections keep their pages and order.
+
+| Page | Widget | Default appearance |
+|---|---|---|
+| Page 7 | Cassette `neos_cassette` | The stripe and reels pick up colors from the album cover |
+| Page 8 | Hi-Fi Player `neos_hifi_player` | Album art and a live 24-band audio spectrum |
+| Page 9 | Now Playing `neos_player` | A record spins partly outside its sleeve during playback, with the keyboard status bar visible |
+| Page 10 | Immersive Cover `neos_cover` | A large centered sleeve against a background tinted by the artwork |
+| Page 11 | Hi-Fi Meters `neos_hifi_meters` | Analog CPU and GPU meters and four system faders |
+
+The library also includes an analog dial (`neos_hifi_clock`), a digital clock (`neos_nixie`), the stock-style clock and system monitor (`neos_clock`, `neos_system`), and a local image, GIF and video player (`neos_media`).
 
 By streaming only changed 16×16 tiles with an in-RAM page cache, small animations reach **~47 FPS**, 24-band audio spectrum **~13–17 FPS**, and page switching takes **~5 ms**.
 

@@ -548,7 +548,8 @@ button.pill:disabled { cursor: default; }
 .stock-mini.stock-page5 b { position: absolute; right: 3px; top: 3px; padding: 0 4px; border-radius: 4px; font-size: 9px; font-weight: 500;
   line-height: 14px; background: rgba(16, 18, 22, .82); color: #f2f4f7; border: 1px solid var(--accent-border); }
 .stock-page5-btn { height: 29px; padding: 0 10px; font-size: 12px; }
-.user-grid { max-height: 392px; padding: 5px; overflow-y: auto; border-radius: 15px; background: var(--card); border: 1px solid var(--line); }
+/* Fit all five default pages at the largest thumbnail size before scrolling. */
+.user-grid { max-height: 420px; padding: 5px; overflow-y: auto; border-radius: 15px; background: var(--card); border: 1px solid var(--line); }
 .slot { position: relative; display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 12px; border-radius: 10px; }
 .slot + .slot { margin-top: 2px; }
 .slot:hover { background: var(--hover); }
