@@ -87,6 +87,8 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 | Page 10 | 沉浸封面 `neos_cover` | 居中展示大封套，背景跟随封面配色 |
 | Page 11 | Hi-Fi 电平表 `neos_hifi_meters` | CPU / GPU 指针 VU 表与四路系统推子 |
 
+音乐页优先显示系统封面，找到更清晰的版本后自动替换。网易云音乐在 macOS 上匹配本机图片缓存，在 Windows 上从播放器日志读取专辑图片地址，通过 HTTPS 向网易云请求封面。匹配失败或离线时保留系统封面。
+
 页面库还提供 Hi-Fi 表盘（`neos_hifi_clock`）、数码管时钟（`neos_nixie`）、时钟（`neos_clock`）、系统监控（`neos_system`）和本地图片、动图与视频播放（`neos_media`）。
 
 渲染器仅发送发生变化的 16×16 区域块并配合 RAM 页缓存：小区域动效约 **47 FPS**，24 段频谱约 **13–17 FPS**，切页约 **5 ms**。

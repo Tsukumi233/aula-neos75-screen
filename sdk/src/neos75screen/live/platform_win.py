@@ -169,8 +169,7 @@ def _is_netease_app(app_id: str) -> bool:
 
 
 class WindowsMediaSource:
-    """Windows GSMTC media source with LastUpdatedTime extrapolation, multi-session selection,
-    and optional read-only NetEase Cloud Music elog timeline enrichment when SMTC omits timeline."""
+    """Windows GSMTC media source with timeline extrapolation and optional NetEase metadata."""
 
     def __init__(self, *, utc_now=None, netease_elog=None) -> None:
         self._utc_now = utc_now or (lambda: datetime.now(timezone.utc))
@@ -412,16 +411,18 @@ class WindowsMediaSource:
         track_key = (title, artist, album)
 
         pos, dur, has_timeline = self._compute_timeline(app, track_key, playing, rate, chosen["timeline"])
-        if not has_timeline and _is_netease_app(app):
-            elog = self._get_netease_elog()
-            if elog is not None:
-                enriched = elog.timeline_for(title, playing)
-                if enriched is not None:
-                    pos, dur = enriched
-
         row: dict = {"title": title, "artist": artist, "album": album,
                      "playing": playing, "dur": dur, "pos": pos, "rate": rate,
                      "app": app, "source": "smtc"}
+
+        if _is_netease_app(app) and (elog := self._get_netease_elog()) is not None:
+            if has_timeline:
+                elog.poll()
+            elif (timeline := elog.timeline_for(title, playing)) is not None:
+                row["pos"], row["dur"] = timeline
+            if picture := elog.album_image(title, artist, album):
+                # Internal lookup hint only. MediaClock never forwards this to widgets.
+                row["_netease_album_image"] = picture
 
         art_state = self._artwork_state
         if art_state is None or art_state[0] != app or art_state[1] != track_key:

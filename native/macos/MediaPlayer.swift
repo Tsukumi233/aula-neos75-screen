@@ -11,7 +11,7 @@ func fourCC(_ string: String) -> UInt32 {
 }
 
 private let maxArtworkRawBytes = 4 * 1024 * 1024
-private let maxArtworkDim = 240
+private let maxArtworkDim = 480
 
 // Downscale and JPEG-compress arbitrary cover art into a compact base64 payload + short hash ID.
 func compressArtwork(_ raw: Data, maxSize: Int = maxArtworkDim) -> (id: String, b64: String)? {
@@ -39,7 +39,7 @@ func compressArtwork(_ raw: Data, maxSize: Int = maxArtworkDim) -> (id: String, 
 
     let out = NSMutableData()
     guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
-    let encodeOpts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.84]
+    let encodeOpts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.92]
     CGImageDestinationAddImage(dest, flat, encodeOpts as CFDictionary)
     guard CGImageDestinationFinalize(dest), out.length > 0 else { return nil }
     let jpeg = out as Data

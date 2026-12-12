@@ -83,6 +83,8 @@ By default, the screen knob cycles through these pages after the six stock pages
 | Page 10 | Immersive Cover `neos_cover` | A large centered sleeve against a background tinted by the artwork |
 | Page 11 | Hi-Fi Meters `neos_hifi_meters` | Analog CPU and GPU meters and four system faders |
 
+Music pages show system artwork first and replace it when a sharper copy is available. For NetEase Cloud Music, macOS matches the thumbnail against the player's local cache. Windows reads the album image URL from the player log and requests the cover from NetEase over HTTPS. The system cover stays visible if the lookup fails.
+
 The library also includes an analog dial (`neos_hifi_clock`), a digital clock (`neos_nixie`), the stock-style clock and system monitor (`neos_clock`, `neos_system`), and a local image, GIF and video player (`neos_media`).
 
 By streaming only changed 16×16 tiles with an in-RAM page cache, small animations reach **~47 FPS**, 24-band audio spectrum **~13–17 FPS**, and page switching takes **~5 ms**.

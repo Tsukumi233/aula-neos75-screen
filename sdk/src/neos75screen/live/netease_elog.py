@@ -1,4 +1,4 @@
-"""Read-only NetEase Cloud Music 3.x local log (`cloudmusic.elog`) timeline enrichment for Windows.
+"""Read-only NetEase Cloud Music 3.x local log (`cloudmusic.elog`) metadata for Windows.
 
 Stock NetEase Cloud Music 3.x on Windows publishes title, artist and play/pause to Windows SMTC,
 but leaves timeline properties (`StartTime`, `EndTime`, `Position`, `LastUpdatedTime`) unset.
@@ -7,7 +7,8 @@ playback start, pause/resume state, seek position) to `%LOCALAPPDATA%\\NetEase\\
 even when minimized to the system tray with no open window.
 
 This reader is strictly read-only: no DLL injection, no cross-process memory reading, no UI automation.
-It is consulted only when an active `cloudmusic.exe` SMTC session reports no timeline.
+Only the active NetEase session uses this reader. Album metadata can supplement SMTC even
+when a plugin already supplies a timeline.
 """
 from __future__ import annotations
 
@@ -124,13 +125,26 @@ class _Track:
     song_id: str
     title: str
     dur: float
+    album: str = ""
+    artists: tuple[str, ...] = ()
+    picture: str = ""
+
+    def fill_from(self, other: _Track) -> None:
+        """The same song may be reported by multiple events with partial metadata."""
+        if self.song_id != other.song_id:
+            return
+        self.title = self.title or other.title
+        self.dur = self.dur or other.dur
+        self.album = self.album or other.album
+        self.artists = self.artists or other.artists
+        self.picture = self.picture or other.picture
 
 
 def _extract_track(text: str) -> _Track | None:
     brace = text.find("{")
     if brace < 0:
         return None
-    head = text[brace:brace + 6000]
+    head = text[brace:brace + 32768]
     # `playOneTrackInPlayingList` wraps the song inside `"track":{...}`; unwrap it so the
     # first `"id"`, `"name"`, `"duration"` belong to the song rather than the playlist wrapper.
     track_idx = head.find('"track":{')
@@ -147,7 +161,24 @@ def _extract_track(text: str) -> _Track | None:
     dur_m = _DURATION_RE.search(song_slice) or _DURATION_RE.search(head)
     title = _unescape_json_str(name_m.group(1)) if name_m else ""
     dur = int(dur_m.group(1)) / 1000.0 if dur_m else 0.0
-    return _Track(song_id=id_m.group(1), title=title, dur=dur if dur > 0 else 0.0)
+    track = _Track(song_id=id_m.group(1), title=title, dur=dur if dur > 0 else 0.0)
+    # Only trust the song's own album, never a playlist cover or an artist picture.
+    # Incomplete log lines still give us the original timeline fields above.
+    try:
+        data, _ = json.JSONDecoder().raw_decode(head)
+    except (ValueError, RecursionError):
+        return track
+    if not isinstance(data, dict) or str(data.get("id")) != track.song_id:
+        return track
+    album = data.get("album")
+    if isinstance(album, dict):
+        track.album = str(album.get("name") or "")
+        if isinstance(album.get("picUrl"), str):
+            track.picture = album["picUrl"]
+    artists = data.get("artists")
+    if isinstance(artists, list):
+        track.artists = tuple(a["name"] for a in artists if isinstance(a, dict) and isinstance(a.get("name"), str))
+    return track
 
 
 def _parse_header(line: str) -> tuple[int, int, float | None, str] | None:
@@ -439,11 +470,8 @@ class NetEaseElogReader:
             same_song = self._track is not None and self._track.song_id == track.song_id
             duplicate = (same_song and self._last_track_start_at > 0.0
                          and abs(t - self._last_track_start_at) < _DUP_TRACK_WINDOW_S)
-            if same_song and self._track is not None:
-                if not track.title:
-                    track.title = self._track.title
-                if not track.dur:
-                    track.dur = self._track.dur
+            if self._track:
+                track.fill_from(self._track)
             self._track = track
             self._untitled_binding = None
             if not duplicate:
@@ -461,10 +489,8 @@ class NetEaseElogReader:
                 return
             if self._track is not None and self._track.song_id == meta.song_id:
                 if not self._track.title and meta.title:
-                    self._track.title = meta.title
                     self._untitled_binding = None
-                if not self._track.dur and meta.dur:
-                    self._track.dur = meta.dur
+                self._track.fill_from(meta)
             else:
                 self._pending_meta = meta
             self._last_event_at = t
@@ -482,11 +508,8 @@ class NetEaseElogReader:
                 else:
                     self._track = _Track(song_id=song_id, title="", dur=song_dur if song_dur > 0 else 0.0)
                 self._untitled_binding = None
-            if pm is not None and self._track is not None and self._track.song_id == pm.song_id:
-                if not self._track.title and pm.title:
-                    self._track.title = pm.title
-                if not self._track.dur and pm.dur:
-                    self._track.dur = pm.dur
+            if pm is not None and self._track is not None:
+                self._track.fill_from(pm)
             if song_dur > 0.0 and self._track is not None:
                 self._track.dur = song_dur
             self._pending_meta = None
@@ -518,6 +541,19 @@ class NetEaseElogReader:
             self._pausing = True
             self._ended = True
             self._last_event_at = t
+
+    def album_image(self, title: str, artist: str, album: str) -> str:
+        """Match the most recent poll to SMTC. Never infer an image from an untitled event."""
+        track = self._track
+        if not track or not track.picture or not title or _norm_title(title) != _norm_title(track.title):
+            return ""
+        if album and track.album and _norm_title(album) != _norm_title(track.album):
+            return ""
+        if artist and track.artists:
+            names = {_norm_title(artist), *(_norm_title(a) for a in re.split(r"[/,，、&;]", artist))}
+            if not any(_norm_title(a) in names for a in track.artists if a):
+                return ""
+        return track.picture
 
     def timeline_for(self, title: str, playing: bool) -> tuple[float, float] | None:
         """Return `(pos_s, dur_s)` matching the active SMTC `cloudmusic.exe` track, or None."""

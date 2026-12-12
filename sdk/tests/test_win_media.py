@@ -222,6 +222,33 @@ def test_netease_elog_encode_decode_roundtrip():
     assert decode_elog(encoded) == sample
 
 
+def test_netease_album_image_follows_smtc_even_with_a_valid_timeline(tmp_path):
+    now = datetime(2026, 12, 11, 22, 0, 0, tzinfo=timezone.utc)
+    path = tmp_path / "cloudmusic.elog"
+    picture = "https://p3.music.126.net/abcdefghijklmnop/12345.jpg"
+    path.write_bytes(encode_elog(
+        _elog_line(1000, now, '"playOneTrackInPlayingList",{"picUrl":"playlist","track":{"id":123,'
+                   '"name":"Track A","artists":[{"name":"Artist A","picUrl":"artist"}],'
+                   '"album":{"name":"Album A","picUrl":"' + picture + '"}}}')
+        + _elog_line(1020, now, '"checkPlayPrivilege",{"id":123,"name":"Track A"}')
+        + _elog_line(1030, now, '"refreshCurPlaying",{"id":999,"name":"Other","album":{"picUrl":"next"}}')
+    ))
+    reader = NetEaseElogReader(path, now_wall=now.timestamp, uptime_ms=lambda: 1100)
+    source = WindowsMediaSource(utc_now=lambda: now, netease_elog=reader)
+    session = _session(app="cloudmusic.exe", last_updated=now, pos_s=42)
+    row = asyncio.run(source.sample(_manager([session])))
+    assert row["pos"] == 42
+    assert row["_netease_album_image"] == picture
+    assert not reader.album_image("Track A", "Other artist", "Album A")
+    assert not reader.album_image("Track A", "Artist A", "Other album")
+    assert not reader.album_image("Other", "", "")
+    clock = MediaClock()
+    clock.update(row)
+    assert "_netease_album_image" not in clock.snapshot()
+    other = _session(app="Other.exe", last_updated=now)
+    assert "_netease_album_image" not in asyncio.run(source.sample(_manager([other])))
+
+
 def test_netease_elog_lifecycle_seek_pause_partial_lines_and_rotation(tmp_path: Path):
     elog = tmp_path / "cloudmusic.elog"
     base_dt = datetime(2026, 12, 11, 22, 0, 0)

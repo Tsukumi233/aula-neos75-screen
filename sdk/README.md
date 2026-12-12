@@ -68,6 +68,23 @@ Square (320 x 320, v1) gets a single-column version. Slideshow and GIF frames ar
 `--preview` to render a PNG without a device, at 480 x 360 by default or `--size 320x320`
 (`sysmon_dashboard.py --view cores` previews the per-core view).
 
+## Adding a music player artwork source
+
+Native players share [ArtworkLoader](src/neos75screen/live/artwork_sources.py). To add a player,
+implement an `ArtworkSource` and register it in [DEFAULT_ARTWORK_SOURCES](src/neos75screen/live/providers.py).
+See the [NetEase adapter](src/neos75screen/live/netease_artwork.py) for local and HTTPS lookups.
+
+1. Match the native playback row and optional system thumbnail without doing I/O. Return `None`
+   for other players or ambiguous tracks.
+2. Return an `ArtworkRequest` with a player-prefixed key for the album image and a zero-argument
+   loader. Capture only the identifiers needed for this image. Verify the player's cache or CDN
+   location in the adapter and return image bytes (up to 4 MiB) or `None` on a miss.
+3. The worker retries a miss once, caches the last 16 successful lookups in memory and ignores
+   superseded results. It publishes a larger image and its accent color together, up to 480 px
+   on the long side. Widgets keep using `artwork`, `artwork_id` and `artwork_color`.
+
+External now-playing pushes supply their own inline artwork and never invoke a player adapter.
+
 ## The knob (protocol v2)
 
 On firmware that reports `proto_version` 2 in HELLO (`screen.capabilities.knob` is True), the keyboard

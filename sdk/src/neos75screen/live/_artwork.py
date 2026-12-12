@@ -3,7 +3,7 @@
 Incoming cover art from Windows SMTC, macOS MediaRemote / Apple Music, or external HTTP pushes
 can be large (1–3 MB uncompressed PNG/TIFF), transparent, or non-square. This module normalizes
 any raster payload once per unique content hash into:
-  - a compact 240px-max RGB JPEG `data:image/jpeg;base64,...` (~8–18 KB, pure RAM, no temp files),
+  - a 480px-max RGB JPEG `data:image/jpeg;base64,...` (pure RAM, no temp files),
   - a short content hash `artwork_id` for incremental per-tab delivery, and
   - a restrained dominant accent hex color `artwork_color` for ambient glow and cassette theme sync.
 """
@@ -22,14 +22,14 @@ from PIL import Image
 
 MAX_ARTWORK_RAW_BYTES = 4 * 1024 * 1024
 MAX_ARTWORK_PIXELS = 40_000_000
-ARTWORK_MAX_DIM = 240
-ARTWORK_JPEG_QUALITY = 85
+ARTWORK_MAX_DIM = 480
+ARTWORK_JPEG_QUALITY = 92
 DEFAULT_ACCENT = "#a8b0ba"
 
 _DATA_URL_RE = re.compile(r"^data:(image/(?:jpeg|jpg|png|webp|gif|bmp|tiff));base64,(.+)$", re.I | re.S)
 _CACHE_MAX = 16
 _CACHE_LOCK = threading.Lock()
-_CACHE: OrderedDict[bytes, NormalizedArtwork] = OrderedDict()
+_CACHE: OrderedDict[tuple[bytes, bool], NormalizedArtwork] = OrderedDict()
 
 
 @dataclass(frozen=True)
@@ -37,18 +37,27 @@ class NormalizedArtwork:
     artwork_id: str
     data_url: str
     color: str
+    short_side: int
+    sample: bytes
+
+
+def color_sample(image: Image.Image) -> bytes:
+    """A 16×16 RGB sample shared by accent extraction and local artwork matching."""
+    return image.resize((16, 16), Image.Resampling.BILINEAR).convert("RGB").tobytes()
 
 
 def extract_accent_color(image: Image.Image) -> str:
+    return _accent(color_sample(image))
+
+
+def _accent(pixels: bytes) -> str:
     """Pick a restrained, hardware-friendly dominant accent hex color from an RGB image.
 
     Uses 12 hue buckets (30 deg each) over a 16x16 downsampled grid so single-pixel sparkles
     cannot hijack the result. Monochrome or near-neutral covers fall back to cool metallic silver.
     """
-    sample = image.convert("RGB").resize((16, 16), Image.Resampling.BILINEAR)
     buckets: list[list[float]] = [[0.0, 0.0, 0.0, 0.0] for _ in range(12)]  # weight, r, g, b
     total_chromatic = 0.0
-    pixels = sample.tobytes()
 
     for i in range(0, len(pixels), 3):
         rf, gf, bf = pixels[i] / 255.0, pixels[i + 1] / 255.0, pixels[i + 2] / 255.0
@@ -93,11 +102,11 @@ def _prepare_rgb(image: Image.Image) -> Image.Image:
     return image.convert("RGB")
 
 
-def normalize_artwork_bytes(raw: bytes) -> NormalizedArtwork | None:
+def normalize_artwork_bytes(raw: bytes, *, helper_jpeg: bool = False) -> NormalizedArtwork | None:
     """Decode, clamp, downscale, JPEG-encode, and extract accent color from raw raster bytes."""
     if not raw or len(raw) > MAX_ARTWORK_RAW_BYTES:
         return None
-    digest = hashlib.sha256(raw).digest()
+    digest = (hashlib.sha256(raw).digest(), helper_jpeg)
     with _CACHE_LOCK:
         cached = _CACHE.get(digest)
         if cached is not None:
@@ -108,6 +117,10 @@ def normalize_artwork_bytes(raw: bytes) -> NormalizedArtwork | None:
         with Image.open(io.BytesIO(raw)) as opened:
             if opened.width <= 0 or opened.height <= 0 or opened.width * opened.height > MAX_ARTWORK_PIXELS:
                 return None
+            # Only the bundled helper already emits a flattened, size-limited JPEG.
+            # External pushes and cached files always go through our encoder.
+            passthrough = (helper_jpeg and opened.format == "JPEG" and opened.mode == "RGB"
+                           and max(opened.size) <= ARTWORK_MAX_DIM)
             opened.load()
             rgb = _prepare_rgb(opened)
     except Exception:  # noqa: BLE001 - corrupt or unsupported image bytes
@@ -116,13 +129,15 @@ def normalize_artwork_bytes(raw: bytes) -> NormalizedArtwork | None:
     if max(rgb.width, rgb.height) > ARTWORK_MAX_DIM:
         rgb.thumbnail((ARTWORK_MAX_DIM, ARTWORK_MAX_DIM), Image.Resampling.LANCZOS)
 
-    accent = extract_accent_color(rgb)
-    buf = io.BytesIO()
-    rgb.save(buf, format="JPEG", quality=ARTWORK_JPEG_QUALITY, optimize=True)
-    jpeg = buf.getvalue()
+    sample = color_sample(rgb)
+    jpeg = raw
+    if not passthrough:
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=ARTWORK_JPEG_QUALITY, optimize=True)
+        jpeg = buf.getvalue()
     art_id = hashlib.sha256(jpeg).hexdigest()[:12]
     data_url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
-    result = NormalizedArtwork(artwork_id=art_id, data_url=data_url, color=accent)
+    result = NormalizedArtwork(art_id, data_url, _accent(sample), min(rgb.size), sample)
 
     with _CACHE_LOCK:
         _CACHE[digest] = result
@@ -132,7 +147,7 @@ def normalize_artwork_bytes(raw: bytes) -> NormalizedArtwork | None:
     return result
 
 
-def normalize_artwork_b64(encoded: str) -> NormalizedArtwork | None:
+def normalize_artwork_b64(encoded: str, *, helper_jpeg: bool = False) -> NormalizedArtwork | None:
     """Decode either bare base64 image bytes or a `data:image/...;base64,...` URI."""
     text = (encoded or "").strip()
     if not text:
@@ -153,7 +168,7 @@ def normalize_artwork_b64(encoded: str) -> NormalizedArtwork | None:
         raw = base64.b64decode(payload, validate=False)
     except ValueError:
         return None
-    return normalize_artwork_bytes(raw)
+    return normalize_artwork_bytes(raw, helper_jpeg=helper_jpeg)
 
 
 def normalize_external_artwork(value: object) -> NormalizedArtwork | None:

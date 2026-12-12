@@ -10,14 +10,19 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from typing import Protocol
 
 from . import _artwork
+from .artwork_sources import ArtworkLoader, ArtworkSource
+from .netease_artwork import netease_artwork
 from .platform_mac import MacAudioCapture, MacMediaSource, MacSystemSensors
 from .platform_win import WindowsMediaSource, WindowsSystemSensors
 from ._spectrum import SpectrumAnalyzer, WasapiDeviceChanged, WasapiLoopback, unpack_audio_frames
+
+
+DEFAULT_ARTWORK_SOURCES: tuple[ArtworkSource, ...] = (netease_artwork,)
 
 
 class SystemSensors(Protocol):
@@ -101,7 +106,9 @@ class MediaClock:
     EMPTY = {"title": "", "artist": "", "album": "", "playing": False, "pos": 0.0, "dur": 0.0,
              "app": "", "has_media": False, "artwork": "", "artwork_id": "", "artwork_color": ""}
 
-    def __init__(self, now=time.monotonic, ttl=None):
+    def __init__(self, now=time.monotonic, ttl=None, *, covers: ArtworkLoader | None = None):
+        self._covers = covers
+        self._original: _artwork.NormalizedArtwork | None = None
         self._now = now
         self._ttl = ttl
         self._lock = threading.Lock()
@@ -112,9 +119,13 @@ class MediaClock:
     def _snapshot(self, now):
         if not self._data or (self._ttl is not None and now - self._at >= self._ttl):
             self._data = {}
+            self._original = None
             self._rate = 1.0
             return self.EMPTY.copy()
         row = self._data.copy()
+        art = self._covers.best(self._original) if self._covers else self._original
+        row.update(artwork=art.data_url if art else "", artwork_id=art.artwork_id if art else "",
+                   artwork_color=art.color if art else "")
         if row["playing"]:
             row["pos"] += max(0.0, now - self._at) * self._rate
         if row["dur"]:
@@ -125,44 +136,36 @@ class MediaClock:
         with self._lock:
             return self._snapshot(self._now())
 
-    @staticmethod
-    def _resolve_artwork(row: dict, previous: dict, same: bool) -> tuple[str, str, str]:
-        prev_art = (previous.get("artwork", ""), previous.get("artwork_id", ""), previous.get("artwork_color", ""))
+    def _resolve_artwork(self, row: dict, same: bool) -> _artwork.NormalizedArtwork | None:
+        # Native sources omit unchanged images. Never use an enhanced cover as the next
+        # lookup's reference, even when it has replaced the system thumbnail on screen.
+        previous = self._original if same else None
         if "artwork_bytes" in row:
             raw = row["artwork_bytes"]
-            if isinstance(raw, (bytes, bytearray)) and raw:
-                norm = _artwork.normalize_artwork_bytes(bytes(raw))
-                if norm is not None:
-                    return norm.data_url, norm.artwork_id, norm.color
-                return prev_art if same else ("", "", "")
-            return ("", "", "") if (raw == b"" or not same) else prev_art
-        if "artwork_b64" in row:
-            b64 = row["artwork_b64"]
-            if isinstance(b64, str) and b64.strip():
-                norm = _artwork.normalize_artwork_b64(b64)
-                if norm is not None:
-                    return norm.data_url, norm.artwork_id, norm.color
-                return prev_art if same else ("", "", "")
-            return ("", "", "") if (b64 == "" or not same) else prev_art
-        if "artwork" in row:
+            if isinstance(raw, (bytes, bytearray)):
+                return (_artwork.normalize_artwork_bytes(bytes(raw)) or previous) if raw else None
+        elif "artwork_b64" in row:
+            encoded = row["artwork_b64"]
+            if isinstance(encoded, str):
+                if not encoded:
+                    return None
+                return _artwork.normalize_artwork_b64(encoded, helper_jpeg=True) or previous
+        elif "artwork" in row:
             art = row["artwork"]
             if isinstance(art, _artwork.NormalizedArtwork):
-                return art.data_url, art.artwork_id, art.color
+                return art
             if isinstance(art, str):
-                if not art.strip():
-                    return "", "", ""
-                norm = _artwork.normalize_artwork_b64(art)
-                if norm is not None:
-                    return norm.data_url, norm.artwork_id, norm.color
-                return prev_art if same else ("", "", "")
-            return ("", "", "") if not same else prev_art
-        if row.get("artwork_id") == "":
-            return "", "", ""
-        return prev_art if same else ("", "", "")
+                return (_artwork.normalize_artwork_b64(art) or previous) if art.strip() else None
+        elif row.get("artwork_id") == "":
+            return None
+        return previous
 
     def update(self, row):
         with self._lock:
             if row is None:
+                self._original = None
+                if self._covers:
+                    self._covers.select(None, None)
                 self._data = {}
                 self._rate = 1.0
                 return
@@ -179,9 +182,10 @@ class MediaClock:
             rate = (float(raw_rate)
                     if type(raw_rate) in (int, float) and 0 < raw_rate <= 16 and math.isfinite(raw_rate)
                     else 1.0)
-            artwork, artwork_id, artwork_color = self._resolve_artwork(row, previous, same)
-            data.update(has_media=True, playing=bool(row.get("playing", False)), dur=dur, pos=resolved_pos,
-                        artwork=artwork, artwork_id=artwork_id, artwork_color=artwork_color)
+            self._original = self._resolve_artwork(row, same)
+            if self._covers:
+                self._covers.select(row, self._original)
+            data.update(has_media=True, playing=bool(row.get("playing", False)), dur=dur, pos=resolved_pos)
             self._data, self._at, self._rate = data, now, rate
 
 
@@ -206,6 +210,10 @@ class ExternalMedia(MediaClock):
                               or not math.isfinite(row["rate"])):
             raise ValueError("rate 必须是 (0, 16] 内的有限倍速")
         normalized = {"source": "external", **row}
+        # These wire fields are reserved for the native helper and SMTC. External
+        # artwork must always pass the public data URI validator and JPEG encoder.
+        normalized.pop("artwork_b64", None)
+        normalized.pop("artwork_bytes", None)
         if "artwork" in row:
             art = _artwork.normalize_external_artwork(row["artwork"])
             normalized["artwork"] = art if art is not None else ""
@@ -213,9 +221,11 @@ class ExternalMedia(MediaClock):
 
 
 class MediaProvider:
-    def __init__(self, interval=1.0, *, external=None, now=time.monotonic):
+    def __init__(self, interval=1.0, *, external=None, now=time.monotonic,
+                 artwork_sources: Iterable[ArtworkSource] = DEFAULT_ARTWORK_SOURCES):
         self.external = external if external is not None else ExternalMedia(now)
-        self._native = MediaClock(now)
+        self._covers = ArtworkLoader(artwork_sources)
+        self._native = MediaClock(now, covers=self._covers)
         self._state = "idle"
         self._interval = interval
         self._stop = threading.Event()
@@ -228,6 +238,7 @@ class MediaProvider:
 
     def stop(self):
         self._stop.set()
+        self._covers.stop()
         if self._thread.is_alive():
             self._thread.join(timeout=3)
 

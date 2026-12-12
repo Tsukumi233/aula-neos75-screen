@@ -22,7 +22,7 @@ from PIL import Image
 from neos75screen import knobmap
 from neos75screen.live import _artwork, library
 from neos75screen.live.platform_win import WindowsMediaSource
-from neos75screen.live.providers import ExternalMedia, MediaClock
+from neos75screen.live.providers import ExternalMedia, MediaClock, MediaProvider
 from neos75screen.live.runner import WidgetRunner
 from neos75screen.service import catalog
 from neos75screen.service.engine import Engine
@@ -51,7 +51,7 @@ def test_normalize_artwork_resizes_composites_alpha_and_caches():
     decoded = Image.open(io.BytesIO(base64.b64decode(art1.data_url.split(",", 1)[1])))
     assert decoded.mode == "RGB"
     assert max(decoded.size) == _artwork.ARTWORK_MAX_DIM
-    assert decoded.size == (240, 160)
+    assert decoded.size == (480, 320)
     # Vivid crimson input produces a reddish accent color (R clearly dominates G and B).
     r = int(art1.color[1:3], 16)
     g = int(art1.color[3:5], 16)
@@ -196,7 +196,7 @@ def test_mac_system_media_reader_diff_and_artwork_compression():
     native = Path(__file__).resolve().parents[2] / "native/macos"
     media_player_src = native / "MediaPlayer.swift"
     system_media_src = native / "SystemMedia.swift"
-    raw_b64 = base64.b64encode(_png_bytes((230, 60, 110), size=(300, 300))).decode("ascii")
+    raw_b64 = base64.b64encode(_png_bytes((230, 60, 110), size=(600, 600))).decode("ascii")
     harness = f"""
 import Foundation
 func shouldStop(_ ms: Int32 = 0) -> Bool {{ return true }}
@@ -239,6 +239,11 @@ for row in [r1, r2, hb, r3, r4] {{
     out = subprocess.check_output([str(exe)], text=True).strip().splitlines()
     r1, r2, hb, r3, r4 = [json.loads(line) for line in out]
     assert r1["artwork_id"] and len(r1["artwork_b64"]) > 100
+    jpeg = base64.b64decode(r1["artwork_b64"])
+    assert Image.open(io.BytesIO(jpeg)).size == (480, 480)
+    provider = MediaProvider()
+    provider._publish(r1, "ok")
+    assert base64.b64decode(provider.snapshot()["artwork"].split(",")[1]) == jpeg
     assert r2["playing"] is False and r2["title"] == "Song 1" and "artwork_b64" not in r2
     assert r2["artwork_id"] == r1["artwork_id"]
     assert "artwork_b64" not in hb and hb["artwork_id"] == r1["artwork_id"]
