@@ -1,4 +1,4 @@
-"""Build the Windows installer or Apple Silicon DMG and ZIP into app/dist.
+"""Build the Windows installer or macOS DMG and ZIP into app/dist.
 
 The installed app carries everything it needs, so it runs without this repository, a Python install or
 Node.js:
@@ -1355,6 +1355,17 @@ def _move_replace(src: Path, dst: Path) -> None:
     shutil.move(str(src), str(dst))
 
 
+def _remove_old_mac_bundle(dist: Path, arch: str) -> None:
+    """Older builds left a launchable copy in dist. Never follow it outside the build tree."""
+    bundle = unpacked_dir_for(dist, arch, mac=True)
+    if dist.is_symlink() or bundle.parent.is_symlink() or bundle.is_symlink():
+        return
+    if bundle.is_dir():
+        shutil.rmtree(bundle)
+        if not any(bundle.parent.iterdir()):
+            bundle.parent.rmdir()
+
+
 def installer(
     version: str,
     arch: str | None = None,
@@ -1408,13 +1419,19 @@ def installer(
             for artifact in (dmg_src, zip_src):
                 if not artifact.is_file():
                     raise RuntimeError(f"missing installer artifact: {artifact}")
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                dmg_check = pool.submit(run, ["hdiutil", "verify", "-quiet", dmg_src])
+                zip_check = pool.submit(run, ["unzip", "-tq", zip_src])
+                dmg_check.result()
+                zip_check.result()
             with _DIST_LOCK:
-                _move_replace(bundle.parent, dist / bundle.parent.name)
                 _move_replace(dmg_src, dist / dmg_name)
                 _move_replace(zip_src, dist / zip_name)
                 for extra_dir in (out_dmg, out_zip):
                     for bm in extra_dir.glob("*.blockmap"):
                         _move_replace(bm, dist / bm.name)
+            # Leave the new .app in work_out for the finally block, out of Finder's app list.
+            _remove_old_mac_bundle(dist, norm)
             return dist / dmg_name
         finally:
             for p in (cfg_dir, cfg_dmg, cfg_zip):

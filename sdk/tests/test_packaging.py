@@ -181,6 +181,52 @@ def test_the_browser_ends_with_a_killed_service():
         pytest.fail("the browser outlived the killed service")
 
 
+@pytest.mark.parametrize("arch,other", [("arm64", "x64"), ("x64", "arm64")])
+def test_mac_installer_cleans_only_verified_arch(tmp_path, monkeypatch, arch, other):
+    monkeypatch.syspath_prepend(str(library.ROOT / "tools"))
+    import build_app as mod
+
+    monkeypatch.setattr(mod, "MAC", True)
+    monkeypatch.setattr(mod, "APP", tmp_path)
+    monkeypatch.setattr(mod, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(mod, "_electron_builder_bin", lambda: "electron-builder")
+    for name in ("verify_slim_bundle", "verify_bundle_arch", "smoke"):
+        monkeypatch.setattr(mod, name, lambda *args, **kwargs: None)
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    dist = tmp_path / "dist"
+    legacy = mod.unpacked_dir_for(dist, arch, mac=True)
+    untouched = mod.unpacked_dir_for(dist, other, mac=True)
+    for bundle in (legacy, untouched):
+        bundle.mkdir(parents=True)
+        (bundle / "old").touch()
+    sibling = legacy.parent / "keep.txt"
+    sibling.touch()
+    work = tmp_path / f"dist-{arch}"
+    fail_zip = True
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "electron-builder":
+            target = cmd[2]
+            if target == "dir":
+                mod.unpacked_dir_for(work, arch, mac=True).mkdir(parents=True)
+            else:
+                out = tmp_path / f"dist-{arch}-{target}"
+                out.mkdir()
+                (out / f"Neos75Screen-1.0.0-{arch}.{target}").touch()
+        elif cmd[0] == "unzip" and fail_zip:
+            raise RuntimeError("bad zip")
+
+    monkeypatch.setattr(mod, "run", fake_run)
+    with pytest.raises(RuntimeError, match="bad zip"):
+        mod.installer("1.0.0", arch)
+    assert (legacy / "old").is_file() and not work.exists()
+    fail_zip = False
+    dmg = mod.installer("1.0.0", arch)
+    assert dmg.is_file() and dmg.with_suffix(".zip").is_file()
+    assert not work.exists() and not legacy.exists()
+    assert sibling.is_file() and (untouched / "old").is_file()
+
+
 def test_build_app_verifies_electron_updater_manifests(tmp_path):
     """tools/build_app.py rejects unsigned publisherName, bad SHA-512/size, or corrupt .blockmap."""
     import base64
