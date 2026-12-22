@@ -6,8 +6,7 @@
 <meta name="neos75:category" content="focus">
 <meta name="neos75:options" content='[
   {"key":"name","type":"text","label":"宠物名字","default":"NEKO-75"},
-  {"key":"theme","type":"select","label":"配色","quick":true,"default":"amber","choices":[["amber","琥珀复古"],["mint","薄荷像素"],["rose","樱花粉"]]},
-  {"key":"pill","type":"bool","label":"显示页码","on":"","off":"0","default":false}
+  {"key":"theme","type":"select","label":"配色","quick":true,"default":"amber","choices":[["amber","琥珀复古"],["mint","薄荷像素"],["rose","樱花粉"]]}
 ]'>
 <meta name="neos75:actions" content='[
   {"id":"feed","label":"投喂零食","triggers":["screen:primary"]},
@@ -20,7 +19,7 @@
 body { width: 480px; height: 360px; overflow: hidden; background: #0c0e12; }
 canvas { display: block; width: 480px; height: 360px; }
 </style></head>
-<body data-status="off" data-preview-fields="" data-live-options data-knob-input data-feeds="typing,timer" data-optional="typing.stats@1 focus.timer@1" data-fps="10" data-max-fps="16">
+<body data-status="off" data-preview-fields="" data-live-options data-knob-input data-feeds="typing,timer" data-optional="page.state@1 typing.stats@1 focus.timer@1 clock.time@1" data-fps="10" data-max-fps="16">
 <canvas id="c" width="480" height="360"></canvas>
 <script src="../widgets/data.js"></script>
 <script>
@@ -36,19 +35,7 @@ canvas { display: block; width: 480px; height: 360px; }
   };
   const THEMES = ["amber", "mint", "rose"];
 
-  const STORE_KEY = "neos75_pet_v1";
-  let pet = { xp: 40, level: 1, hunger: 82, mood: 85, feeds: 0 };
-  try {
-    const s = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
-    if (s && typeof s === "object") {
-      pet.xp = Math.max(0, Number(s.xp) || 0);
-      pet.level = Math.max(1, Number(s.level) || 1);
-      pet.hunger = Math.max(10, Math.min(100, Number(s.hunger) || 80));
-      pet.mood = Math.max(10, Math.min(100, Number(s.mood) || 85));
-      pet.feeds = Math.max(0, Number(s.feeds) || 0);
-    }
-  } catch {}
-  const savePet = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(pet)); } catch {} };
+  const pet = widgetState({ xp: 40, level: 1, hunger: 82, mood: 85, feeds: 0 });
 
   let themeOverride = null, configuredTheme;
   let t = 0;
@@ -57,9 +44,7 @@ canvas { display: block; width: 480px; height: 360px; }
   let bubble = "";
   let bubbleTimer = 0;
 
-  function getData() { return typeof DATA !== "undefined" ? DATA : (window.DATA || {}); }
-  function opt(k, fb) { const o = getData().options || {}; return o[k] != null && o[k] !== "" ? String(o[k]) : fb; }
-  function getTheme() { const th = themeOverride || opt("theme", "amber"); return PALETTES[th] ? th : "amber"; }
+  function getTheme() { const th = themeOverride || widgetOption("theme"); return PALETTES[th] ? th : "amber"; }
 
   function addXp(n) {
     pet.xp += n;
@@ -69,20 +54,12 @@ canvas { display: block; width: 480px; height: 360px; }
       pet.level++;
       say(`升级啦！LV.${pet.level}`);
     }
-    savePet();
   }
   function say(msg) { bubble = msg; bubbleTimer = 3.0; }
 
   function handleActions() {
-    const frame = getData().frame;
-    if (!frame) return;
-    const events = [
-      ...(Array.isArray(frame.actions) ? frame.actions : []),
-      ...(Array.isArray(frame.inputs) ? frame.inputs : []),
-    ];
-    for (const ev of events) {
-      const a = ev?.action || "", g = ev?.gesture || "";
-      if (a === "feed" || g === "press") {
+    for (const a of widgetActions({ press: "feed", cw: "next_theme" })) {
+      if (a === "feed") {
         pet.hunger = Math.min(100, pet.hunger + 16);
         pet.mood = Math.min(100, pet.mood + 8);
         pet.feeds++;
@@ -94,7 +71,7 @@ canvas { display: block; width: 480px; height: 360px; }
         heartFlash = 1.0;
         addXp(10);
         say("呼噜呼噜 ~ 心情大好");
-      } else if (a === "next_theme" || g === "cw") {
+      } else if (a === "next_theme") {
         const cur = getTheme();
         themeOverride = THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length];
       }
@@ -102,18 +79,18 @@ canvas { display: block; width: 480px; height: 360px; }
   }
 
   function detectState() {
-    const typing = typeof widgetFeed === "function" ? widgetFeed("typing") : null;
-    const timer = typeof widgetFeed === "function" ? widgetFeed("timer") : null;
+    const typing = widgetFeed("typing");
+    const timer = widgetFeed("timer");
     const wpm = typing && Number.isFinite(Number(typing.wpm)) ? Math.round(Number(typing.wpm)) : 0;
     const cnt = typing && Number.isFinite(Number(typing.count)) ? Number(typing.count) : null;
-    if (cnt !== null) {
+    if (DATA.frame?.active && cnt !== null) {
       if (lastCount !== null && cnt > lastCount) {
         addXp(Math.min(12, cnt - lastCount));
         pet.mood = Math.min(100, pet.mood + 0.5);
       }
       lastCount = cnt;
     }
-    const hour = new Date(Number(getData().now) || Date.now()).getHours();
+    const hour = new Date(Number(DATA.now) || Date.now()).getHours();
     if (timer?.focusing) return { mode: "focus", label: "专注陪伴中", wpm };
     if (wpm >= 25) return { mode: "typing", label: `火力全开 · ${wpm} WPM`, wpm };
     if (hour >= 23 || hour < 6) return { mode: "sleep", label: "深夜了，早点休息", wpm };
@@ -180,12 +157,11 @@ canvas { display: block; width: 480px; height: 360px; }
   }
 
   function paint() {
-    const dtMs = typeof widgetFrameMs === "function" ? widgetFrameMs(64) : 100;
-    const dt = Math.max(0, Math.min(0.15, (Number(dtMs) || 0) / 1000));
+    const dt = widgetFrameMs(150) / 1000;
     t += dt;
     heartFlash = Math.max(0, heartFlash - dt * 0.9);
     if (bubbleTimer > 0) bubbleTimer = Math.max(0, bubbleTimer - dt);
-    const theme = opt("theme", "amber");
+    const theme = widgetOption("theme");
     if (theme !== configuredTheme) {
       configuredTheme = theme;
       themeOverride = null;
@@ -194,7 +170,7 @@ canvas { display: block; width: 480px; height: 360px; }
 
     const pal = PALETTES[getTheme()];
     const st = detectState();
-    const petName = opt("name", "NEKO-75").slice(0, 14);
+    const petName = widgetOption("name").slice(0, 14);
     const needXp = pet.level * 120;
 
     ctx.fillStyle = pal.bg;

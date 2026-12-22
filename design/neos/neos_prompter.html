@@ -7,8 +7,7 @@
 <meta name="neos75:options" content='[
   {"key":"text","type":"text","label":"提词文稿（用 | 分行）","default":"大家好，欢迎来到今天的分享|今天展示 AULA Neos75 开源副屏|它把 480×360 小屏变成实时扩展区|旋钮可以调节提词速度与进度|按下即可随时暂停或继续|感谢大家观看！"},
   {"key":"speed","type":"number","label":"初始滚速（像素/秒）","default":"26"},
-  {"key":"size","type":"select","label":"字号","quick":true,"default":"28","choices":[["24","标准 24px"],["28","大字 28px"],["34","特大 34px"]]},
-  {"key":"pill","type":"bool","label":"显示页码","on":"","off":"0","default":false}
+  {"key":"size","type":"select","label":"字号","quick":true,"default":"28","choices":[["24","标准 24px"],["28","大字 28px"],["34","特大 34px"]]}
 ]'>
 <meta name="neos75:actions" content='[
   {"id":"toggle","label":"开始 / 暂停","triggers":["screen:primary"]},
@@ -80,74 +79,62 @@ body {
   const elapsedEl = document.getElementById("elapsed");
   const barEl = document.getElementById("bar");
 
-  let running = false;
+  const clock = widgetTimeline();
   let speed = 26;
-  let offset = 0;
-  let elapsedS = 0;
   let lastText = "";
   let lastSize = "", lastSpeed;
   let maxScroll = 300;
 
-  function getData() { return typeof DATA !== "undefined" ? DATA : (window.DATA || {}); }
-  function opt(k, fb) { const o = getData().options || {}; return o[k] != null && o[k] !== "" ? String(o[k]) : fb; }
-
   function syncScript() {
-    const raw = opt("text", "大家好，欢迎来到今天的分享|今天展示 AULA Neos75 开源副屏|它把 480×360 小屏变成实时扩展区|旋钮可以调节提词速度与进度|按下即可随时暂停或继续|感谢大家观看！");
-    const size = opt("size", "28");
-    const initSpd = Number(opt("speed", "26"));
+    const raw = widgetOption("text");
+    const size = widgetOption("size");
+    const initSpd = Number(widgetOption("speed"));
     if (Number.isFinite(initSpd) && initSpd !== lastSpeed) {
       lastSpeed = initSpd;
       speed = Math.max(8, Math.min(120, initSpd));
     }
     if (raw === lastText && size === lastSize) return;
     const changed = raw !== lastText;
-    const progress = offset / maxScroll;
+    const progress = clock.position / maxScroll;
     lastText = raw; lastSize = size;
     const parts = raw.split(/\||\n/).map(s => s.trim()).filter(Boolean);
     const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
     widgetDOM.markup(linesEl, parts.map(p => `<div class="line" style="font-size:${size}px">${esc(p)}</div>`).join(""));
     maxScroll = Math.max(1, linesEl.scrollHeight - 32);
-    offset = changed ? 0 : progress * maxScroll;
-    if (changed) { elapsedS = 0; running = false; }
+    if (changed) clock.reset();
+    else clock.position = progress * maxScroll;
   }
 
   function handleActions() {
-    const frame = getData().frame;
-    if (!frame) return;
-    const events = [
-      ...(Array.isArray(frame.actions) ? frame.actions : []),
-      ...(Array.isArray(frame.inputs) ? frame.inputs : []),
-    ];
-    for (const ev of events) {
-      const a = ev?.action || "", g = ev?.gesture || "";
-      if (a === "toggle" || g === "press") running = !running;
-      else if (a === "reset") { offset = 0; elapsedS = 0; running = false; }
-      else if (a === "faster" || g === "cw") {
-        if (running) speed = Math.min(120, speed + 6);
-        else offset = Math.min(maxScroll, offset + 36);
-      } else if (a === "slower" || g === "ccw") {
-        if (running) speed = Math.max(8, speed - 6);
-        else offset = Math.max(0, offset - 36);
+    for (const a of widgetActions({ press: "toggle", cw: "faster", ccw: "slower" })) {
+      if (a === "toggle") clock.running = !clock.running;
+      else if (a === "reset") clock.reset();
+      else if (a === "faster") {
+        if (clock.running) speed = Math.min(120, speed + 6);
+        else clock.position = Math.min(maxScroll, clock.position + 36);
+      } else if (a === "slower") {
+        if (clock.running) speed = Math.max(8, speed - 6);
+        else clock.position = Math.max(0, clock.position - 36);
       }
     }
   }
 
   window.render = () => {
-    const dt = running ? widgetFrameMs() / 1000 : 0;
     syncScript();
-    handleActions();
-    if (running) {
-      elapsedS += dt;
-      offset += speed * dt;
-      if (offset >= maxScroll) { offset = maxScroll; running = false; }
+    clock.advance(speed);
+    if (clock.position >= maxScroll) {
+      clock.position = maxScroll;
+      clock.running = false;
     }
-    linesEl.style.transform = `translateY(${(116 - offset).toFixed(1)}px)`;
-    widgetDOM.text(stateEl, running ? "滚稿中" : "已暂停");
-    widgetDOM.attr(stateEl, "class", running ? "state run" : "state");
+    handleActions();
+    linesEl.style.transform = `translateY(${(116 - clock.position).toFixed(1)}px)`;
+    widgetDOM.text(stateEl, clock.running ? "滚稿中" : "已暂停");
+    widgetDOM.attr(stateEl, "class", clock.running ? "state run" : "state");
     widgetDOM.text(spdEl, `${Math.round(speed)} px/s`);
+    const elapsedS = clock.elapsedMs / 1000;
     const m = Math.floor(elapsedS / 60), s = Math.floor(elapsedS % 60);
     widgetDOM.text(elapsedEl, `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`);
-    barEl.style.width = `${Math.round((offset / Math.max(1, maxScroll)) * 100)}%`;
+    barEl.style.width = `${Math.round((clock.position / Math.max(1, maxScroll)) * 100)}%`;
   };
   window.render();
 })();

@@ -1693,6 +1693,52 @@ def test_rotating_artwork_keeps_static_background_off_the_wire() -> None:
 
 
 @browser
+def test_live_page_state_is_scoped_and_restored(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEOS75_HOME", str(tmp_path))
+    config = tmp_path / "pages.json"
+    entries = ["neos_pet?namespace=other", "neos_arcade?game=breakout"]
+    pet, game = library.resolve(entries)
+    live = {"active": True, "dt_ms": 0}
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        tab = chrome.new_page()
+        for restart in (False, True):
+            with contextlib.closing(Engine(Settings(run_on_start=False), fake=True, config=config,
+                                           log_stdout=False)) as engine:
+                engine.set_pages(entries)
+                runner = runner_module.WidgetRunner([pet, game], out_dir=tmp_path, feeds=engine.feeds,
+                                                     feed_policy=engine.feed_policy,
+                                                     on_state_patch=engine._on_state_patch)
+                for page in (pet, game):
+                    runner._resolve_widget_feeds(page, "")
+                    assert runner._feed_subs[page]["state"] == ("state:" + page.stem, True)
+                tab.goto(pet.url)
+                runner._update_tab(tab, {"frame": live}, widget=pet)
+                if restart:
+                    assert tab.evaluate('() => widgetFeed("state").data.xp') == 58
+                    runner._update_tab(tab, {"frame": {**live, "inputs": [{"gesture": "press"}]}}, widget=pet)
+                    assert engine.widget_state_get(pet.stem)["data"]["xp"] == 76
+                    assert engine.widget_state_get(game.stem)["data"]["breakout"] == 10
+                    break
+                assert not engine.widget_state_list()
+                runner._update_tab(tab, {"frame": {**live, "actions": [{"action": "feed"}]}}, widget=pet)
+                assert engine.widget_state_get(pet.stem)["data"]["xp"] == 58
+                assert engine.widget_state_list() == [pet.stem]
+                tab.goto(game.url)
+                runner._update_tab(tab, {"frame": {**live, "actions": [{"action": "primary"}]}}, widget=game)
+                for _ in range(12):
+                    runner._update_tab(tab, {"frame": {**live, "dt_ms": 64}}, widget=game)
+                assert engine.widget_state_get(game.stem)["data"]["breakout"] == 10
+                # Neither a preview nor an untrusted page can return an arbitrary patch.
+                tab.evaluate("() => { window.screenUpdate = () => ({statePatch: {breakout: 999}}); }")
+                runner._update_tab(tab, {"frame": {"active": False}}, widget=game)
+                custom = library.Widget(tmp_path / "neos_arcade.html", "namespace=neos_arcade")
+                custom.path.write_text('<body data-optional="page.state@1" data-feeds="state:{namespace}">')
+                runner._resolve_widget_feeds(custom, "state:{namespace}")
+                runner._update_tab(tab, {"frame": live}, widget=custom)
+                assert engine.widget_state_get(game.stem)["data"]["breakout"] == 10
+
+
+@browser
 def test_community_page_timing_and_live_options():
     with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
         tab = chrome.new_page()

@@ -944,6 +944,7 @@ class Engine:
                                        on_subscriptions_changed=self._on_runner_subscriptions_changed,
                                        on_media_change=self.capabilities.on_media_track,
                                        on_foreground_change=self._on_foreground_change,
+                                       on_state_patch=self._on_state_patch,
                                        pip_provider=self.pip_provider())
                 runner.standby = Standby(self, runner)
                 if runner.skip_stock_pages:
@@ -1466,6 +1467,11 @@ class Engine:
 
     def widget_state_patch(self, namespace: str, body: Mapping[str, Any]) -> dict[str, Any]:
         return self._state_provider(require_enabled=True).patch_state(namespace, body)
+
+    def _on_state_patch(self, namespace: str, patch: dict) -> None:
+        provider = self.capabilities.get("state")
+        if provider and provider.enabled:
+            provider.invoke("patch", {"namespace": namespace, "data": patch}, from_page=True)
 
     def widget_state_delete(self, namespace: str) -> dict[str, Any]:
         return self._state_provider(require_enabled=True).delete_state(namespace)

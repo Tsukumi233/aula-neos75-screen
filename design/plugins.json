@@ -383,16 +383,10 @@
     ]
   },
   {
-    "id": "screen-arcade",
-    "name": "旋钮街机",
+    "id": "screen-play",
+    "name": "互动娱乐",
     "pages": [
-      "neos/neos_arcade.html"
-    ]
-  },
-  {
-    "id": "screen-pet",
-    "name": "桌面电子宠",
-    "pages": [
+      "neos/neos_arcade.html",
       "neos/neos_pet.html"
     ]
   },

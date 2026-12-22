@@ -6,8 +6,7 @@
 <meta name="neos75:category" content="music">
 <meta name="neos75:options" content='[
   {"key":"bpm","type":"number","label":"初始 BPM","default":"100"},
-  {"key":"beats","type":"select","label":"拍号","quick":true,"default":"4","choices":[["2","2 / 4"],["3","3 / 4"],["4","4 / 4"],["6","6 / 8"]]},
-  {"key":"pill","type":"bool","label":"显示页码","on":"","off":"0","default":false}
+  {"key":"beats","type":"select","label":"拍号","quick":true,"default":"4","choices":[["2","2 / 4"],["3","3 / 4"],["4","4 / 4"],["6","6 / 8"]]}
 ]'>
 <meta name="neos75:actions" content='[
   {"id":"toggle","label":"开始 / 停止","triggers":["screen:primary"]},
@@ -33,67 +32,42 @@ canvas { display: block; width: 480px; height: 360px; }
 
   let bpm = 100;
   let beatsPerBar = 4;
-  let running = false;
-  let phase = 0;
-  let beatIdx = 0;
-  let flash = 0;
+  const clock = widgetTimeline();
   let configuredBpm, configuredBeats;
 
-  function getData() { return typeof DATA !== "undefined" ? DATA : (window.DATA || {}); }
-  function opt(k, fb) { const o = getData().options || {}; return o[k] != null && o[k] !== "" ? String(o[k]) : fb; }
-
   function initFromOpts() {
-    const b = Math.round(Number(opt("bpm", "100")));
+    const b = Math.round(Number(widgetOption("bpm")));
     if (Number.isFinite(b) && b !== configuredBpm) {
       configuredBpm = b;
       bpm = Math.max(40, Math.min(220, b));
     }
-    const sig = Math.round(Number(opt("beats", "4")));
+    const sig = Math.round(Number(widgetOption("beats")));
     if (SIGS.includes(sig) && sig !== configuredBeats) {
       configuredBeats = beatsPerBar = sig;
-      beatIdx %= sig;
     }
   }
 
   function handleActions() {
-    const frame = getData().frame;
-    if (!frame) return;
-    const events = [
-      ...(Array.isArray(frame.actions) ? frame.actions : []),
-      ...(Array.isArray(frame.inputs) ? frame.inputs : []),
-    ];
-    for (const ev of events) {
-      const a = ev?.action || "", g = ev?.gesture || "";
-      if (a === "toggle" || g === "press") {
-        running = !running;
-        if (running) { phase = 0; beatIdx = 0; flash = 1.0; }
-      } else if (a === "inc" || g === "cw") bpm = Math.min(220, bpm + 4);
-      else if (a === "dec" || g === "ccw") bpm = Math.max(40, bpm - 4);
+    for (const a of widgetActions({ press: "toggle", cw: "inc", ccw: "dec" })) {
+      if (a === "toggle") {
+        clock.reset(!clock.running);
+      } else if (a === "inc") bpm = Math.min(220, bpm + 4);
+      else if (a === "dec") bpm = Math.max(40, bpm - 4);
       else if (a === "next_sig") {
         beatsPerBar = SIGS[(SIGS.indexOf(beatsPerBar) + 1) % SIGS.length];
-        beatIdx = 0;
+        clock.position = 0;
       }
     }
   }
 
   function paint() {
     initFromOpts();
-    const dt = running ? widgetFrameMs() / 1000 : 0;
+    clock.advance(bpm / 60);
     handleActions();
-
-    flash = Math.max(0, flash - dt * 4.5);
-    if (running) {
-      // Round off floating-point noise at exact beat boundaries.
-      const prevBeat = Math.floor(phase + 1e-9);
-      phase += dt * (bpm / 60);
-      const curBeat = Math.floor(phase + 1e-9);
-      if (curBeat > prevBeat) {
-        beatIdx = (beatIdx + curBeat - prevBeat) % beatsPerBar;
-        flash = 1.0 - Math.max(0, phase - curBeat) * (60 / bpm) * 4.5;
-      }
-    }
-    flash = Math.max(0, flash);
-
+    const { running, position: phase } = clock;
+    const beat = Math.floor(phase + 1e-9);
+    const beatIdx = beat % beatsPerBar;
+    const flash = Math.max(0, 1 - Math.max(0, phase - beat) * (60 / bpm) * 4.5);
     const isAccent = running && beatIdx === 0 && flash > 0.15;
     ctx.fillStyle = isAccent ? "#18110f" : "#0b0c10";
     ctx.fillRect(0, 0, W, H);

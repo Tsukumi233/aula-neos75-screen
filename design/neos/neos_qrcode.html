@@ -10,8 +10,7 @@
   {"key":"card1_title","type":"text","label":"卡片 2 标题","default":"开源仓库"},
   {"key":"card1_url","type":"text","label":"卡片 2 内容 / 链接","default":"https://github.com/Tsukumi233/aula-neos75-screen"},
   {"key":"card2_title","type":"text","label":"卡片 3 标题","default":"个人名片"},
-  {"key":"card2_url","type":"text","label":"卡片 3 内容 / 链接","default":"https://github.com"},
-  {"key":"pill","type":"bool","label":"显示页码","on":"","off":"0","default":false}
+  {"key":"card2_url","type":"text","label":"卡片 3 内容 / 链接","default":"https://github.com"}
 ]'>
 <meta name="neos75:actions" content='[
   {"id":"prev","label":"上一张卡","triggers":["screen:prev","screen:left"]},
@@ -59,65 +58,43 @@ canvas { width: 200px; height: 200px; image-rendering: pixelated; }
 </div>
 <script src="../widgets/data.js"></script>
 <script src="third_party/qrcode-generator/qrcode.js"></script>
+<script src="../widgets/qr.js"></script>
 <script>
 (() => {
   const cvs = document.getElementById("qr");
   const ctx = cvs.getContext("2d");
   let idx = 0;
   let lastPayload = "";
-  qrcode.stringToBytes = qrcode.stringToBytesFuncs["UTF-8"];
-
-  function getData() { return typeof DATA !== "undefined" ? DATA : (window.DATA || {}); }
-  function opt(k, fb) { const o = getData().options || {}; return o[k] != null && o[k] !== "" ? String(o[k]) : fb; }
 
   function cards() {
-    const ssid = opt("wifi_ssid", "Guest-WiFi");
-    const pass = opt("wifi_pass", "Welcome2026");
+    const ssid = widgetOption("wifi_ssid");
+    const pass = widgetOption("wifi_pass");
+    const link = (title, payload) => ({ title, payload, sub: payload });
     const escWifi = s => s.replace(/([\\;,:"])/g, "\\$1");
     return [
       { title: `Wi-Fi · ${ssid}`, sub: `扫码连接访客无线网络`, payload: `WIFI:T:WPA;S:${escWifi(ssid)};P:${escWifi(pass)};;` },
-      { title: opt("card1_title", "开源仓库"), sub: opt("card1_url", "https://github.com/Tsukumi233/aula-neos75-screen"), payload: opt("card1_url", "https://github.com/Tsukumi233/aula-neos75-screen") },
-      { title: opt("card2_title", "个人名片"), sub: opt("card2_url", "https://github.com"), payload: opt("card2_url", "https://github.com") },
+      link(widgetOption("card1_title"), widgetOption("card1_url")),
+      link(widgetOption("card2_title"), widgetOption("card2_url")),
     ];
   }
 
   function handleActions(len) {
-    const frame = getData().frame;
-    if (!frame) return;
-    const events = [
-      ...(Array.isArray(frame.actions) ? frame.actions : []),
-      ...(Array.isArray(frame.inputs) ? frame.inputs : []),
-    ];
-    for (const ev of events) {
-      const a = ev?.action || "", g = ev?.gesture || "";
-      if (a === "next" || g === "cw" || g === "press") idx = (idx + 1) % len;
-      else if (a === "prev" || g === "ccw") idx = (idx + len - 1) % len;
+    for (const a of widgetActions({ press: "next", cw: "next", ccw: "prev" })) {
+      if (a === "next") idx = (idx + 1) % len;
+      else if (a === "prev") idx = (idx + len - 1) % len;
     }
   }
 
   function drawQr(text) {
     if (text === lastPayload) return;
     lastPayload = text;
-    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, 200, 200);
     // Version 10-L fits 271 bytes with a four-module quiet zone at 3 px/module.
-    if (new TextEncoder().encode(text).length > 271) {
+    if (!widgetQRCode(cvs, text)) {
       ctx.fillStyle = "#0e1015";
       ctx.font = "16px MiSans, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText("内容过长，请缩短", 100, 95);
       ctx.fillText("最多 271 字节", 100, 120);
-      return;
-    }
-    const code = qrcode(0, "L");
-    code.addData(text, "Byte");
-    code.make();
-    const N = code.getModuleCount(), cell = Math.floor(200 / (N + 8));
-    const offset = Math.floor((200 - cell * N) / 2);
-    ctx.fillStyle = "#0e1015";
-    for (let r = 0; r < N; r++) {
-      for (let c = 0; c < N; c++) {
-        if (code.isDark(r, c)) ctx.fillRect(offset + c * cell, offset + r * cell, cell, cell);
-      }
     }
   }
 
