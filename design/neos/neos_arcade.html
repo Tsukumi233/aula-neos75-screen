@@ -41,7 +41,7 @@ canvas { display: block; width: 480px; height: 360px; }
   } catch { /* ignore */ }
   const saveBest = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(best)); } catch {} };
 
-  let gameOverride = null;
+  let gameOverride = null, configuredGame;
   function getData() { return typeof DATA !== "undefined" ? DATA : (window.DATA || {}); }
   function opt(k, fb) { const o = getData().options || {}; return o[k] != null && o[k] !== "" ? String(o[k]) : fb; }
   function currentGame() { const g = gameOverride || opt("game", "snake"); return g === "breakout" ? "breakout" : "snake"; }
@@ -116,20 +116,17 @@ canvas { display: block; width: 480px; height: 360px; }
       brk.by = 314;
     }
     if (brk.by > H - 10) { brk.state = "over"; return; }
-    let remaining = 0;
     for (const b of brk.bricks) {
       if (!b.alive) continue;
-      remaining++;
       if (brk.bx + 6 >= b.x && brk.bx - 6 <= b.x + b.w && brk.by + 6 >= b.y && brk.by - 6 <= b.y + b.h) {
         b.alive = false;
         brk.vy = -brk.vy;
         brk.score += 10;
         if (brk.score > best.breakout) { best.breakout = brk.score; saveBest(); }
-        remaining--;
         break;
       }
     }
-    if (remaining === 0) resetBreakout(true);
+    if (!brk.bricks.some(b => b.alive)) resetBreakout(true);
   }
 
   resetSnake(false);
@@ -213,6 +210,11 @@ canvas { display: block; width: 480px; height: 360px; }
   function paint() {
     const dtMs = typeof widgetFrameMs === "function" ? widgetFrameMs(64) : 40;
     const dt = Math.max(0, Math.min(0.08, (Number(dtMs) || 0) / 1000));
+    const game = opt("game", "snake");
+    if (game !== configuredGame) {
+      configuredGame = game;
+      gameOverride = null;
+    }
     handleInput();
 
     const mode = currentGame();

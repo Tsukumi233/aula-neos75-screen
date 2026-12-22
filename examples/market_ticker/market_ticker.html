@@ -76,6 +76,12 @@ const fmtPrice = n => {
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 function paint(d) {
+  if (!d || !d.items?.length) {
+    $("sym").textContent = "—";
+    $("name").textContent = d?.error || "等待连接";
+    for (const id of ["price", "chg", "svg", "strip"]) $(id).replaceChildren();
+    return;
+  }
   const up = Number(d.change_pct || 0) >= 0;
   const col = up ? "#51cf66" : "#ff6b6b";
   $("sym").textContent = d.symbol || "—";
@@ -94,7 +100,8 @@ function paint(d) {
   const area = `0,92 ${line} 408,92`;
   $("svg").innerHTML = `<polygon points="${area}" fill="${col}" fill-opacity="0.14"/><polyline points="${line}" stroke="${col}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>`;
 
-  const list = Array.isArray(d.items) && d.items.length ? d.items.slice(0, 4) : DEMO.items;
+  const start = d.items.findIndex(it => it.symbol === d.symbol) >= 4 ? 4 : 0;
+  const list = d.items.slice(start, start + 4);
   $("strip").innerHTML = list.map(it => {
     const itUp = Number(it.change_pct || 0) >= 0;
     return `<div class="mini${it.symbol === d.symbol ? " cur" : ""}"><b>${esc(it.symbol)}</b><span class="${itUp ? "" : "dn"}">${itUp ? "+" : ""}${Number(it.change_pct || 0).toFixed(2)}%</span></div>`;
@@ -104,7 +111,7 @@ function paint(d) {
 window.screenUpdate = frame => {
   if (!frame.feeds_reset && !Object.hasOwn(frame.feeds || {}, "market.quotes")) return;
   const d = frame.feeds?.["market.quotes"]?.value;
-  if (d) paint(d);
+  paint(d);
 };
 paint(DEMO);
 </script></body></html>

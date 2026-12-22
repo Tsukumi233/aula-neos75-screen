@@ -85,7 +85,7 @@ body {
   let offset = 0;
   let elapsedS = 0;
   let lastText = "";
-  let lastSize = "";
+  let lastSize = "", lastSpeed;
   let maxScroll = 300;
 
   function getData() { return typeof DATA !== "undefined" ? DATA : (window.DATA || {}); }
@@ -94,15 +94,21 @@ body {
   function syncScript() {
     const raw = opt("text", "大家好，欢迎来到今天的分享|今天展示 AULA Neos75 开源副屏|它把 480×360 小屏变成实时扩展区|旋钮可以调节提词速度与进度|按下即可随时暂停或继续|感谢大家观看！");
     const size = opt("size", "28");
-    if (raw === lastText && size === lastSize) return;
-    lastText = raw; lastSize = size;
     const initSpd = Number(opt("speed", "26"));
-    if (Number.isFinite(initSpd) && initSpd >= 8 && initSpd <= 120) speed = initSpd;
+    if (Number.isFinite(initSpd) && initSpd !== lastSpeed) {
+      lastSpeed = initSpd;
+      speed = Math.max(8, Math.min(120, initSpd));
+    }
+    if (raw === lastText && size === lastSize) return;
+    const changed = raw !== lastText;
+    const progress = offset / maxScroll;
+    lastText = raw; lastSize = size;
     const parts = raw.split(/\||\n/).map(s => s.trim()).filter(Boolean);
     const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
     widgetDOM.markup(linesEl, parts.map(p => `<div class="line" style="font-size:${size}px">${esc(p)}</div>`).join(""));
-    maxScroll = Math.max(120, linesEl.scrollHeight - 100);
-    offset = 0;
+    maxScroll = Math.max(1, linesEl.scrollHeight - 32);
+    offset = changed ? 0 : progress * maxScroll;
+    if (changed) { elapsedS = 0; running = false; }
   }
 
   function handleActions() {
@@ -127,8 +133,7 @@ body {
   }
 
   window.render = () => {
-    const dtMs = typeof widgetFrameMs === "function" ? widgetFrameMs(64) : 40;
-    const dt = Math.max(0, Math.min(0.1, (Number(dtMs) || 0) / 1000));
+    const dt = running ? widgetFrameMs() / 1000 : 0;
     syncScript();
     handleActions();
     if (running) {

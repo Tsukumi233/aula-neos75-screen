@@ -19,13 +19,17 @@ SUPPORTED_DOMAINS = frozenset({"light", "climate", "switch", "sensor"})
 def _valid_base_url(raw: str) -> str:
     url = raw.strip().rstrip("/")
     parts = urllib.parse.urlsplit(url)
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
-        raise ValueError("Home Assistant 地址需以 http:// 或 https:// 开头")
+    if (parts.scheme.lower() not in ("http", "https") or not parts.hostname or parts.username is not None
+            or parts.query or parts.fragment):
+        raise ValueError("Home Assistant 地址无效")
+    trusted = os.environ.get("NEOS75_HA_URL", "http://homeassistant.local:8123").strip().rstrip("/")
+    if url != trusted:
+        raise ValueError("请将 NEOS75_HA_URL 设为面板地址")
     return url
 
 
 def _ha_request(base_url: str, path: str, token: str, *, payload: dict | None = None, timeout: float = 5.0):
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json"}
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(
         f"{base_url}{path}",
@@ -33,6 +37,7 @@ def _ha_request(base_url: str, path: str, token: str, *, payload: dict | None = 
         headers=headers,
         method="POST" if payload is not None else "GET",
     )
+    req.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read(256 * 1024).decode("utf-8", errors="replace")
         return json.loads(raw) if raw.strip() else {}
@@ -68,9 +73,12 @@ def summarize_entity(raw: dict) -> dict:
 def apply(ctx):
     selected = 0
     devices: list[dict] = []
+    loaded = None
 
     def config():
-        opts = ctx.options or {}
+        opts = ctx.options if ctx.page else ctx.cycle_options
+        if opts is None:
+            return "", [], ""
         url = str(opts.get("url") or "http://homeassistant.local:8123").strip()
         raw_entities = str(opts.get("entities") or "light.desk,climate.living_room,switch.monitor,sensor.room_temp")
         eids = [e.strip() for e in raw_entities.split(",") if "." in e.strip()][:6]
@@ -91,8 +99,11 @@ def apply(ctx):
         })
 
     def poll():
-        nonlocal devices
+        nonlocal devices, selected, loaded
         url, eids, token = config()
+        if loaded != (url, eids):
+            selected = 0
+        devices, loaded = [], None
         if not token:
             publish(False, "请在环境变量设置 NEOS75_HA_TOKEN（长期访问令牌）")
             return
@@ -102,9 +113,10 @@ def apply(ctx):
             for eid in eids:
                 if eid.split(".", 1)[0] not in SUPPORTED_DOMAINS:
                     continue
-                raw = _ha_request(base, f"/api/states/{urllib.parse.quote(eid, safe='.')}", token)
+                raw = ctx.run_io(_ha_request, base, f"/api/states/{urllib.parse.quote(eid, safe='.')}", token)
                 if isinstance(raw, dict) and raw.get("entity_id"):
                     out.append(summarize_entity(raw))
+            loaded = (url, eids)
             devices = out
             publish(True, None if devices else "未找到配置的实体 ID")
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
@@ -118,7 +130,7 @@ def apply(ctx):
 
     def toggle_selected(_ev):
         url, _eids, token = config()
-        if not token or not devices:
+        if not ctx.page or not devices or loaded != (url, _eids) or not token:
             return
         dev = devices[selected % len(devices)]
         if dev["domain"] not in ("light", "switch", "climate"):
@@ -126,26 +138,26 @@ def apply(ctx):
         try:
             base = _valid_base_url(url)
             svc = "turn_off" if dev["on"] else "turn_on"
-            _ha_request(base, f"/api/services/{dev['domain']}/{svc}", token, payload={"entity_id": dev["id"]})
+            ctx.run_io(_ha_request, base, f"/api/services/{dev['domain']}/{svc}", token, payload={"entity_id": dev["id"]})
             poll()
         except Exception as exc:  # noqa: BLE001
             publish(False, f"控制失败：{exc}"[:96])
 
     def adjust_selected(delta: int):
         url, _eids, token = config()
-        if not token or not devices:
+        if not ctx.page or not devices or loaded != (url, _eids) or not token:
             return
         dev = devices[selected % len(devices)]
         try:
             base = _valid_base_url(url)
             if dev["domain"] == "light":
                 nxt = max(5, min(100, int(dev.get("value") or 50) + delta * 15))
-                _ha_request(base, "/api/services/light/turn_on", token,
+                ctx.run_io(_ha_request, base, "/api/services/light/turn_on", token,
                             payload={"entity_id": dev["id"], "brightness_pct": nxt})
                 poll()
             elif dev["domain"] == "climate":
                 nxt = max(16.0, min(30.0, float(dev.get("value") or 24.0) + delta))
-                _ha_request(base, "/api/services/climate/set_temperature", token,
+                ctx.run_io(_ha_request, base, "/api/services/climate/set_temperature", token,
                             payload={"entity_id": dev["id"], "temperature": nxt})
                 poll()
         except Exception as exc:  # noqa: BLE001

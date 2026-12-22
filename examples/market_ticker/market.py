@@ -64,8 +64,10 @@ def apply(ctx):
     items: list[dict] = []
     alert_seq = 0
 
-    def parse_symbols() -> tuple[list[str], float]:
-        opts = ctx.options or {}
+    target = None
+    above = set()
+
+    def parse_symbols(opts) -> tuple[list[str], float]:
         raw = str(opts.get("symbols") or "BTC,ETH,NVDA,AAPL")
         syms = [s.strip().upper() for s in raw.split(",") if s.strip()][:6] or ["BTC"]
         try:
@@ -96,30 +98,47 @@ def apply(ctx):
         ctx.publish(payload)
 
     def poll():
-        nonlocal items, alert_seq
-        syms, thresh = parse_symbols()
+        nonlocal items, alert_seq, target, index
+        opts = ctx.options if ctx.page else ctx.cycle_options
+        current = parse_symbols(opts) if opts is not None else None
+        if current != target:
+            index, items, target = 0, [], current
+            above.clear()
+            history.clear()
+        if current is None:
+            publish("请在轮播中保留一个行情页")
+            return
+        syms, thresh = current
         out: list[dict] = []
-        alert = None
+        crossings = []
         last_err = None
         for sym in syms:
             try:
-                q = fetch_quote(sym)
+                q = ctx.run_io(fetch_quote, sym)
+                if q["price"] <= 0:
+                    raise ValueError("暂无报价")
                 pts = q.get("sparkline") or history.get(sym, [])
                 if q["price"] > 0 and not q.get("sparkline"):
                     pts = (pts + [q["price"]])[-24:]
                     history[sym] = pts
                 q["sparkline"] = pts
                 out.append(q)
-                if abs(q["change_pct"]) >= thresh and alert is None:
-                    alert_seq += 1
-                    sign = "+" if q["change_pct"] >= 0 else ""
-                    alert = {"id": f"mkt-{sym}-{alert_seq}", "text": f"{sym} 异动 {sign}{q['change_pct']:.2f}%"}
+                if abs(q["change_pct"]) < thresh:
+                    above.discard(sym)
+                elif sym not in above:
+                    above.add(sym)
+                    crossings.append(f"{sym} 异动 {q['change_pct']:+.2f}%")
             except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
                 last_err = f"{sym}: {exc}"[:80]
         if out:
             items = out
+            alert = None
+            if crossings:
+                alert_seq += 1
+                alert = {"id": f"mkt-{alert_seq}", "text": " · ".join(crossings)}
             publish(None, alert)
         else:
+            items = []
             publish(last_err or "公开行情接口暂不可达")
 
     def step(delta: int):

@@ -1693,6 +1693,58 @@ def test_rotating_artwork_keeps_static_background_off_the_wire() -> None:
 
 
 @browser
+def test_community_page_timing_and_live_options():
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        tab = chrome.new_page()
+        tab.goto(library.resolve(["neos_metronome"])[0].url)
+        assert tab.evaluate("""async () => {
+            const text = [], dots = [];
+            const ctx = document.querySelector("canvas").getContext("2d");
+            ctx.fillText = s => text.push(s);
+            ctx.arc = (x, y, r) => { if (y === 184 && r > 7) dots.push(x); };
+            await neos75SetOptions({bpm: "120", beats: "3"});
+            await neos75Update({frame:{active:true, dt_ms:0, actions:[{action:"toggle"}]}});
+            for (let i = 0; i < 10; i++) await neos75Update({frame:{active:true, dt_ms:100}});
+            return [text[1], text[2], dots[0], dots.at(-1)];
+        }""") == ["3 / 4", "120", 198, 282]
+        tab.goto(library.resolve(["neos_prompter"])[0].url)
+        assert tab.evaluate("""async () => {
+            await neos75SetOptions({speed:"55"});
+            await neos75Update({frame:{active:true, dt_ms:0, actions:[{action:"toggle"}]}});
+            await neos75Update({frame:{active:true, dt_ms:1000}});
+            return ["spd","elapsed"].map(id => document.getElementById(id).textContent);
+        }""") == ["55 px/s", "00:01"]
+        tab.goto(library.resolve(["neos_qrcode"])[0].url)
+        assert tab.evaluate("""async () => {
+            const c = document.querySelector("canvas"), msgs = [];
+            c.getContext("2d").fillText = s => msgs.push(s);
+            const prefix = "https://example.org/" + "a".repeat(130);
+            await neos75SetOptions({card1_url:prefix+"1"});
+            await neos75Update({frame:{actions:[{action:"next"}]}});
+            const first = c.toDataURL();
+            await neos75SetOptions({card1_url:prefix+"2"});
+            const different = first !== c.toDataURL();
+            await neos75SetOptions({card1_url:"中".repeat(91)});
+            return [different, msgs.length];
+        }""") == [True, 2]
+
+
+@browser
+def test_community_plugin_reset_and_sixth_device():
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        tab = chrome.new_page()
+        for name in ("ci_status/ci_status_lamp", "home_assistant/ha_panel", "market_ticker/market_ticker"):
+            tab.goto((library.ROOT / "examples" / (name + ".html")).as_uri())
+            if name.startswith("home_assistant/"):
+                devices = [{"domain": "light", "name": str(i)} for i in range(6)]
+                cdp.update_widget(tab, {"feeds": {"home.devices": {"value": {
+                    "devices": devices, "selected": 5, "connected": True}}}})
+                assert tab.evaluate("() => document.querySelector('.sel .t-name').textContent") == "5"
+            cdp.update_widget(tab, {"feeds_reset": True, "feeds": {}})
+            assert tab.evaluate("() => document.body.innerText.includes('等待连接')")
+
+
+@browser
 def test_builtin_geometry_and_media_states_offline() -> None:
     from contextlib import closing
     from neos75screen.service.check import SAMPLE
@@ -1712,6 +1764,11 @@ def test_builtin_geometry_and_media_states_offline() -> None:
         "neos_vu": ".meter,.pivot,#analyzer",
         "neos_worldclock": "#cities,.city,.ribbon,time",
         "neos_onair": "#glass,#sign,#caption",
+        "neos_arcade": "canvas",
+        "neos_metronome": "canvas",
+        "neos_pet": "canvas",
+        "neos_prompter": ".viewport,.guide,.top,.foot",
+        "neos_qrcode": ".qr-box,canvas,.info",
         "neos_aquarium": "canvas",
         "neos_rain": "canvas",
         "neos_pip": ".stage,.top,.center,.foot",

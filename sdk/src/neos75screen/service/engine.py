@@ -531,14 +531,20 @@ class Engine:
             widgets = library.resolve(raw_entries, self.settings.dirs)
         except (ValueError, OSError):
             widgets = []
+        cycle_size = len(widgets)
         temporary, rules = getattr(self._runner, "subscription_context", (None, ()))
         if temporary and temporary not in widgets:
             widgets.append(temporary)
         # Rules can demand data, but observing a session must never keep it running.
         topics = set(rules).difference(contracts.DESKTOP_CONTROLS, {"timer"})
         services = set()
-        for widget in widgets:
+        cycle_options = {}
+        for index, widget in enumerate(widgets):
             info = catalog.describe(widget.stem, widget.path, self.settings.dirs)
+            if index < cycle_size and info.get("service", {}).get("runtime") == "python":
+                key = info["companion"]
+                # Multiple pages bound to the same service have no unambiguous rule target.
+                cycle_options[key] = None if key in cycle_options else self._companion_options(widget, info)
             plan = self.registry.resolve(widget)
             services.update(plan.services)
             topics.update(topic for topic, allowed in plan.feeds.values()
@@ -548,7 +554,7 @@ class Engine:
             control = self._resolve_control_target(widget, info.get("control"))
             if control and control not in contracts.DESKTOP_CONTROLS and self.feed_policy.is_authorized(widget, control):
                 topics.add(control)
-        self.companions.set_page_services(services)
+        self.companions.set_page_services(services, cycle_options)
         return topics
 
     def _sync_cycle_topics(
@@ -1319,17 +1325,21 @@ class Engine:
             return resolved[1]
         return token.lower()
 
+    @staticmethod
+    def _companion_options(widget, info):
+        opts = dict(parse_qsl(widget.query, keep_blank_values=True))
+        return {opt["key"]: opts.get(opt["key"], catalog._option_default(opt))
+                for opt in info.get("options", ()) if opt.get("key")}
+
     def _on_foreground_change(self, widget: library.Widget | None, active: bool) -> None:
         current = widget if active else None
         self._visible_widget = current
         plan = self.registry.resolve(current) if current else None
         info = catalog.describe(current.stem, current.path, self.settings.dirs) if current else {}
         companion = info.get("companion")
-        opts = dict(parse_qsl(current.query, keep_blank_values=True)) if current and companion else {}
-        self.companions.foreground(companion, {
-            opt["key"]: opts.get(opt["key"], catalog._option_default(opt))
-            for opt in info.get("options", ()) if companion and opt.get("key")
-        }, current.stem if current and companion else None, readers=plan.readers if plan else ())
+        opts = self._companion_options(current, info) if current and companion else {}
+        self.companions.foreground(companion, opts, current.stem if current and companion else None,
+                                   readers=plan.readers if plan else ())
         builtin = current and feeds_mod.is_builtin_page(current.path)
         for topic in contracts.DESKTOP_CONTROLS:
             provider = self.capabilities.get(topic)

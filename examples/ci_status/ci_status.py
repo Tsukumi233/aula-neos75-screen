@@ -12,6 +12,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+import urllib.parse
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _UA = "Neos75CIStatus/1.0"
@@ -22,9 +23,9 @@ def _github_get(path: str, token: str = "", timeout: float = 6.0) -> dict:
         "User-Agent": _UA,
         "Accept": "application/vnd.github+json",
     }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(f"https://api.github.com/{path.lstrip('/')}", headers=headers)
+    if token:
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read(256 * 1024).decode("utf-8", errors="replace"))
 
@@ -36,7 +37,7 @@ def fetch_latest_run(repo: str, *, branch: str = "", token: str = "") -> dict:
         return {"repo": repo, "status": "error", "error": "仓库格式需为 owner/repo"}
     qs = "per_page=1"
     if branch.strip():
-        qs += f"&branch={branch.strip()}"
+        qs += "&" + urllib.parse.urlencode({"branch": branch.strip()})
     data = _github_get(f"repos/{repo}/actions/runs?{qs}", token=token)
     runs = data.get("workflow_runs") or []
     if not runs:
@@ -70,16 +71,22 @@ def fetch_latest_run(repo: str, *, branch: str = "", token: str = "") -> dict:
 
 
 def apply(ctx):
-    last_completed_id = None
+    target = last_run = None
 
     def poll():
-        nonlocal last_completed_id
-        opts = ctx.options or {}
+        nonlocal target, last_run
+        opts = ctx.options if ctx.page else ctx.cycle_options
+        if opts is None:
+            target = last_run = None
+            ctx.publish({"status": "idle", "error": "请在轮播中保留一个构建状态页"})
+            return
         repo = str(opts.get("repo") or "Tsukumi233/aula-neos75-screen").strip()
         branch = str(opts.get("branch") or "").strip()
+        if target != (repo, branch):
+            target, last_run = (repo, branch), None
         token = os.environ.get("NEOS75_GITHUB_TOKEN", "").strip()
         try:
-            snap = fetch_latest_run(repo, branch=branch, token=token)
+            snap = ctx.run_io(fetch_latest_run, repo, branch=branch, token=token)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             snap = {
                 "repo": repo,
@@ -93,12 +100,13 @@ def apply(ctx):
             }
         run_id = snap.pop("run_id", "")
         finished = None
-        if snap.get("status") == "completed" and run_id:
-            if last_completed_id is not None and run_id != last_completed_id:
+        if not snap.get("error"):
+            current = (run_id, snap.get("status"))
+            if run_id and current[1] == "completed" and last_run is not None and current != last_run:
                 ok = snap.get("conclusion") == "success"
                 label = "构建通过" if ok else f"构建失败：{snap.get('failed_job') or snap.get('conclusion')}"
                 finished = {"id": f"ci-{run_id}", "text": f"{snap['repo']} {label}"}
-            last_completed_id = run_id
+            last_run = current
         if finished is not None:
             snap["finished"] = finished
         ctx.publish(snap)

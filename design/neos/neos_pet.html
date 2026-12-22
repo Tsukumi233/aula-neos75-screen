@@ -20,7 +20,7 @@
 body { width: 480px; height: 360px; overflow: hidden; background: #0c0e12; }
 canvas { display: block; width: 480px; height: 360px; }
 </style></head>
-<body data-status="off" data-preview-fields="" data-live-options data-knob-input data-feeds="typing,timer" data-fps="10" data-max-fps="16">
+<body data-status="off" data-preview-fields="" data-live-options data-knob-input data-feeds="typing,timer" data-optional="typing.stats@1 focus.timer@1" data-fps="10" data-max-fps="16">
 <canvas id="c" width="480" height="360"></canvas>
 <script src="../widgets/data.js"></script>
 <script>
@@ -50,7 +50,7 @@ canvas { display: block; width: 480px; height: 360px; }
   } catch {}
   const savePet = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(pet)); } catch {} };
 
-  let themeOverride = null;
+  let themeOverride = null, configuredTheme;
   let t = 0;
   let heartFlash = 0;
   let lastCount = null;
@@ -114,7 +114,7 @@ canvas { display: block; width: 480px; height: 360px; }
       lastCount = cnt;
     }
     const hour = new Date(Number(getData().now) || Date.now()).getHours();
-    if (timer && timer.state === "running") return { mode: "focus", label: "专注陪伴中", wpm };
+    if (timer?.focusing) return { mode: "focus", label: "专注陪伴中", wpm };
     if (wpm >= 25) return { mode: "typing", label: `火力全开 · ${wpm} WPM`, wpm };
     if (hour >= 23 || hour < 6) return { mode: "sleep", label: "深夜了，早点休息", wpm };
     return { mode: "idle", label: "悠闲晒太阳", wpm };
@@ -185,6 +185,11 @@ canvas { display: block; width: 480px; height: 360px; }
     t += dt;
     heartFlash = Math.max(0, heartFlash - dt * 0.9);
     if (bubbleTimer > 0) bubbleTimer = Math.max(0, bubbleTimer - dt);
+    const theme = opt("theme", "amber");
+    if (theme !== configuredTheme) {
+      configuredTheme = theme;
+      themeOverride = null;
+    }
     handleActions();
 
     const pal = PALETTES[getTheme()];

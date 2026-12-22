@@ -2,11 +2,11 @@
 <html lang="zh-CN"><head><meta charset="utf-8">
 <title>二维码卡包</title>
 <meta name="neos75:title" content="二维码卡包">
-<meta name="neos75:description" content="离线生成访客 Wi-Fi 与名片二维码，旋钮切换卡片，0% 闲置占用，切勿存放密码或验证码。">
+<meta name="neos75:description" content="离线生成访客 Wi-Fi 和公开名片二维码，内容会明文保存在本机。">
 <meta name="neos75:category" content="focus">
 <meta name="neos75:options" content='[
   {"key":"wifi_ssid","type":"text","label":"访客 Wi-Fi 名称","default":"Guest-WiFi"},
-  {"key":"wifi_pass","type":"text","label":"访客 Wi-Fi 密码","default":"Welcome2026"},
+  {"key":"wifi_pass","type":"text","label":"访客 Wi-Fi 密码（明文保存）","default":"Welcome2026"},
   {"key":"card1_title","type":"text","label":"卡片 2 标题","default":"开源仓库"},
   {"key":"card1_url","type":"text","label":"卡片 2 内容 / 链接","default":"https://github.com/Tsukumi233/aula-neos75-screen"},
   {"key":"card2_title","type":"text","label":"卡片 3 标题","default":"个人名片"},
@@ -41,6 +41,7 @@ canvas { width: 200px; height: 200px; image-rendering: pixelated; }
   background: rgba(255,102,53,0.16); border: 1px solid rgba(255,102,53,0.45); color: #ff7a4d;
 }
 .title { font-size: 24px; font-weight: 700; line-height: 1.25; color: #f7f8fc; word-break: break-all; }
+.title, .sub { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .sub { font-size: 13px; color: #9aa2b1; line-height: 1.5; word-break: break-all; }
 .dots { display: flex; gap: 7px; margin-top: 10px; }
 .dots i { width: 18px; height: 5px; border-radius: 3px; background: #2d323d; display: block; }
@@ -57,124 +58,14 @@ canvas { width: 200px; height: 200px; image-rendering: pixelated; }
   <div class="foot">旋钮切换卡片 · 纯离线生成</div>
 </div>
 <script src="../widgets/data.js"></script>
+<script src="third_party/qrcode-generator/qrcode.js"></script>
 <script>
-// Minimal zero-dependency QR Code Version 1–6 (Byte mode, ECC Level L) encoder
-const QR = (() => {
-  const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
-  for (let i = 0, v = 1; i < 255; i++) {
-    EXP[i] = EXP[i + 255] = v; LOG[v] = i;
-    v = (v << 1) ^ (v & 128 ? 0x11d : 0);
-  }
-  const mul = (a, b) => (a && b) ? EXP[LOG[a] + LOG[b]] : 0;
-  function rsGen(deg) {
-    let p = [1];
-    for (let i = 0; i < deg; i++) {
-      const next = new Array(p.length + 1).fill(0);
-      for (let j = 0; j < p.length; j++) { next[j] ^= p[j]; next[j + 1] ^= mul(p[j], EXP[i]); }
-      p = next;
-    }
-    return p;
-  }
-  function rsEncode(data, ecLen) {
-    const gen = rsGen(ecLen), res = new Uint8Array(ecLen);
-    for (const b of data) {
-      const f = b ^ res[0];
-      res.copyWithin(0, 1); res[ecLen - 1] = 0;
-      for (let i = 0; i < ecLen; i++) res[i] ^= mul(gen[i + 1], f);
-    }
-    return res;
-  }
-  // [version, size, totalDataBytes, ecPerBlock, blocks, alignPos]
-  const SPECS = [
-    [1, 21, 19, 7, 1, []],
-    [2, 25, 34, 10, 1, [6, 18]],
-    [3, 29, 55, 15, 1, [6, 22]],
-    [4, 33, 80, 20, 1, [6, 26]],
-    [5, 37, 108, 26, 1, [6, 30]],
-    [6, 41, 136, 18, 2, [6, 34]],
-  ];
-  function encode(text) {
-    const bytes = new TextEncoder().encode(String(text || "Neos75")).slice(0, 130);
-    const spec = SPECS.find(s => bytes.length + 2 <= s[2]) || SPECS[SPECS.length - 1];
-    const [ver, N, dataCap, ecLen, blocks, align] = spec;
-    const bits = [];
-    const push = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
-    push(4, 4); push(bytes.length, 8);
-    for (const b of bytes) push(b, 8);
-    for (let i = 0; i < 4 && bits.length < dataCap * 8; i++) bits.push(0);
-    while (bits.length % 8) bits.push(0);
-    const code = [];
-    for (let i = 0; i < bits.length; i += 8) {
-      let v = 0; for (let j = 0; j < 8; j++) v = (v << 1) | bits[i + j];
-      code.push(v);
-    }
-    for (let p = 0; code.length < dataCap; p++) code.push(p % 2 === 0 ? 0xec : 0x11);
-
-    const bSize = Math.floor(dataCap / blocks);
-    const dBlocks = [], eBlocks = [];
-    for (let b = 0; b < blocks; b++) {
-      const slice = code.slice(b * bSize, (b + 1) * bSize);
-      dBlocks.push(slice); eBlocks.push(rsEncode(slice, ecLen));
-    }
-    const stream = [];
-    for (let i = 0; i < bSize; i++) for (let b = 0; b < blocks; b++) stream.push(dBlocks[b][i]);
-    for (let i = 0; i < ecLen; i++) for (let b = 0; b < blocks; b++) stream.push(eBlocks[b][i]);
-
-    const mat = Array.from({ length: N }, () => new Int8Array(N).fill(-1));
-    const resv = Array.from({ length: N }, () => new Uint8Array(N));
-    const set = (r, c, v, isFunc) => { if (r >= 0 && c >= 0 && r < N && c < N) { mat[r][c] = v ? 1 : 0; if (isFunc) resv[r][c] = 1; } };
-    const finder = (r0, c0) => {
-      for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
-        const on = (r >= 0 && r <= 6 && c >= 0 && c <= 6) && (r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
-        set(r0 + r, c0 + c, on, true);
-      }
-    };
-    finder(0, 0); finder(0, N - 7); finder(N - 7, 0);
-    for (let i = 8; i < N - 8; i++) { set(6, i, i % 2 === 0, true); set(i, 6, i % 2 === 0, true); }
-    if (align.length) {
-      const a = align[align.length - 1];
-      for (let r = -2; r <= 2; r++) for (let c = -2; c <= 2; c++) {
-        set(a + r, a + c, Math.max(Math.abs(r), Math.abs(c)) !== 1, true);
-      }
-    }
-    // Format info placeholder (ECC L = 01, Mask 0 = 000 -> 111011111000100)
-    const fmt = 0b111011111000100;
-    const f1 = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
-    const f2 = [[N-1,8],[N-2,8],[N-3,8],[N-4,8],[N-5,8],[N-6,8],[N-7,8],[8,N-8],[8,N-7],[8,N-6],[8,N-5],[8,N-4],[8,N-3],[8,N-2],[8,N-1]];
-    for (let i = 0; i < 15; i++) {
-      const bit = (fmt >> (14 - i)) & 1;
-      set(f1[i][0], f1[i][1], bit, true);
-      set(f2[i][0], f2[i][1], bit, true);
-    }
-    set(N - 8, 8, 1, true);
-
-    let bitIdx = 0;
-    for (let col = N - 1; col > 0; col -= 2) {
-      if (col === 6) col--;
-      const up = ((col > 6 ? N - 1 - col : N - 2 - col) / 2) % 2 === 0;
-      for (let step = 0; step < N; step++) {
-        const r = up ? N - 1 - step : step;
-        for (let dx = 0; dx < 2; dx++) {
-          const c = col - dx;
-          if (resv[r][c]) continue;
-          const byte = stream[bitIdx >> 3] || 0;
-          const bit = (byte >> (7 - (bitIdx & 7))) & 1;
-          bitIdx++;
-          const masked = ((r + c) % 2 === 0) ? (bit ^ 1) : bit;
-          mat[r][c] = masked;
-        }
-      }
-    }
-    return { N, mat };
-  }
-  return { encode };
-})();
-
 (() => {
   const cvs = document.getElementById("qr");
   const ctx = cvs.getContext("2d");
   let idx = 0;
   let lastPayload = "";
+  qrcode.stringToBytes = qrcode.stringToBytesFuncs["UTF-8"];
 
   function getData() { return typeof DATA !== "undefined" ? DATA : (window.DATA || {}); }
   function opt(k, fb) { const o = getData().options || {}; return o[k] != null && o[k] !== "" ? String(o[k]) : fb; }
@@ -207,14 +98,25 @@ const QR = (() => {
   function drawQr(text) {
     if (text === lastPayload) return;
     lastPayload = text;
-    const { N, mat } = QR.encode(text);
-    const pad = 2, cell = Math.floor(200 / (N + pad * 2));
-    const offset = Math.floor((200 - cell * N) / 2);
     ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, 200, 200);
+    // Version 10-L fits 271 bytes with a four-module quiet zone at 3 px/module.
+    if (new TextEncoder().encode(text).length > 271) {
+      ctx.fillStyle = "#0e1015";
+      ctx.font = "16px MiSans, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("内容过长，请缩短", 100, 95);
+      ctx.fillText("最多 271 字节", 100, 120);
+      return;
+    }
+    const code = qrcode(0, "L");
+    code.addData(text, "Byte");
+    code.make();
+    const N = code.getModuleCount(), cell = Math.floor(200 / (N + 8));
+    const offset = Math.floor((200 - cell * N) / 2);
     ctx.fillStyle = "#0e1015";
     for (let r = 0; r < N; r++) {
       for (let c = 0; c < N; c++) {
-        if (mat[r][c] === 1) ctx.fillRect(offset + c * cell, offset + r * cell, cell, cell);
+        if (code.isDark(r, c)) ctx.fillRect(offset + c * cell, offset + r * cell, cell, cell);
       }
     }
   }

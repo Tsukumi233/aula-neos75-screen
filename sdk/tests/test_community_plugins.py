@@ -11,6 +11,8 @@ from unittest import mock
 
 from neos75screen.live.actions import normalize_page_actions
 from neos75screen.live.plugins import bundle
+from neos75screen.service.plugin_host import _worker_environment
+from neos75screen.service.plugin_worker import Context
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -34,6 +36,9 @@ class _FakeCtx:
 
     def publish(self, value: dict, *, capability: str | None = None) -> None:
         self.published.append({"capability": capability, "value": value})
+
+    def run_io(self, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
 
     def on_action(self, name: str, fn) -> None:
         self.actions[name] = fn
@@ -98,6 +103,38 @@ class TestCommunityPagesAndPlugins(unittest.TestCase):
         self.assertEqual(ctx.published[1]["value"]["finished"]["id"], "ci-102")
         self.assertIn("lint", ctx.published[1]["value"]["finished"]["text"])
 
+    def test_credentials_are_scoped_to_shipped_files(self):
+        ha = bundle(REPO / "examples/home_assistant")[1]
+        ci = bundle(REPO / "examples/ci_status")[1]
+        with mock.patch.dict(os.environ, NEOS75_HA_TOKEN="ha", NEOS75_GITHUB_TOKEN="gh"):
+            env = _worker_environment("home-assistant", ha)
+            self.assertEqual(env["NEOS75_HA_TOKEN"], "ha")
+            self.assertNotIn("NEOS75_GITHUB_TOKEN", env)
+            self.assertNotIn("NEOS75_HA_TOKEN", _worker_environment("ci-status", ci))
+            self.assertEqual(_worker_environment("ci-status", ci)["NEOS75_GITHUB_TOKEN"], "gh")
+            changed = {**ha, "ha_bridge.py": ha["ha_bridge.py"] + b"\n"}
+            self.assertNotIn("NEOS75_HA_TOKEN", _worker_environment("home-assistant", changed))
+
+    def test_ci_first_running_build_finishes_in_background(self):
+        mod = _load_module(REPO / "examples/ci_status/ci_status.py", "ci")
+        ctx = Context()
+        mod.apply(ctx)
+        opts = {"repo": "owner/private", "branch": "dev"}
+        run = dict(repo=opts["repo"], run_id="42")
+        with mock.patch.object(mod, "fetch_latest_run", side_effect=[
+            dict(run, status="in_progress"), dict(run, status="completed", conclusion="success"),
+            dict(run, status="completed", conclusion="success"),
+        ]) as fetch:
+            ctx._tick(dict(visible=True, actions=[], options=opts, page="ci_status_lamp"))
+            ctx._tick(dict(visible=True, actions=[], options={}, page=None, cycle_options=opts))
+            self.assertEqual(ctx._data["data"]["finished"]["id"], "ci-42")
+            self.assertEqual(fetch.call_args.args, ("owner/private",))
+            self.assertEqual(fetch.call_args.kwargs["branch"], "dev")
+            ctx._tick(dict(visible=True, actions=[], options=opts, page="ci_status_lamp"))
+            self.assertNotIn("finished", ctx._data["data"])
+            ctx._tick(dict(visible=True, actions=[], options={}, page=None))
+            self.assertEqual(fetch.call_count, 3)
+
     def test_home_assistant_provider(self) -> None:
         mod = _load_module(REPO / "examples" / "home_assistant" / "ha_bridge.py", "test_ha_bridge_mod")
         light = mod.summarize_entity({
@@ -122,6 +159,33 @@ class TestCommunityPagesAndPlugins(unittest.TestCase):
             ctx.callbacks[0]()
         self.assertFalse(ctx.published[-1]["value"]["connected"])
         self.assertIn("NEOS75_HA_TOKEN", ctx.published[-1]["value"]["error"])
+
+    def test_ha_rejects_untrusted_url_and_stale_selection(self):
+        mod = _load_module(REPO / "examples/home_assistant/ha_bridge.py", "ha")
+        ctx = _FakeCtx({"url": "https://other.invalid", "entities": "light.desk"})
+        mod.apply(ctx)
+        with mock.patch.dict(os.environ, NEOS75_HA_TOKEN="test", NEOS75_HA_URL="http://ha.local"), \
+                mock.patch.object(mod, "_ha_request", return_value={"entity_id": "light.desk"}) as request:
+            ctx.callbacks[0]()
+            request.assert_not_called()
+            ctx.options["url"] = "http://ha.local"
+            ctx.callbacks[0]()
+            ctx.options["entities"] = "light.bed"
+            ctx.actions["toggle"]({})
+            self.assertEqual(request.call_count, 1)
+
+    def test_market_alert_rearms_only_after_recovery(self):
+        mod = _load_module(REPO / "examples/market_ticker/market.py", "market")
+        ctx = _FakeCtx({"symbols": "BTC", "threshold": "3"})
+        mod.apply(ctx)
+        quotes = [dict(symbol="BTC", name="Bitcoin", price=100, change_pct=change)
+                  for change in (4, 5, 2, -4)]
+        with mock.patch.object(mod, "fetch_quote", side_effect=quotes):
+            for _ in range(4):
+                ctx.callbacks[0]()
+        alerts = [row["value"].get("alert") for row in ctx.published]
+        self.assertEqual(list(map(bool, alerts)), [True, False, False, True])
+        self.assertNotEqual(alerts[0]["id"], alerts[3]["id"])
 
     def test_market_ticker_provider(self) -> None:
         mod = _load_module(REPO / "examples" / "market_ticker" / "market.py", "test_market_mod")
