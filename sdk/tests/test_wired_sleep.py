@@ -34,7 +34,7 @@ class FakeKb:
 
     def wired_sleep_read(self):
         return {"connection": self.connection, "minutes": self.minutes, "device": "test",
-                "lighting": dict(self.lighting)}
+                "lighting": dict(self.lighting), "dark_field": "effect"}
 
     def wired_sleep_inspect(self, record):
         return self.wired_sleep_read()
@@ -43,18 +43,19 @@ class FakeKb:
         state = self.wired_sleep_read()
         before_dark(state)  # may raise to abort, like KeyboardControl
         self.entered += 1
-        self.lighting = {**self.lighting, "brightness": 0}
+        self.lighting = {**self.lighting, "effect": 0}
         return {**state, "dark": dict(self.lighting)}
 
     def wired_sleep_wake(self, record):
         snapshot = record["lighting"]
+        field = record.get("dark_field", "brightness")
+        others = tuple(k for k in ("brightness", "effect", "speed", "hue", "saturation") if k != field)
         self.woken += 1
         now = dict(self.lighting)
-        manual = now["brightness"] != 0 or any(
-            now[k] != snapshot.get(k) for k in ("effect", "speed", "hue", "saturation"))
+        manual = now[field] != 0 or any(now[k] != snapshot.get(k) for k in others)
         if manual:
             return {"restored": False, "manual": True, "lighting": now}
-        self.lighting = {**now, "brightness": snapshot["brightness"]}
+        self.lighting = {**now, field: snapshot[field]}
         return {"restored": True, "manual": False, "lighting": dict(self.lighting)}
 
 
@@ -118,7 +119,7 @@ def test_timeout_sleeps_and_activity_wakes(tmp_path):
     assert ws.tick()["state"] == "armed"
     status = sleep_now(ws, clock)
     assert status["state"] == "sleeping" and status["keyboard_dark"] and status["screen_dark"]
-    assert kb.lighting["brightness"] == 0 and screen.claims == 1
+    assert kb.lighting["effect"] == 0 and kb.lighting["brightness"] == LIGHT["brightness"] and screen.claims == 1
     assert (tmp_path / "wired_sleep_recovery.json").exists()
     clock.advance(30)
     ws.note_activity("keyboard")
@@ -199,12 +200,12 @@ def test_manual_lighting_change_is_not_overwritten(tmp_path):
 
 
 def test_originally_dark_stays_dark(tmp_path):
-    kb = FakeKb(lighting={**LIGHT, "brightness": 0})
+    kb = FakeKb(lighting={**LIGHT, "effect": 0})
     ws, kb, screen, clock = make(tmp_path, kb=kb)
     sleep_now(ws, clock)
     ws.note_activity("knob")
     ws.tick()
-    assert kb.lighting["brightness"] == 0
+    assert kb.lighting["effect"] == 0 and kb.lighting["brightness"] == LIGHT["brightness"]
 
 
 def test_disable_and_shutdown_restore(tmp_path):
@@ -262,20 +263,37 @@ def test_crash_recovery_adopts_sleeping_when_still_idle(tmp_path):
     ws2, kb2, screen2, _ = make(tmp_path, kb=kb, screen=FakeScreen(), clock=clock)
     status = ws2.tick()
     assert status["state"] == "sleeping" and status["screen_dark"]
-    assert kb.lighting["brightness"] == 0
+    assert kb.lighting["effect"] == 0 and kb.lighting["brightness"] == LIGHT["brightness"]
     ws2.note_activity("button")
     ws2.tick()
     assert kb.lighting == LIGHT
 
 
+def test_crash_recovery_adopts_legacy_brightness_zero_record(tmp_path):
+    clock = Clock()
+    legacy_path = tmp_path / "wired_sleep_recovery.json"
+    legacy_path.write_text(json.dumps({
+        "version": 2, "device": "test", "lighting": LIGHT,
+        "minutes": 1, "slept_at": clock.wall - 3600,
+    }), encoding="utf-8")
+    kb = FakeKb(lighting={**LIGHT, "brightness": 0})
+    ws, kb, _, _ = make(tmp_path, kb=kb, screen=FakeScreen(), clock=clock)
+    status = ws.tick()
+    assert status["state"] == "sleeping" and status["screen_dark"]
+    assert kb.lighting["brightness"] == 0 and kb.lighting["effect"] == LIGHT["effect"]
+    ws.note_activity("button")
+    ws.tick()
+    assert kb.lighting == LIGHT and not legacy_path.exists()
+
+
 def test_crash_recovery_drops_snapshot_if_lighting_changed(tmp_path):
     ws, kb, screen, clock = make(tmp_path)
     sleep_now(ws, clock)
-    kb.lighting = {**LIGHT, "brightness": 120}  # user turned lights back on by hand
+    kb.lighting = {**LIGHT, "effect": 2}  # user turned lights back on by hand
     clock.advance(3600)
     ws2, kb2, screen2, _ = make(tmp_path, kb=kb, screen=FakeScreen(), clock=clock)
     ws2.tick()
-    assert kb.lighting["brightness"] == 120
+    assert kb.lighting["effect"] == 2
     assert not (tmp_path / "wired_sleep_recovery.json").exists()
 
 
@@ -283,7 +301,8 @@ def test_recovery_file_contents(tmp_path):
     ws, kb, screen, clock = make(tmp_path)
     sleep_now(ws, clock)
     data = json.loads((tmp_path / "wired_sleep_recovery.json").read_text(encoding="utf-8"))
-    assert data["lighting"] == LIGHT and data["minutes"] == 1 and data["slept_at"] > 0
+    assert data["lighting"] == LIGHT and data["dark_field"] == "effect"
+    assert data["minutes"] == 1 and data["slept_at"] > 0
 
 
 def test_status_reports_proximity_unsupported(tmp_path):
@@ -323,15 +342,62 @@ def test_keyboard_control_temporary_dark_and_wake(tmp_path):
 
 
 def test_keyboard_control_wakes_legacy_brightness_zero_record(tmp_path):
-    """A recovery record written by v1.16.0 (brightness=0) still restores brightness cleanly."""
+    """A recovery record written by v1.16.0 (no dark_field, brightness=0) still restores cleanly."""
     fake = FakeVia()
     control = KeyboardControl(tmp_path, opener=lambda: via.Keyboard(fake, None, "wired", "A"))
     snapshot = control._sleep_state(via.Keyboard(fake, None, "wired", "A"))
+    snapshot.pop("dark_field", None)
     fake.light["brightness"] = 0
     wake = control.wired_sleep_wake(snapshot)
     assert wake["restored"] and not wake["manual"]
     assert fake.light["brightness"] == 255 and fake.light["effect"] == 43
     assert fake.saved == []
+    # Partial lighting edit against a legacy brightness=0 record still backfills real brightness.
+    fake.light["brightness"] = 0
+    out = control.set_lighting({"effect": 2}, sleep_record=snapshot)
+    assert out["effect"] == 2 and out["brightness"] == 255 and fake.saved == [3]
+
+
+@pytest.mark.parametrize("initial_effect", [43, 0])
+def test_manual_brightness_zero_not_mistaken_for_legacy_sleep(tmp_path, initial_effect):
+    """With a new effect=0 sleep record, manually setting brightness=0 must not be clobbered."""
+    fake = FakeVia()
+    fake.light["effect"] = initial_effect
+    fake.system[7] = 1
+    control = KeyboardControl(tmp_path, opener=lambda: via.Keyboard(fake, None, "wired", "A"))
+    seen = {}
+    control.wired_sleep_enter(lambda state: seen.update(state))
+    assert seen["dark_field"] == "effect"
+    # User restored effect (or stayed off) and manually lowered brightness to 0.
+    fake.light["effect"] = initial_effect
+    fake.light["brightness"] = 0
+    wake = control.wired_sleep_wake(seen)
+    assert not wake["restored"] and wake["manual"]
+    assert fake.light["brightness"] == 0 and fake.light["effect"] == initial_effect
+    # Editing hue under an effect-mode record must not overwrite the manual brightness=0.
+    out = control.set_lighting({"hue": 80}, sleep_record=seen)
+    assert out["hue"] == 80 and out["brightness"] == 0 and out["effect"] == initial_effect
+
+
+def test_wired_sleep_restores_uncataloged_effect_id(tmp_path):
+    """An effect ID outside via.EFFECTS (e.g. 1 or a vendor custom mode) still wakes and edits cleanly."""
+    fake = FakeVia()
+    fake.light["effect"] = 1
+    fake.system[7] = 1
+    control = KeyboardControl(tmp_path, opener=lambda: via.Keyboard(fake, None, "wired", "A"))
+    seen = {}
+    control.wired_sleep_enter(lambda state: seen.update(state))
+    assert fake.light["effect"] == 0
+    wake = control.wired_sleep_wake(seen)
+    assert wake["restored"] and not wake["manual"] and fake.light["effect"] == 1
+    assert fake.saved == []
+    # Editing brightness/hue while asleep also backfills the uncataloged effect without failing.
+    fake.light["effect"] = 0
+    out = control.set_lighting({"hue": 80}, sleep_record=seen)
+    assert out["effect"] == 1 and out["hue"] == 80
+    # Explicit unknown effect from user input is still rejected.
+    with pytest.raises(ValueError):
+        control.set_lighting({"effect": 99}, sleep_record=seen)
 
 
 @pytest.fixture
