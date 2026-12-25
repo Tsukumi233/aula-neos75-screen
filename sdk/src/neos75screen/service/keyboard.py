@@ -857,8 +857,11 @@ class KeyboardControl:
         def write(kb: via.Keyboard) -> dict:
             if sleep_record:
                 self._check_sleep_device(kb, sleep_record)
-                # VIA saves the entire lighting channel, even for an effect-only edit.
-                if allowed.get("brightness") is None and kb.lighting()["brightness"] == 0:
+                # VIA saves the entire lighting channel, even for a brightness/color-only edit.
+                cur = kb.lighting()
+                if allowed.get("effect") is None and cur["effect"] == 0:
+                    allowed["effect"] = sleep_record["lighting"]["effect"]
+                if allowed.get("brightness") is None and cur["brightness"] == 0:
                     allowed["brightness"] = sleep_record["lighting"]["brightness"]
             return kb.set_lighting(**allowed)
         return self._with(write)
@@ -898,41 +901,53 @@ class KeyboardControl:
         return self._with(read)
 
     def wired_sleep_enter(self, before_dark: Callable[[dict], None]) -> dict:
-        """Snapshot the lighting, let the caller persist it, then dim brightness to 0 temporarily.
+        """Snapshot the lighting, let the caller persist it, then set effect to 0 (off) temporarily.
 
+        Setting brightness to 0 only dims Neos75 RGB to its minimum level instead of turning LEDs
+        off completely; setting effect to 0 turns off the RGB matrix while leaving brightness intact.
         One VIA session, so the snapshot cannot go stale between read and write. `before_dark`
         receives {connection, minutes, device, lighting} and may raise to abort before any
         write. Returns the same dict plus the verified dark lighting."""
-        # The first backup must never see the temporary zero (e.g. enabled via CLI).
+        # The first backup must never see the temporary off state (e.g. enabled via CLI).
         self._backup_first()
 
         def enter(kb: via.Keyboard) -> dict:
             state = self._sleep_state(kb)
             before_dark(state)
-            dark = kb.set_lighting(brightness=0, save=False)
-            if dark["brightness"] != 0:
-                raise via.ViaError("键盘灯亮度未能临时设为 0")
+            dark = kb.set_lighting(effect=0, save=False)
+            if dark["effect"] != 0:
+                raise via.ViaError("键盘灯效未能临时设为关闭")
             return {**state, "dark": dark}
         return self._with(enter)
 
     def wired_sleep_wake(self, record: dict) -> dict:
-        """Restore the snapshotted brightness unless the lighting was changed by hand meanwhile.
+        """Restore the snapshotted lighting unless it was changed by hand meanwhile.
 
-        Manual change = current brightness is not the 0 we wrote, or effect/speed/color differ
-        from the snapshot; then nothing is overwritten. Returns {restored, manual, lighting}."""
+        Manual change = current lighting matches neither our temporary effect=0 dark state
+        (nor a legacy v1.16.0 brightness=0 dark state); then nothing is overwritten.
+        Returns {restored, manual, lighting}."""
         def wake(kb: via.Keyboard) -> dict:
             self._check_sleep_device(kb, record)
             snapshot = record["lighting"]
             now = kb.lighting()
-            manual = now["brightness"] != 0 or any(
-                now[k] != snapshot.get(k) for k in ("effect", "speed", "hue", "saturation"))
-            if manual:
+            effect_dark = now["effect"] == 0 and all(
+                now[k] == snapshot.get(k) for k in ("brightness", "speed", "hue", "saturation"))
+            legacy_brightness_dark = now["brightness"] == 0 and all(
+                now[k] == snapshot.get(k) for k in ("effect", "speed", "hue", "saturation"))
+            if not effect_dark and not legacy_brightness_dark:
                 return {"restored": False, "manual": True, "lighting": now, "connection": kb.connection}
-            target = int(snapshot.get("brightness") or 0)
-            if target:
-                now = kb.set_lighting(brightness=target, save=False)
-                if now["brightness"] != target:
-                    raise via.ViaError("键盘灯亮度未能恢复")
+            if effect_dark:
+                target = int(snapshot.get("effect") or 0)
+                if target:
+                    now = kb.set_lighting(effect=target, save=False)
+                    if now["effect"] != target:
+                        raise via.ViaError("键盘灯效未能恢复")
+            else:
+                target = int(snapshot.get("brightness") or 0)
+                if target:
+                    now = kb.set_lighting(brightness=target, save=False)
+                    if now["brightness"] != target:
+                        raise via.ViaError("键盘灯亮度未能恢复")
             return {"restored": True, "manual": False, "lighting": now, "connection": kb.connection}
         return self._with(wake)
 

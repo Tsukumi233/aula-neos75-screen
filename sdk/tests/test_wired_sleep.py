@@ -307,17 +307,30 @@ def test_wired_device_matches_only_wired_vid_pid():
 
 
 def test_keyboard_control_temporary_dark_and_wake(tmp_path):
-    """KeyboardControl port against FakeVia: brightness 0 with save=False (no flash save)."""
+    """KeyboardControl port against FakeVia: effect 0 with save=False (brightness untouched, no flash save)."""
     fake = FakeVia()
     fake.system[7] = 5
     control = KeyboardControl(tmp_path, opener=lambda: via.Keyboard(fake, None, "wired"))
     seen = {}
     result = control.wired_sleep_enter(lambda state: seen.update(state))
     assert seen["minutes"] == 5 and seen["connection"] == "wired"
-    assert result["dark"]["brightness"] == 0 and fake.light["brightness"] == 0
+    assert result["dark"]["effect"] == 0 and fake.light["effect"] == 0
+    assert result["dark"]["brightness"] == 255 and fake.light["brightness"] == 255
     assert fake.saved == []  # save=False: nothing written to keyboard flash
     wake = control.wired_sleep_wake(seen)
-    assert wake["restored"] and fake.light["brightness"] == 255
+    assert wake["restored"] and fake.light["effect"] == 43 and fake.light["brightness"] == 255
+    assert fake.saved == []
+
+
+def test_keyboard_control_wakes_legacy_brightness_zero_record(tmp_path):
+    """A recovery record written by v1.16.0 (brightness=0) still restores brightness cleanly."""
+    fake = FakeVia()
+    control = KeyboardControl(tmp_path, opener=lambda: via.Keyboard(fake, None, "wired", "A"))
+    snapshot = control._sleep_state(via.Keyboard(fake, None, "wired", "A"))
+    fake.light["brightness"] = 0
+    wake = control.wired_sleep_wake(snapshot)
+    assert wake["restored"] and not wake["manual"]
+    assert fake.light["brightness"] == 255 and fake.light["effect"] == 43
     assert fake.saved == []
 
 
@@ -378,23 +391,23 @@ def keyboard(tmp_path):
     engine.kb = KeyboardControl(tmp_path, opener=lambda: via.Keyboard(device, None, "wired", "A"))
     engine.wired_sleep, _, _, clock = make(tmp_path, kb=engine.kb)
     sleep_now(engine.wired_sleep, clock)
-    assert device.light["brightness"] == 0
+    assert device.light["effect"] == 0 and device.light["brightness"] == 255
     return engine, device, clock
 
 
-@pytest.mark.parametrize("change, expected", [({"effect": 2}, 255), ({"hue": 80}, 255),
-                                               ({"brightness": 0}, 0), ({"brightness": 111}, 111)])
-def test_manual_light_edit_saves_real_brightness(keyboard, change, expected):
+@pytest.mark.parametrize("change, expected_effect", [({"brightness": 111}, 43), ({"hue": 80}, 43),
+                                                     ({"effect": 0}, 0), ({"effect": 2}, 2)])
+def test_manual_light_edit_saves_real_effect(keyboard, change, expected_effect):
     engine, device, _ = keyboard
     saved = []
-    device.save_custom_menu = lambda channel: saved.append(device.light["brightness"])
+    device.save_custom_menu = lambda channel: saved.append(device.light["effect"])
     engine.kb.state()
     backup = json.loads(engine.kb.backup_path.read_text(encoding="utf-8"))
-    assert backup["lighting"]["brightness"] == 255
+    assert backup["lighting"]["effect"] == 43 and backup["lighting"]["brightness"] == 255
     engine.set_keyboard_lighting(change)
     engine.wired_sleep.note_activity()
     engine.wired_sleep.tick()
-    assert saved == [expected] and device.light["brightness"] == expected
+    assert saved == [expected_effect] and device.light["effect"] == expected_effect
 
 
 def test_failed_edit_and_restore_keep_journal(keyboard):
@@ -406,7 +419,7 @@ def test_failed_edit_and_restore_keep_journal(keyboard):
         engine.restore_keyboard_backup()
     engine.wired_sleep.note_activity()
     engine.wired_sleep.tick()
-    assert device.light["brightness"] == 255
+    assert device.light["effect"] == 43 and device.light["brightness"] == 255
 
 
 @pytest.mark.parametrize("restart", [False, True])
@@ -416,18 +429,18 @@ def test_recovery_rejects_other_keyboard(keyboard, tmp_path, restart):
     ws.set_connection("unknown")
     ws.tick()
     other = FakeVia()
-    other.light["brightness"] = 0
+    other.light["effect"] = 0
     engine.kb._opener = lambda: via.Keyboard(other, None, "wired", "B")
     if restart:
         clock.advance(120)
         ws, *_ = make(tmp_path, kb=engine.kb, clock=clock)
     ws.set_connection("wired")
     assert ws.tick()["state"] == "degraded"
-    assert other.light["brightness"] == 0 and ws._recovery_path.exists()
+    assert other.light["effect"] == 0 and ws._recovery_path.exists()
     engine.kb._opener = lambda: via.Keyboard(original, None, "wired", "A")
     clock.advance(RETRY_S + 1)
     ws.tick()
-    assert original.light["brightness"] == 255 and not ws._recovery_path.exists()
+    assert original.light["effect"] == 43 and not ws._recovery_path.exists()
 
 
 @pytest.mark.parametrize("during_read", [True, False])

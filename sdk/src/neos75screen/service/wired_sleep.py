@@ -301,8 +301,9 @@ class WiredSleep:
                 if seq == 0 and self._wall() - record["slept_at"] >= record["minutes"] * 60:
                     state = self._kb.wired_sleep_inspect(record)
                     self.set_minutes(state.get("minutes"))
-                    dark = {**record["lighting"], "brightness": 0}
-                    if (state["connection"] == "wired" and state["lighting"] == dark and self.minutes
+                    dark = {**record["lighting"], "effect": 0}
+                    legacy_dark = {**record["lighting"], "brightness": 0}
+                    if (state["connection"] == "wired" and state["lighting"] in (dark, legacy_dark) and self.minutes
                             and self._wall() - record["slept_at"] >= self.minutes * 60):
                         self._begin_sleep(now, seq)
                         return
