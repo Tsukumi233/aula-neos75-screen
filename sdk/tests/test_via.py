@@ -130,6 +130,9 @@ def test_writes(fake: FakeApi) -> None:
     assert light["effect"] == 2 and light["brightness"] == 255 and light["hue"] == 10 and fake.saved == [3]
     with pytest.raises(ValueError):
         kb.set_lighting(effect=99)
+    assert kb.set_lighting(effect=1, save=False, allow_unknown_effect=True)["effect"] == 1
+    with pytest.raises(ValueError):
+        kb.set_lighting(effect=256, save=False, allow_unknown_effect=True)
     assert kb.set_system(5, 1) == 1
     with pytest.raises(ValueError):
         kb.set_system(5, 7)

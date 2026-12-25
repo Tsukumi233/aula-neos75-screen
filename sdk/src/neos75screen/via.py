@@ -487,12 +487,17 @@ class Keyboard:
             return self.encoder(layer, index, clockwise)
 
     def set_lighting(self, brightness: int | None = None, effect: int | None = None, speed: int | None = None,
-                     hue: int | None = None, saturation: int | None = None, save: bool = True) -> dict:
+                     hue: int | None = None, saturation: int | None = None, save: bool = True,
+                     allow_unknown_effect: bool = False) -> dict:
         def byte(v: int) -> int:
             return max(0, min(255, int(v)))
         with self._lock:
             if effect is not None:
-                if effect not in EFFECTS:
+                effect = int(effect)
+                if allow_unknown_effect:
+                    if not 0 <= effect <= 255:
+                        raise ValueError(f"effect out of range: {effect}")
+                elif effect not in EFFECTS:
                     raise ValueError(f"unknown effect {effect}")
                 self.api.set_rgb_matrix_effect(effect)
             if brightness is not None:

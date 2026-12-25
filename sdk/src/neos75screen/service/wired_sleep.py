@@ -301,7 +301,8 @@ class WiredSleep:
                 if seq == 0 and self._wall() - record["slept_at"] >= record["minutes"] * 60:
                     state = self._kb.wired_sleep_inspect(record)
                     self.set_minutes(state.get("minutes"))
-                    dark = {**record["lighting"], "brightness": 0}
+                    dark_field = record.get("dark_field", "brightness")
+                    dark = {**record["lighting"], dark_field: 0}
                     if (state["connection"] == "wired" and state["lighting"] == dark and self.minutes
                             and self._wall() - record["slept_at"] >= self.minutes * 60):
                         self._begin_sleep(now, seq)
@@ -319,7 +320,9 @@ class WiredSleep:
     def _load_recovery(self) -> dict | None:
         try:
             data = json.loads(self._recovery_path.read_text(encoding="utf-8"))
+            dark_field = data.get("dark_field", "brightness")
             if (data["version"] == 2 and isinstance(data["device"], str) and data["device"]
+                    and dark_field in ("effect", "brightness")
                     and type(data["minutes"]) is int and 1 <= data["minutes"] <= 60
                     and isinstance(data["slept_at"], (int, float))
                     and all(type(data["lighting"][k]) is int and 0 <= data["lighting"][k] <= 255
@@ -333,8 +336,11 @@ class WiredSleep:
         return None
 
     def _persist_recovery(self, state: dict) -> None:
+        dark_field = state.get("dark_field", "effect")
+        if dark_field not in ("effect", "brightness"):
+            dark_field = "effect"
         data = {"version": 2, "device": state["device"], "lighting": dict(state["lighting"]),
-                "minutes": self.minutes, "slept_at": self._wall()}
+                "dark_field": dark_field, "minutes": self.minutes, "slept_at": self._wall()}
         self._recovery_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._recovery_path.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as stream:

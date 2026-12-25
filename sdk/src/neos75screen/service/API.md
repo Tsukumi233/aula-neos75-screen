@@ -89,7 +89,7 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 `settings.wired_sleep_enabled` 默认为 `false`。开启后，桌面端在有线连接时按键盘的「休眠时间」（VIA item 7）
 关闭键盘灯，按键或操作旋钮即可唤醒。鼠标、锁屏和媒体播放不影响计时。支持实时背光的自定义页面会同时息屏。
 无线休眠仍由键盘固件执行。**有线暂不支持感应唤醒**，感应开关（item 9）只对无线生效。
-macOS 需授予输入监控权限。活动感知中断时，服务会尝试恢复灯光并暂停计时。待恢复的亮度记录保存在
+macOS 需授予输入监控权限。活动感知中断时，服务会尝试恢复灯光并暂停计时。待恢复的灯光记录保存在
 `wired_sleep_recovery.json`，即使功能已关闭，服务也会在键盘重连后核对设备并重试。详见 `status.wired_sleep` 与 `wired_sleep` 事件。
 
 `settings.skip_stock_pages` 默认为 `false`。可用 `neos75ctl settings skip_stock_pages=true --json` 开启，修改时会重启正在运行的实时显示。
