@@ -13,7 +13,8 @@
       "neos/neos_nixie.html",
       "widgets/hifi_clock.html",
       "widgets/retro_clock.html",
-      "neos/neos_pomodoro.html"
+      "neos/neos_pomodoro.html",
+      "neos/neos_eva_limit.html"
     ]
   },
   {

@@ -524,7 +524,10 @@ def test_distribution_includes_independent_library_and_sdk_state(app, tmp_path, 
     svc, api = app()
     standalone = list(distribution.library_pages(resources))
     assert len(standalone) == 9
-    assert len(library.widgets()) == 39
+    assert len(library.widgets()) == 40
+    eva, = library.resolve(["neos_eva_limit"])
+    assert svc.engine.registry.owner(eva.path) == "screen-clock"
+    assert "clock" in svc.engine.registry.resolve(eva).frame_topics
     player, = library.resolve(["neos_hifi_lyrics"])
     assert svc.engine.registry.owner(player.path) == "screen-media"
     plan = svc.engine.registry.resolve(player)

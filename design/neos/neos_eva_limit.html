@@ -12,11 +12,11 @@
 <meta name="neos75:title" content="EVA · 活動限界">
 <meta name="neos75:description" content="装甲数码时钟与倒计时。开始后切到内部电源，最后 7 秒进入红色警戒。">
 <meta name="neos75:category" content="clock">
-<meta name="neos75:credits" content='[{"label":"视觉参考","text":"Salieri4869 / EVA-UI-Pannel","url":"https://github.com/Salieri4869/EVA-UI-Pannel"},{"label":"原界面作者","text":"Salieri4869（Gitee: AmadeusC204）","url":"https://github.com/Salieri4869"}]'>
+<meta name="neos75:credits" content='[{"label":"页面提供","text":"社区用户 Bann-DEV","url":"https://github.com/Bann-DEV"},{"label":"视觉参考","text":"Salieri4869 / EVA-UI-Pannel","url":"https://github.com/Salieri4869/EVA-UI-Pannel"},{"label":"原界面作者","text":"Salieri4869（Gitee: AmadeusC204）","url":"https://github.com/Salieri4869"}]'>
 <meta name="neos75:options" content='[
   {"key":"theme","type":"select","label":"装甲配色","quick":true,"default":"eoe","choices":[["eoe","EOE 琥珀"],["roe","ROE 绯红"],["unit05","EVA-05 熔金"],["field","A.T. 紫焰"]]},
   {"key":"view","type":"select","label":"默认画面","default":"24","choices":[["24","24 小时制"],["12","12 小时制"],["timer","倒计时"]]},
-  {"key":"minutes","type":"number","label":"倒计时分钟数（1–99）","default":"5"},
+  {"key":"minutes","type":"number","label":"倒计时分钟数（0–99）","default":"5"},
   {"key":"seconds","type":"number","label":"附加秒数（0–59）","default":"0"},
   {"key":"warning","type":"bool","label":"最后 7 秒切换红色警戒","on":"1","off":"0","default":true}
 ]'>
@@ -89,7 +89,7 @@ text{fill:var(--ink);font-weight:700}
 #nicks,#indexMarks,#feet{shape-rendering:crispEdges}
 </style>
 </head>
-<body data-live-options data-knob-input data-status="off" data-pill="off" data-max-fps="12" data-quality="88">
+<body data-requires="clock.time@1" data-optional="keyboard.status@1" data-preview-fields="" data-live-options data-knob-input data-status="off" data-pill="off" data-max-fps="12" data-quality="88">
 <svg id="hud" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" data-theme="eoe" role="group" aria-label="EVA 装甲时钟和倒计时">
 <defs>
   <linearGradient id="classic" x1=".72" y1="-.08" x2=".18" y2="1">
@@ -263,7 +263,7 @@ text{fill:var(--ink);font-weight:700}
   // The host supplies wall time in ms. A wall-clock deadline avoids drift on
   // slow USB frames and keeps counting while another page is visible.
   let prefs, theme, mode, hours12, duration, warn, left, until, state;
-  let host = false, localTick, level = null, charging = false;
+  let host = false, localTick, lastNow = null, level = null, charging = false;
   const getNumber = (value,fallback,lo,hi) =>
     value===undefined || value==="" || !Number.isFinite(+value) ? fallback : clamp(Math.round(+value),lo,hi);
   function reset() { state="ready"; until=0; left=duration; }
@@ -275,11 +275,11 @@ text{fill:var(--ink);font-weight:700}
       hours12 = next.view==="12";
       mode = next.view==="timer" ? "timer" : "clock";
     }
-    const minutes = getNumber(next.minutes,5,1,99);
+    const minutes = getNumber(next.minutes,5,0,99);
     const seconds = getNumber(next.seconds,0,0,59);
-    const span = (60*minutes+seconds)*1000;
+    const span = (minutes || seconds ? 60*minutes+seconds : 300)*1000;
     if (duration !== span) { duration=span; reset(); }
-    warn = !["0","off","false"].includes(String(next.warning));
+    warn = !["0","off","false"].includes(String(next.warning).trim().toLowerCase());
     prefs = {...next};
   }
   function sync(now) {
@@ -344,13 +344,14 @@ text{fill:var(--ink);font-weight:700}
     set("progress","width", Math.round(334*amount));
     set("clock","aria-label",string.slice(0,2)+":"+string.slice(2,4)+(timer?".":":")+string.slice(4));
   }
-  window.neos75SetOptions = opts => { configure(opts); paint(Date.now()); };
+  window.neos75SetOptions = opts => { configure(opts); paint(lastNow ?? Date.now()); };
   window.neos75Update = (data={}) => {
     if (!host) { host=true; clearTimeout(localTick); }
     if (data.options) configure(data.options);
     if ("kb_battery" in data) level=data.kb_battery;
     if ("kb_charging" in data) charging=data.kb_charging;
     const now=Number.isFinite(data.now)?data.now:Date.now();
+    lastNow=now;
     if (data.frame?.active) {
       for(const event of data.frame.actions||[]) act(event.action,now);
       const gestures={press:"view",cw:"skin",ccw:"back",hold_cw:"skin",hold_ccw:"reset"};
@@ -377,7 +378,7 @@ text{fill:var(--ink);font-weight:700}
   document.addEventListener("keydown",e=>{
     if(e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
     const shortcuts={" ":"toggle",Enter:"toggle",r:"reset",t:"view",h:"format",ArrowRight:"skin",ArrowLeft:"back"};
-    const command = (e.key==="Enter" || e.key===" ") && e.target.dataset?.act || shortcuts[e.key];
+    const command = (e.key==="Enter" || e.key===" ") && e.target.dataset?.act || shortcuts[e.key] || shortcuts[e.key.toLowerCase()];
     if(command) { e.preventDefault(); manual(command); }
   });
   configure(Object.fromEntries(new URLSearchParams(location.search)));
