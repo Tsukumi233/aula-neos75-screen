@@ -73,6 +73,7 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
 | `neos_cassette` | whole screen, no pill | 显示封面与封面取色默认都开启。`cover=0` 隐藏贴纸，`tint=0` 保留原色，两项可以组合 |
 | `neos_cover` | whole screen, page pill | 默认封面流，可切换大封套或黑胶唱盘（`style=coverflow\|stage\|platter`）。订阅 `media_history` 展示最近播放历史封面；大封套播放时显示 16 段迷你频谱 |
 | `neos_pomodoro` | whole screen, page pill | 专注计时（默认待开始，后台持久化 `timer` 数据源），支持 25/5/15 分钟周期、预览控制栏与硬件屏幕控制键，可选自动联动状态灯牌 |
+| `neos_eva_limit` | whole screen, no pill | EVA · 活動限界装甲数码时钟与倒计时（社区用户 Bann-DEV 贡献），支持 12/24 小时制、0–99 分钟倒计时、四套配色与最后 7 秒红色警戒 |
 | `neos_vu` | whole screen | 左右声道输出峰值（dBFS）与 24 段频谱。`spec=0` 隐藏频谱，仍需采集系统音频 |
 | `neos_worldclock` | whole screen, page pill | 四城或双城（`layout=dual`），可选 12 小时制（`h12=1`） |
 | `neos_onair` | whole screen | 无边框玻璃状态灯牌（`mode=onair\|meeting\|focus\|away`，`sub` 自定义附言），支持预览控制栏 / 屏幕控制键切档与 `PUT /api/widget/feeds/status` 临时推送覆盖 |

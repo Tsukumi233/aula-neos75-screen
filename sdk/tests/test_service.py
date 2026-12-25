@@ -1285,6 +1285,68 @@ def test_pipboy_controls_and_mascot_offline(tmp_path: Path) -> None:
 
 
 @browser
+def test_eva_limit_controls_and_countdown_offline() -> None:
+    info = next(w for w in catalog.widgets() if w["name"] == "neos_eva_limit")
+    assert info["group"] == "neos"
+    assert info["category"] == "clock"
+    assert [v["options"]["theme"] for v in info["variants"]] == ["eoe", "roe", "unit05", "field"]
+    assert {a["id"]: a["triggers"] for a in info["actions"]} == {
+        "toggle": ["screen:primary"], "reset": ["screen:secondary"],
+        "view": ["screen:next"], "skin": ["screen:prev"],
+    }
+    assert library.page_attributes(Path(info["path"])).get("data-preview-fields") == ""
+    t0 = 1798190933000  # 2026-12-25 17:28:53 local/UTC
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome, \
+            contextlib.closing(offline_tab(chrome, "neos_eva_limit")) as tab:
+        snap = """() => ({
+            theme: document.getElementById('hud').getAttribute('data-theme'),
+            alert: document.getElementById('hud').getAttribute('data-alert'),
+            jp: document.getElementById('jp').textContent,
+            marker: document.getElementById('marker').textContent,
+            aria: document.getElementById('clock').getAttribute('aria-label'),
+            charge: document.getElementById('charge').textContent,
+            bolt: document.getElementById('bolt').getAttribute('visibility'),
+            warnOn: document.getElementById('warning').classList.contains('on'),
+        })"""
+        # Inactive cache updates must not consume actions or knob gestures.
+        cdp.update_widget(tab, {"now": t0, "kb_battery": 86, "kb_charging": True,
+                                "frame": page_frame("cw", actions=[{"action": "toggle"}], active=False)})
+        s = tab.evaluate(snap)
+        assert s["theme"] == "eoe" and s["jp"] == "現在の時間は" and s["marker"] == "24H"
+        assert s["charge"] == "86%" and s["bolt"] == "visible" and s["alert"] == "no"
+
+        # Support sub-1-minute countdown (0m 10s), start via action, trigger last-7s alert, then finish.
+        tab.evaluate("o => neos75SetOptions(o)", {"view": "timer", "minutes": "0", "seconds": "10"})
+        assert tab.evaluate(snap)["aria"] == "00:10.00"
+        cdp.update_widget(tab, {"now": t0, "kb_battery": None, "kb_charging": False,
+                                "frame": page_frame(actions=[{"action": "toggle"}])})
+        cdp.update_widget(tab, {"now": t0 + 4500, "frame": page_frame()})
+        s = tab.evaluate(snap)
+        assert s["jp"] == "活動限界まで" and s["aria"] == "00:05.50"
+        assert s["alert"] == "yes" and s["warnOn"] is True and s["charge"] == "--%" and s["bolt"] == "hidden"
+
+        # Live option edit preserves running countdown and deterministic lastNow; warning=FALSE disables alert.
+        tab.evaluate("o => neos75SetOptions(o)", {"view": "timer", "minutes": "0", "seconds": "10", "warning": "FALSE", "theme": "roe"})
+        s = tab.evaluate(snap)
+        assert s["theme"] == "roe" and s["alert"] == "no" and s["aria"] == "00:05.50"
+
+        # Reach 00:00.00 ended state, then cycle skin / view / reset via actions & knob gestures.
+        cdp.update_widget(tab, {"now": t0 + 12000, "frame": page_frame()})
+        s = tab.evaluate(snap)
+        assert s["aria"] == "00:00.00" and s["marker"] == "終了"
+        cdp.update_widget(tab, {"now": t0 + 12000, "frame": page_frame("cw", "press")})
+        s = tab.evaluate(snap)
+        assert s["theme"] == "unit05" and s["jp"] == "現在の時間は"
+        cdp.update_widget(tab, {"now": t0 + 12000, "frame": page_frame("hold_ccw")})
+        s = tab.evaluate(snap)
+        assert s["jp"] == "活動限界まで" and s["aria"] == "00:10.00" and s["marker"] == "あと"
+
+        # 0m 0s falls back safely to 5m instead of 0 duration.
+        tab.evaluate("o => neos75SetOptions(o)", {"view": "timer", "minutes": "0", "seconds": "0"})
+        assert tab.evaluate(snap)["aria"] == "05:00.00"
+
+
+@browser
 def test_onair_and_audio_variants_offline() -> None:
     with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
         with contextlib.closing(offline_tab(chrome, "neos_onair")) as tab:
@@ -1846,6 +1908,7 @@ def test_builtin_geometry_and_media_states_offline() -> None:
         "neos_hifi_lyrics": "#title,#artist,.spec,.vmeter,.lrc-prev,.lrc-now",
         "neos_cover": "#art-frame,#title,#artist,#state,#track,#mini-spec",
         "neos_pomodoro": "#dial,#digits,#round,#phase,#marks",
+        "neos_eva_limit": "#hud,#face,#clock,#indicator,#internal,#external,#gears,#warning,#date,#day,#charge",
         "neos_vu": ".meter,.pivot,#analyzer",
         "neos_worldclock": "#cities,.city,.ribbon,time",
         "neos_onair": "#glass,#sign,#caption",
@@ -2907,6 +2970,7 @@ def test_builtin_widget_credits_cover_msh_coolmanman_and_third_party() -> None:
         "neos_nixie": ("K Rajtilak", "https://github.com/rajtilak-2020/nixie-tube-clock"),
         "retro_clock": ("K Rajtilak", "https://github.com/rajtilak-2020/nixie-tube-clock"),
         "hifi_player": ("Jordan Eldredge", "https://github.com/captbaritone/webamp"),
+        "neos_eva_limit": ("Salieri4869", "https://github.com/Salieri4869/EVA-UI-Pannel"),
     }
 
     for name in msh_pages:
