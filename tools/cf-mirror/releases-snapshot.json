@@ -1,11 +1,196 @@
 [
   {
+    "tag_name": "v1.17.0",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-25T13:17:44Z",
+    "body": "### 页面库新增「EVA · 活動限界」时钟与倒计时\r\n\r\n- 在页面库「时钟天气」分类中新增 **EVA · 活動限界**（`neos_eva_limit`），纯矢量装甲数码面板，支持 12/24 小时时钟、0–99 分钟倒计时（含 1 分钟内短倒计时）、4 套配色（EOE 琥珀 / ROE 绯红 / EVA-05 熔金 / A.T. 紫焰）与最后 7 秒红色警戒。\r\n- 支持桌面端实时选项热更新、屏幕控制动作（`开始 / 暂停`、`重置计时`、`时钟 / 计时`、`换肤`）以及交给当前页面的旋钮手势，直接用浏览器打开 HTML 也可交互预览。\r\n\r\n感谢 [@Bann-DEV](https://github.com/Bann-DEV) 提交 [PR #7](https://github.com/Tsukumi233/aula-neos75-screen/pull/7)，视觉灵感致谢 [Salieri4869 / EVA-UI-Pannel](https://github.com/Salieri4869/EVA-UI-Pannel)。\r\n\r\n本次只需更新桌面应用，无需重刷屏幕固件。\r\n",
+    "assets": [
+      {
+        "name": "latest.yml",
+        "size": 541
+      },
+      {
+        "name": "Neos75Screen-1.17.0-arm64.dmg",
+        "size": 173614940
+      },
+      {
+        "name": "Neos75Screen-1.17.0-arm64.zip",
+        "size": 169518771
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-arm64-art.n75",
+        "size": 13695817
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-arm64-desktop.n75",
+        "size": 9228851
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-arm64-files.n75",
+        "size": 9602112
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-arm64-firmware.n75",
+        "size": 224611
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-arm64-modules.txt",
+        "size": 2689
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-arm64-native.n75",
+        "size": 231381
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-arm64-pages.n75",
+        "size": 582143
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-arm64-runtime.n75",
+        "size": 32091653
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-arm64-service.n75",
+        "size": 492597
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-x64-art.n75",
+        "size": 13695817
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-x64-desktop.n75",
+        "size": 9228851
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-x64-files.n75",
+        "size": 9600738
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-x64-firmware.n75",
+        "size": 224611
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-x64-modules.txt",
+        "size": 2687
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-x64-native.n75",
+        "size": 242401
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-x64-pages.n75",
+        "size": 582143
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-x64-runtime.n75",
+        "size": 33037030
+      },
+      {
+        "name": "Neos75Screen-1.17.0-darwin-x64-service.n75",
+        "size": 492599
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-arm64-art.n75",
+        "size": 13695817
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-arm64-desktop.n75",
+        "size": 9228849
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-arm64-files.n75",
+        "size": 9518931
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-arm64-firmware.n75",
+        "size": 298139
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-arm64-modules.txt",
+        "size": 2361
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-arm64-pages.n75",
+        "size": 582143
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-arm64-runtime.n75",
+        "size": 15569073
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-arm64-service.n75",
+        "size": 491205
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-x64-art.n75",
+        "size": 13695817
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-x64-desktop.n75",
+        "size": 9228848
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-x64-files.n75",
+        "size": 9519598
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-x64-firmware.n75",
+        "size": 224706
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-x64-modules.txt",
+        "size": 2359
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-x64-pages.n75",
+        "size": 582143
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-x64-runtime.n75",
+        "size": 21001007
+      },
+      {
+        "name": "Neos75Screen-1.17.0-win32-x64-service.n75",
+        "size": 491205
+      },
+      {
+        "name": "Neos75Screen-1.17.0-x64.dmg",
+        "size": 181551195
+      },
+      {
+        "name": "Neos75Screen-1.17.0-x64.zip",
+        "size": 177428275
+      },
+      {
+        "name": "Neos75Screen-Setup-1.17.0-arm64.exe",
+        "size": 141710955
+      },
+      {
+        "name": "Neos75Screen-Setup-1.17.0-arm64.exe.blockmap",
+        "size": 148676
+      },
+      {
+        "name": "Neos75Screen-Setup-1.17.0-x64.exe",
+        "size": 150355174
+      },
+      {
+        "name": "Neos75Screen-Setup-1.17.0-x64.exe.blockmap",
+        "size": 157664
+      }
+    ]
+  },
+  {
     "tag_name": "v1.16.0",
     "draft": false,
     "prerelease": false,
     "published_at": "2026-12-24T16:29:12Z",
     "body": "### 有线连接也能自动休眠\n\n- Windows 和 macOS 的「性能设置」新增「有线休眠由桌面端执行」，默认关闭。开启后保持应用运行，键盘闲置到设定的「休眠时间」就会关灯。支持实时背光的自定义页面也会一起息屏。\n- 按键或操作旋钮即可唤醒。移动鼠标、锁屏和播放媒体不影响计时。有线暂不支持感应唤醒，无线休眠仍由键盘管理。\n- macOS 需要输入监控权限。无法检测键盘活动时，应用会暂停自动休眠。退出或重连时会尝试恢复原亮度，并保留手动修改的灯光设置。\n\n感谢 [@coolcoolmanman-design](https://github.com/coolcoolmanman-design) 提交 [PR #6](https://github.com/Tsukumi233/aula-neos75-screen/pull/6)。\n\n本次只需更新桌面应用，无需重刷屏幕固件。\n",
     "assets": [
+      {
+        "name": "latest.yml",
+        "size": 541
+      },
       {
         "name": "Neos75Screen-1.16.0-arm64.dmg",
         "size": 173595063
@@ -173,10 +358,6 @@
       {
         "name": "Neos75Screen-Setup-1.16.0-x64.exe.blockmap",
         "size": 157529
-      },
-      {
-        "name": "latest.yml",
-        "size": 541
       }
     ]
   },
@@ -187,6 +368,10 @@
     "published_at": "2026-12-23T05:13:41Z",
     "body": "### 修复小屏切页卡住的问题\n\n- 开启「跳过原厂页」后，如果小屏停在原厂页，转动旋钮或点击桌面端的切页按钮都能回到实时页面。\n- 推屏线程意外退出或页面渲染进程崩溃时，应用会自动重启推屏。页面脚本或截图卡住时，也会更快超时并恢复。\n\n感谢 [@coolcoolmanman-design](https://github.com/coolcoolmanman-design) 反馈 macOS 上的切页问题并提交 [PR #5](https://github.com/Tsukumi233/aula-neos75-screen/pull/5)。\n\n本次只需更新桌面应用，无需重刷屏幕固件。\n",
     "assets": [
+      {
+        "name": "latest.yml",
+        "size": 541
+      },
       {
         "name": "Neos75Screen-1.15.1-arm64.dmg",
         "size": 173576534
@@ -354,10 +539,6 @@
       {
         "name": "Neos75Screen-Setup-1.15.1-x64.exe.blockmap",
         "size": 157557
-      },
-      {
-        "name": "latest.yml",
-        "size": 541
       }
     ]
   },
@@ -368,6 +549,10 @@
     "published_at": "2026-12-22T09:12:45Z",
     "body": "### 页面库新增 6 张小屏页面\r\n\r\n- **Hi-Fi 播放器（歌词版）** 同屏显示双语歌词、24 段频谱和左右声道电平。可隐藏封面，也能让歌词提前或延后最多 0.3 秒。感谢社区用户「-」提供这张页面。\r\n- **旋钮街机** 可以玩贪吃蛇和打砖块，最高分保存在本机。**桌面电子宠** 可以投喂、抚摸，还会随打字节奏、专注计时和昼夜变化。\r\n- **提词器** 支持用旋钮调速、调整进度和暂停滚稿。**视觉节拍器** 用摆针和灯珠显示强弱拍，速度可调至 40–220 BPM。\r\n- **二维码卡包** 可离线生成访客 Wi-Fi 和公开名片二维码。内容会明文保存在本机，请勿填写敏感信息。\r\n\r\n### 插件管理与页面存档\r\n\r\n- 内置插件按功能整合为 10 个。照片、视频、屏保、互动娱乐和桌面工具可直接从「屏幕页面」的页面库添加。歌词、播放历史和打字统计仍可单独开关。\r\n- SDK 统一管理页面存档和计时。提词器和节拍器切页时暂停，专注计时在电脑唤醒后按实际经过的时间恢复进度。\r\n- 新增构建状态灯、Home Assistant 面板和行情盯盘 3 个 Python 示例插件。安装并授权后，可配合快捷指令在切页后继续监控。\r\n\r\n本次只需更新桌面应用，无需重刷屏幕固件。\r\n",
     "assets": [
+      {
+        "name": "latest.yml",
+        "size": 541
+      },
       {
         "name": "Neos75Screen-1.15.0-arm64.dmg",
         "size": 173577413
@@ -535,10 +720,6 @@
       {
         "name": "Neos75Screen-Setup-1.15.0-x64.exe.blockmap",
         "size": 157577
-      },
-      {
-        "name": "latest.yml",
-        "size": 541
       }
     ]
   },
@@ -549,6 +730,10 @@
     "published_at": "2026-12-21T07:58:11Z",
     "body": "### 旋钮可以跳过原厂页\r\n\r\n- 在「屏幕页面 → 旋钮循环」开启「跳过原厂页」，旋钮就只在已选的实时页面之间循环。正转、反转都能首尾相接，只选一页时会停留在该页。\r\n- 开启后，小屏、桌面应用和 `neos75ctl pages` 都从 Page 1 开始编号。关闭后恢复从 Page 7 开始编号。停止实时显示或断开电脑后，键盘恢复原厂循环，离线 Page 5 的内容不变。\r\n- 这项功能需要屏幕固件支持旋钮接管。已使用 V6 的用户只需更新桌面应用，无需重刷固件。\r\n\r\n### 桌面界面统一使用 Liquid Glass\r\n\r\n- 移除「新文艺复兴」样式和标题栏的风格切换按钮。原有键盘配色会保留，仍可在窗口右上角切换四种配色。\r\n",
     "assets": [
+      {
+        "name": "latest.yml",
+        "size": 541
+      },
       {
         "name": "Neos75Screen-1.14.2-arm64.dmg",
         "size": 173785815
@@ -716,10 +901,6 @@
       {
         "name": "Neos75Screen-Setup-1.14.2-x64.exe.blockmap",
         "size": 157883
-      },
-      {
-        "name": "latest.yml",
-        "size": 541
       }
     ]
   },
@@ -912,6 +1093,10 @@
     "body": "### 两种界面风格，四种键盘配色\r\n\r\n- 在窗口右上角切换 Liquid Glass 和「新文艺复兴」，旁边就能选键盘配色。风格和配色分别保存，重启后沿用上次选择。\r\n- Liquid Glass 使用连续圆角，按下按钮时玻璃会轻微收缩，下沿泛起高光。「新文艺复兴」的按钮沿用键盘功能键的阳极氧化铝质感，按下时键面下沉，松手后回弹，选中的按键保持压低。\r\n- 两种风格共用同一把拟物键盘。功能键保留平整键面，字母键带有浅凹弧面，旋钮和圆形媒体键也更容易区分。开启系统的「减少动态效果」后，界面会减少位移和动画。\r\n\r\n本次只需更新桌面应用，无需重刷屏幕固件。\r\n",
     "assets": [
       {
+        "name": "latest.yml",
+        "size": 541
+      },
+      {
         "name": "Neos75Screen-1.14.0-arm64.dmg",
         "size": 173773402
       },
@@ -1078,10 +1263,6 @@
       {
         "name": "Neos75Screen-Setup-1.14.0-x64.exe.blockmap",
         "size": 157606
-      },
-      {
-        "name": "latest.yml",
-        "size": 541
       }
     ]
   },
@@ -1092,6 +1273,10 @@
     "published_at": "2026-12-20T06:51:39Z",
     "body": "### 屏幕固件新增「一键救砖」\r\n\r\n- 用过旧版驱动工具后，如果桌面软件和 Aula Hub 都找不到屏幕，请退出 Aula Hub，用 USB 数据线直连一把键盘，打开「屏幕固件」点击「一键救砖」。屏幕能正常启动就不会重刷。\r\n- Windows 移除 Zadig。应用按需请求管理员授权，为缺少驱动的升级接口安装系统自带的 WinUSB，或为误装驱动的正常屏幕恢复 USB 输入设备驱动。无需手动选设备，不会更换键盘或接收器驱动。\r\n- 如果屏幕持续停在升级模式，救砖会等待约 3 分钟，再核验原厂固件。写入前仍需确认，请全程保持供电。手动选择备份、还原原厂和恢复官方基准已收进「高级选项 → 救砖方式」。\r\n- 本次只需更新桌面应用，已正常使用 V6 的用户无需重刷固件。驱动切换已做模拟测试和 Windows 系统驱动枚举检查，尚未在故障实机上验证。\r\n",
     "assets": [
+      {
+        "name": "latest.yml",
+        "size": 541
+      },
       {
         "name": "Neos75Screen-1.13.0-arm64.dmg",
         "size": 173774007
@@ -1259,10 +1444,6 @@
       {
         "name": "Neos75Screen-Setup-1.13.0-x64.exe.blockmap",
         "size": 157465
-      },
-      {
-        "name": "latest.yml",
-        "size": 541
       }
     ]
   },
@@ -1273,6 +1454,10 @@
     "published_at": "2026-12-19T05:33:56Z",
     "body": "### 移除页面后停止播放和采集\r\n\r\n- 修复网络电台移出旋钮循环后仍继续播放的问题。「切页后继续播放」仍然有效。移除最后一个电台页面后，播放器会关闭，收藏和音量会保留。\r\n- 画中画页面移出循环后会停止采集，清空窗口选择和缓存画面。再次加入后需要手动开始投屏。\r\n\r\n### 插件按需运行\r\n\r\n- 已启用的 Python 插件仅在旋钮循环中的页面、正在显示的临时页或已启用的快捷指令需要时启动。多个页面可以共用服务，最后一个使用者退出后，应用会回收对应的后台进程。\r\n- 「按需待机」表示插件已启用，当前没有运行后台程序。只浏览页面库和插件预览不会启动它。\r\n\r\n在「应用设置 → 更新与关于」中检查更新即可。本次无需重刷屏幕固件。\r\n",
     "assets": [
+      {
+        "name": "latest.yml",
+        "size": 541
+      },
       {
         "name": "Neos75Screen-1.12.1-arm64.dmg",
         "size": 173761731
@@ -1440,10 +1625,6 @@
       {
         "name": "Neos75Screen-Setup-1.12.1-x64.exe.blockmap",
         "size": 163251
-      },
-      {
-        "name": "latest.yml",
-        "size": 541
       }
     ]
   },
@@ -1454,6 +1635,10 @@
     "published_at": "2026-12-18T17:42:02Z",
     "body": "### Breaking Change：快捷指令设置接口变更\r\n\r\n**使用本地 API 的脚本需要更新。** `PUT /api/settings` 不再接受 `automation.rules` 或顶层的 `standby`。请改用 `automation.shortcuts`，每条指令用 `trigger` 指定触发条件，用 `steps` 列出操作。写入 `shortcuts` 会替换整个列表，建议先用 `GET /api/settings` 读取当前配置，再修改并写回。详见[快捷指令接口示例](https://github.com/Tsukumi233/aula-neos75-screen/blob/v1.12.0/sdk/src/neos75screen/service/API.md#快捷指令)。\r\n\r\n只使用桌面应用的用户无需手动修改配置，升级时会自动迁移已有的智能联动规则和屏保设置。\r\n\r\n### 快捷指令\r\n\r\n- 在「屏幕页面 → 快捷指令」里，可以给一个触发条件搭配多个操作。例如，电脑空闲 5 分钟后显示屏保，再等 10 分钟关闭背光。拖动手柄即可调整操作顺序或指令优先级。\r\n- 在「指令精选」中可以直接选用常见场景，也可以编辑内置的「屏保与息屏」指令。\r\n\r\n### 页面与界面\r\n\r\n- 在页面库「系统与键盘」中新增 coolmanman 提供的 Pip-Boy 3000，可切换系统监控、时钟和音乐波形，支持三种配色。\r\n- 修复 Windows 和 macOS 上滚动条出现、切换键盘层、录入快捷键或录制宏时，旁边控件跟着移动的问题。小窗口里展开按键选择器时也减少了不必要的滚动。\r\n\r\n在「应用设置 → 更新与关于」中检查更新即可。本次无需重刷屏幕固件。\r\n",
     "assets": [
+      {
+        "name": "latest.yml",
+        "size": 541
+      },
       {
         "name": "Neos75Screen-1.12.0-arm64.dmg",
         "size": 173753949
@@ -1621,10 +1806,6 @@
       {
         "name": "Neos75Screen-Setup-1.12.0-x64.exe.blockmap",
         "size": 163210
-      },
-      {
-        "name": "latest.yml",
-        "size": 541
       }
     ]
   },
@@ -2189,7 +2370,7 @@
     "draft": false,
     "prerelease": false,
     "published_at": "2026-12-16T14:34:11Z",
-    "body": "### Page 5 离线图片与快速验证显示\n\n**修复 Page 5 写入后过早恢复实时显示的问题。只需更新桌面应用，无需重刷固件。**\n\n- 静图和动图传输结束后，应用会留出 3.5 秒让键盘加载 Page 5。进度到 99% 时请保持连接。等待期间若键盘断开或拒绝写入，应用会提示失败。\n- 如果传输完成后只有 Page 5 白屏，请先停止实时显示，拔下 USB 并关闭键盘。等小屏熄灭后再接回有线模式，转到 Page 5 查看。原图恢复后即可重新启动实时显示，无需重复写入。\n- 在自定义页面使用「快速验证显示」，应用会检查新画面的回执并持续观察 10 秒，期间保持当前显示会话。\n- 「屏幕固件」分开列出官方固件和补丁升级，支持查看设备历史、配套更新屏幕资源和按提示恢复。",
+    "body": "### Page 5 离线图片与快速验证显示\r\n\r\n**修复 Page 5 写入后过早恢复实时显示的问题。只需更新桌面应用，无需重刷固件。**\r\n\r\n- 静图和动图传输结束后，应用会留出 3.5 秒让键盘加载 Page 5。进度到 99% 时请保持连接。等待期间若键盘断开或拒绝写入，应用会提示失败。\r\n- 如果传输完成后只有 Page 5 白屏，请先停止实时显示，拔下 USB 并关闭键盘。等小屏熄灭后再接回有线模式，转到 Page 5 查看。原图恢复后即可重新启动实时显示，无需重复写入。\r\n- 在自定义页面使用「快速验证显示」，应用会检查新画面的回执并持续观察 10 秒，期间保持当前显示会话。\r\n- 「屏幕固件」分开列出官方固件和补丁升级，支持查看设备历史、配套更新屏幕资源和按提示恢复。\r\n",
     "assets": [
       {
         "name": "latest.yml",
@@ -2414,7 +2595,7 @@
     "draft": false,
     "prerelease": false,
     "published_at": "2026-12-13T17:39:09Z",
-    "body": "### 12 款全新内置屏幕页面与封面流\n\n- 新增**同步歌词**、**立体声 VU 表**、**逐时天气**、**世界时钟**、**月历与日程**、**会议状态**、**专注番茄钟**、**状态灯牌**、**AI 助手状态与用量**、**网络速率**、**键位速查**与**打字节奏**共 12 个内置页面（致谢社区用户 coolmanman 提供扩展页面灵感）。\n- **沉浸封面**默认切换为封面流样式，自动记录最近播放曲目与封面，切页或重启后仍可保留，可在「应用设置 → 页面数据源」调整保留时长或随时清空。\n- **状态灯牌**移除多余的内嵌虚拟边框；**键位速查**左右旋钮顺序与键盘实物保持一致。\n\n### 泛化数据源、后台状态与实体按键控屏\n\n- 引入统一的页面数据源与外部推送频道，并新增「应用设置 → 页面数据源」面板：\n  - **逐时天气**按城市拉取免费预报与未来 6 小时温度曲线，断网自动回退本地缓存；\n  - **日程日历**优先直接读取本机系统日历（Windows / macOS，无需手动导出），同时支持 ICS 订阅链接与本地 `.ics` 文件；\n  - **同步歌词**支持本地 `.lrc` 目录与公开双语歌词源；**会议状态**可读取系统默认麦克风静音、主音量与输出设备；**打字节奏**默认关闭，仅在手动开启后统计敲击频次，绝不记录键值或字符。\n- 支持后台持久化计时与通用页面状态存储，并遵循与界面一致的生命周期：页面移出旋钮循环后立即停止并转为离线，再次加入循环后恢复。\n- 新增 8 组「屏幕控制」通用动作槽（与媒体、灯光、系统操作平级），可在「按键映射」或「旋钮设置」中自由映射到任意按键或旋钮，并提供可一键应用与完整还原的 `Fn` 层空闲键位预设。\n\n### 桌面端整理与跨平台改进\n\n- 实时屏幕预览下方直接提供当前页面的自定义选项与控制按钮，鼠标悬停在控制按钮上即可查看已绑定的实体键位或旋钮手势。\n- 页面库按「音乐音频」「时钟天气」「系统与键盘」「效率状态」「图片视频」「我的页面」重新归类；按键映射新增跨层绑定搜索与两键直接互换；页面详情与「更新与关于」展示原版视觉设计师 MSH、社区灵感来源与开源改编致谢。\n- macOS 开启「关闭窗口时隐藏到托盘」后默认自动隐藏程序坞（Dock）图标，仅保留顶部菜单栏图标（可在设置中关闭）。\n\n本次更新无需重刷屏幕固件。\n",
+    "body": "### 12 款全新内置屏幕页面与封面流\r\n\r\n- 新增**同步歌词**、**立体声 VU 表**、**逐时天气**、**世界时钟**、**月历与日程**、**会议状态**、**专注番茄钟**、**状态灯牌**、**AI 助手状态与用量**、**网络速率**、**键位速查**与**打字节奏**共 12 个内置页面（致谢社区用户 coolmanman 提供扩展页面灵感）。\r\n- **沉浸封面**默认切换为封面流样式，自动记录最近播放曲目与封面，切页或重启后仍可保留，可在「应用设置 → 页面数据源」调整保留时长或随时清空。\r\n- **状态灯牌**移除多余的内嵌虚拟边框；**键位速查**左右旋钮顺序与键盘实物保持一致。\r\n\r\n### 泛化数据源、后台状态与实体按键控屏\r\n\r\n- 引入统一的页面数据源与外部推送频道，并新增「应用设置 → 页面数据源」面板：\r\n  - **逐时天气**按城市拉取免费预报与未来 6 小时温度曲线，断网自动回退本地缓存；\r\n  - **日程日历**优先直接读取本机系统日历（Windows / macOS，无需手动导出），同时支持 ICS 订阅链接与本地 `.ics` 文件；\r\n  - **同步歌词**支持本地 `.lrc` 目录与公开双语歌词源；**会议状态**可读取系统默认麦克风静音、主音量与输出设备；**打字节奏**默认关闭，仅在手动开启后统计敲击频次，绝不记录键值或字符。\r\n- 支持后台持久化计时与通用页面状态存储，并遵循与界面一致的生命周期：页面移出旋钮循环后立即停止并转为离线，再次加入循环后恢复。\r\n- 新增 8 组「屏幕控制」通用动作槽（与媒体、灯光、系统操作平级），可在「按键映射」或「旋钮设置」中自由映射到任意按键或旋钮，并提供可一键应用与完整还原的 `Fn` 层空闲键位预设。\r\n\r\n### 桌面端整理与跨平台改进\r\n\r\n- 实时屏幕预览下方直接提供当前页面的自定义选项与控制按钮，鼠标悬停在控制按钮上即可查看已绑定的实体键位或旋钮手势。\r\n- 页面库按「音乐音频」「时钟天气」「系统与键盘」「效率状态」「图片视频」「我的页面」重新归类；按键映射新增跨层绑定搜索与两键直接互换；页面详情与「更新与关于」展示原版视觉设计师 MSH、社区灵感来源与开源改编致谢。\r\n- macOS 开启「关闭窗口时隐藏到托盘」后默认自动隐藏程序坞（Dock）图标，仅保留顶部菜单栏图标（可在设置中关闭）。\r\n\r\n本次更新无需重刷屏幕固件。\r\n",
     "assets": [
       {
         "name": "latest.yml",
@@ -2451,534 +2632,6 @@
       {
         "name": "Neos75Screen-Setup-1.10.0-x64.exe.blockmap",
         "size": 155017
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.9.1",
-    "draft": false,
-    "prerelease": false,
-    "published_at": "2026-12-13T07:27:29Z",
-    "body": "### Windows 屏幕固件更新\n\n- 修复了第 3 步屏幕变白、键盘仍能打字时，应用可能误提示检查有线连接的问题。现在会同时查询 Windows 设备状态，等待屏幕进入升级模式的时间从 15 秒延长到 30 秒。\n- 检测到屏幕升级接口缺少驱动时，向导会提示安装 WinUSB。请只选择 USB ID 为 `5542 1000` 的屏幕升级设备，找不到时请取消。\n- 若等待超时，应用会说明尚未写入固件，并提供白屏排查入口。运行日志会记录设备连接变化和系统错误码。\n\n本次仅更新 Windows 桌面应用。已正常使用实时屏幕或已用测试版完成升级的用户无需重刷固件。\n",
-    "assets": [
-      {
-        "name": "latest.yml",
-        "size": 537
-      },
-      {
-        "name": "Neos75Screen-Setup-1.9.1-arm64.exe",
-        "size": 138516243
-      },
-      {
-        "name": "Neos75Screen-Setup-1.9.1-arm64.exe.blockmap",
-        "size": 145691
-      },
-      {
-        "name": "Neos75Screen-Setup-1.9.1-x64.exe",
-        "size": 147160532
-      },
-      {
-        "name": "Neos75Screen-Setup-1.9.1-x64.exe.blockmap",
-        "size": 153142
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.9.1-beta.1",
-    "draft": false,
-    "prerelease": true,
-    "published_at": "2026-12-13T06:29:20Z",
-    "body": "### Windows 测试版 · 屏幕固件更新第 3 步\n\n适合更新屏幕固件时遇到白屏、键盘仍能打字，却提示检查有线连接的用户。本次只更新桌面应用，已正常使用实时屏幕的用户无需重刷固件。\n\n- 将 Windows 等待屏幕升级接口的时间从 15 秒延长到 30 秒。即使刷写工具暂时看不到设备，应用也会查询 Windows 设备状态。\n- 检测到升级接口缺少驱动时，向导会提示安装 WinUSB。只选择 USB ID 为 `5542 1000` 的屏幕升级设备。找不到时请取消，切勿更换键盘或其他设备的驱动。\n- 等待升级接口超时时会明确提示尚未写入固件，并提供白屏排查入口。运行日志会记录设备出现、消失和系统错误码。\n\n**如何测试**　仅提供 Windows x64 和 ARM64 安装包。可在「应用设置 → 更新通道」选择「测试版」，也可以直接下载对应架构的安装包。若第 3 步仍超时，请附上「屏幕固件 → 查看运行日志」和白屏期间设备管理器中的硬件 ID、设备状态，分享前请遮挡用户名等个人信息。\n",
-    "assets": [
-      {
-        "name": "beta.yml",
-        "size": 565
-      },
-      {
-        "name": "latest.yml",
-        "size": 565
-      },
-      {
-        "name": "Neos75Screen-Setup-1.9.1-beta.1-arm64.exe",
-        "size": 138516251
-      },
-      {
-        "name": "Neos75Screen-Setup-1.9.1-beta.1-arm64.exe.blockmap",
-        "size": 145795
-      },
-      {
-        "name": "Neos75Screen-Setup-1.9.1-beta.1-x64.exe",
-        "size": 147160383
-      },
-      {
-        "name": "Neos75Screen-Setup-1.9.1-beta.1-x64.exe.blockmap",
-        "size": 153486
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.9.0",
-    "draft": false,
-    "prerelease": false,
-    "published_at": "2026-12-12T13:47:07Z",
-    "body": "### 桌面界面焕新\n\n- 屏幕实时预览和页面列表并排显示，调整旋钮翻页顺序时可以直接查看效果。页面库新增搜索，方便找到内置和自定义页面。\n- 键位和旋钮绑定支持先预览、确认后再写入键盘。重新整理了设置和编辑面板，保留四款键盘配色。\n- 首次使用默认加入磁带、Hi-Fi 播放器、正在播放、沉浸封面和 Hi-Fi 电平表五页。升级后保留已有页面和顺序。\n\n### 音乐页与动画\n\n- 磁带的带轴转动更平稳，内外圈透视和转向也做了调整。「显示封面」和「封面取色」可以独立开关，隐藏贴纸后仍可让磁带跟随封面配色。\n- 黑胶唱盘放大了唱片上的封面，去掉中心孔和右上角频谱。大封套样式仍保留频谱。\n- 网易云音乐优先显示系统提供的封面，再尝试获取高清版本。macOS 匹配本地缓存，Windows 从本地播放日志获取线索后通过 HTTPS 请求专辑图片。\n- HTML 页面默认根据渲染和传输耗时自动调整帧率，并识别画面变化区域，减少整屏重传。切出页面时保留最后确认的画面，切歌或封面变化后更新预览，减少翻回时短暂显示上一首歌封面的情况。\n- 自定义页面可以接收旋钮操作。页面声明支持后，在旋钮设置中把需要的手势交给当前页面即可，原有绑定不会自动改变。\n\n本次更新无需重刷屏幕固件。\n",
-    "assets": [
-      {
-        "name": "latest.yml",
-        "size": 537
-      },
-      {
-        "name": "Neos75Screen-1.9.0-arm64.dmg",
-        "size": 163557766
-      },
-      {
-        "name": "Neos75Screen-1.9.0-arm64.zip",
-        "size": 159389836
-      },
-      {
-        "name": "Neos75Screen-1.9.0-x64.dmg",
-        "size": 171510199
-      },
-      {
-        "name": "Neos75Screen-1.9.0-x64.zip",
-        "size": 167298912
-      },
-      {
-        "name": "Neos75Screen-Setup-1.9.0-arm64.exe",
-        "size": 138514566
-      },
-      {
-        "name": "Neos75Screen-Setup-1.9.0-arm64.exe.blockmap",
-        "size": 145717
-      },
-      {
-        "name": "Neos75Screen-Setup-1.9.0-x64.exe",
-        "size": 147158740
-      },
-      {
-        "name": "Neos75Screen-Setup-1.9.0-x64.exe.blockmap",
-        "size": 153087
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.8.3",
-    "draft": false,
-    "prerelease": false,
-    "published_at": "2026-12-12T10:10:49Z",
-    "body": "### 音乐页支持专辑封面，旋钮可切换页面样式\n\n- **正在播放**默认展示半出黑胶。唱片上的小封面随播放旋转，暂停时定格。也可以换成精装方封或原版布局。\n- 新增**沉浸封面**，可在大封套和黑胶唱盘之间切换。背景跟随封面变色，右上角显示实时频谱。\n- **Hi-Fi 播放器**在左侧圆环的位置显示封面，保留右侧完整频谱。**磁带**新增封面贴纸，色带和带轴可随封面配色。播放器没有提供封面时，原有三个音乐页会自动恢复原版布局。\n- 在桌面端的屏幕预览下方切换样式，也可以给旋钮绑定「切换当前页样式」。自定义页面支持声明样式预设。\n- 支持从 Windows 系统媒体会话、macOS 系统媒体信息和 Apple Music 读取封面。外部播放器也可通过本地接口随曲目发送封面。\n\n本次更新无需重刷屏幕固件。\n",
-    "assets": [
-      {
-        "name": "latest.yml",
-        "size": 537
-      },
-      {
-        "name": "Neos75Screen-1.8.3-arm64.dmg",
-        "size": 163541475
-      },
-      {
-        "name": "Neos75Screen-1.8.3-arm64.zip",
-        "size": 159367998
-      },
-      {
-        "name": "Neos75Screen-1.8.3-x64.dmg",
-        "size": 171488011
-      },
-      {
-        "name": "Neos75Screen-1.8.3-x64.zip",
-        "size": 167277076
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.3-arm64.exe",
-        "size": 138494890
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.3-arm64.exe.blockmap",
-        "size": 145656
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.3-x64.exe",
-        "size": 147139163
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.3-x64.exe.blockmap",
-        "size": 153088
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.8.2",
-    "draft": false,
-    "prerelease": false,
-    "published_at": "2026-12-11T19:45:55Z",
-    "body": "### 第 4 版抗花屏实时屏幕固件、全新极简固件更新体验、Windows 音乐进度补全与磁带字体统一\r\n- **第 4 版实时屏幕固件（`patch_version = 4`）与硬件可靠性优化**：\r\n  - 硬件 JPEG 解码失败或超时后立即自动复位硬件解码引擎，彻底消除动态传输中偶发坏帧或超时引发的连续花屏与假死黑屏；缓存页解码失败自动失效，避免切回反复异常。\r\n  - 拦截 SWM341 硬件不兼容的 1 符号 DC Huffman 表（SDK 发送端同步无损补齐）；引入 256 项 CRC-32 查表与 32 位对齐块拷贝，缓存页写入耗时减半（约 22 ms → 9–10 ms），旋钮切页更顺滑。\r\n  - 加固 SDK 推帧字节预算、异常隔离与切页缓存代际串行化，防止旧页面帧越界串帧。\r\n- **全新固件更新体验、原地平滑升级与未知原厂云端兜底（方案 C）**：\r\n  - 重构「屏幕固件」页面与全局提醒体系：当检测到新版屏幕固件（如第 3 版可升第 4 版）时，自动在全视图顶部呈现单行更新横幅并让软件更新提示自然退让；固件页聚焦单一状态卡、人话更新说明、原位进度与精简确认，还原出厂与技术校验细节按需折叠。\r\n  - 支持已登记旧版补丁免本机备份、免工具链原地升级至第 4 版，新旧固件与软件双向兼容。\r\n  - 遇到未内置的新批次原厂固件时，在严格校验已知 Bootloader、进入 DFU 前实时 HID 身份与全量 USB DFU 1.1 CRC-32 并先归档用户自有原厂备份与独立可信登记簿的前提下，自动拉取校验狼蛛官方云端基线合并纯开源 `v4` 补丁，随时可显式还原回用户自有原厂版本。\r\n- **Windows 系统媒体（SMTC）时间轴修复与网易云音乐 3.x 进度补全**：\r\n  - 修复 Windows SMTC 外推播放进度回弹或卡在 `0:00` 的问题，优化多会话选择，未知总时长时统一隐藏空进度条。\r\n  - 新增原版网易云音乐 3.x 只读日志增量解析（无注入、不读内存），最小化到托盘后仍可准确同步总时长、实时进度、暂停与拖动。\r\n- **磁带页面手写字体统一与双端发布追踪隔离**：\r\n  - 将 `neos_cassette` 与 `retro_player` 的中日文手写字体统一切换为开源 **Yozai 悠哉字体**（SIL OFL 1.1），简繁中文与日文风格一致且体积更精简。\r\n  - 自动更新与官方下载页按 Windows / macOS 平台独立追踪各端最新可用版本，补齐站点 Open Graph、JSON-LD 与双语 SEO 元信息。\r\n",
-    "assets": [
-      {
-        "name": "latest.yml",
-        "size": 537
-      },
-      {
-        "name": "Neos75Screen-1.8.2-arm64.dmg",
-        "size": 163473415
-      },
-      {
-        "name": "Neos75Screen-1.8.2-arm64.zip",
-        "size": 159323953
-      },
-      {
-        "name": "Neos75Screen-1.8.2-x64.dmg",
-        "size": 171444859
-      },
-      {
-        "name": "Neos75Screen-1.8.2-x64.zip",
-        "size": 167232028
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-arm64.exe",
-        "size": 138461661
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-arm64.exe.blockmap",
-        "size": 145700
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-x64.exe",
-        "size": 147105965
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-x64.exe.blockmap",
-        "size": 153142
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.8.2-beta.3",
-    "draft": false,
-    "prerelease": true,
-    "published_at": "2026-12-11T19:14:21Z",
-    "body": "### 屏幕固件更新全局强提示（测试版）\r\n- **固件更新视觉优先级全面高于软件更新**：\r\n  - 检测到键盘运行旧版实时固件（如第 3 版可升级至第 4 版）时，应用启动即自动识别并在四处联动高亮：\r\n    1. **标题栏首位高对比琥珀胶囊**（排在软件更新胶囊左侧），点击直达固件页并聚焦升级按钮；\r\n    2. **全视图顶部紧凑横幅**（除固件页自身外所有页面可见），一键直达升级或点击「稍后」仅收起本次横幅；\r\n    3. **侧边栏「屏幕固件」高亮角标**（显示目标版本号、刷写中或原厂可解锁状态）；\r\n    4. **「设备与备份」与「屏幕固件」页主视觉强化**，同步适配四套硬件配色、减少动态偏好与高对比度模式。\r\n  - 已在最新固件或模拟模式下零多余占位；测试套件新增版本号强同步校验，防止固件与应用目标版本漂移。\r\n",
-    "assets": [
-      {
-        "name": "beta.yml",
-        "size": 565
-      },
-      {
-        "name": "latest.yml",
-        "size": 565
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-beta.3-arm64.exe",
-        "size": 138461246
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-beta.3-arm64.exe.blockmap",
-        "size": 145664
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-beta.3-x64.exe",
-        "size": 147105352
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-beta.3-x64.exe.blockmap",
-        "size": 153268
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.8.2-beta.2",
-    "draft": false,
-    "prerelease": true,
-    "published_at": "2026-12-11T18:52:53Z",
-    "body": "### 第 4 版实时屏幕固件（抗花屏与硬解自愈）、原地平滑升级与未知原厂云端兜底（测试版）\r\n- **第 4 版实时屏幕固件（`patch_version = 4`）与硬件可靠性优化**：\r\n  - 硬件 JPEG 解码失败或超时后立即自动复位硬件解码引擎（`JPEG->CR |= 8`），彻底消除局部坏帧或超时引发的连续花屏与假死黑屏；缓存页解码失败时自动失效该槽位，避免切回反复出错。\r\n  - 拦截 SWM341 硬件 JPEG 不兼容的 1 符号 DC Huffman 表（保留合法 1 符号 AC）；引入 256 项 IEEE 802.3 CRC-32 查表与 32 位对齐块拷贝，缓存页写入耗时减半（~22 ms → ~9–10 ms）。\r\n  - SDK 发送端同步无损补齐 1 符号 DC Huffman 表、为推帧路径补充字节预算与异常隔离、严格要求 `result.shown` 后才推进差分基准，并加固页面切换时的缓存代际串行化，防止旧页面帧越界串帧。\r\n- **固件原地平滑升级与未知原厂云端兜底（方案 C）**：\r\n  - 桌面端「屏幕固件」页面与刷写器自动识别旧版补丁（`v3 < v4`），直接展示「一键升级至第 4 版固件」，支持免本机旧备份、免工具链、免勾选强制重刷原地升级，且新旧固件与软件双向兼容。\r\n  - 遇到未内置的新批次 AULA Neos75 原厂固件时，在严格校验已知安全 Bootloader、进入 DFU 前实时 HID 身份与构建串、全量 USB DFU 1.1 CRC-32 校验尾，并先完整归档用户自有原厂备份及独立可信登记簿的前提下，自动拉取并校验狼蛛官方云端原厂基线合并纯开源 `v4` 补丁；支持通过明确选择备份无损还原回用户自有原厂固件。\r\n- **磁带页面手写字体统一**：\r\n  - 将 `neos_cassette` 与 `retro_player` 的中日文手写字统一切换为开源 **Yozai 悠哉字体**（SIL OFL 1.1），简繁中文与日文假名汉字风格一致且体积更精简。\r\n",
-    "assets": [
-      {
-        "name": "beta.yml",
-        "size": 565
-      },
-      {
-        "name": "latest.yml",
-        "size": 565
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-beta.2-arm64.exe",
-        "size": 138459329
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-beta.2-arm64.exe.blockmap",
-        "size": 145677
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-beta.2-x64.exe",
-        "size": 147103397
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-beta.2-x64.exe.blockmap",
-        "size": 153239
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.8.2-beta.1",
-    "draft": false,
-    "prerelease": true,
-    "published_at": "2026-12-11T15:12:59Z",
-    "body": "### Windows 音乐进度外推、网易云进度补全与双端发布隔离（测试版）\r\n- **Windows 系统媒体（SMTC）时间轴修复与多会话选择**：\r\n  - 结合 `LastUpdatedTime`、`PlaybackRate` 与 `StartTime` 外推实时播放位置，修复播放器只报起播锚点时进度每秒回弹或卡死在 `0:00` 的问题；支持暂停/恢复/倍速无跳变与回退拖动同步。\r\n  - 枚举全部系统媒体会话，优先选中正在播放的音乐客户端并按需带超时读取元数据，避免后台暂停或卡顿标签页遮挡当前曲目。\r\n  - 未知总时长时，播放器页面（`neos_player`、`neos_hifi_player`、`hifi_player`）统一隐藏空进度条并显示 `--:--`，不再误标为 `LIVE`。\r\n- **网易云音乐 3.x Windows 零注入进度补全**：\r\n  - 针对原版网易云音乐 3.x 向 Windows SMTC 仅报歌名/状态而不报时间轴的问题，新增只读日志增量解析（`cloudmusic.elog`），无注入、不读内存、最小化到托盘后仍可准确同步总时长、实时进度、暂停与拖动；若用户已装 SMTC 插件则自动优先采用系统时间轴。\r\n- **Windows / macOS 发布追踪隔离与站点改进**：\r\n  - 自动更新与官方下载页按平台独立追踪各端最新可用版本，避免单端发布互相干扰；补齐站点 Open Graph、JSON-LD 与双语 SEO 元信息。\r\n",
-    "assets": [
-      {
-        "name": "beta.yml",
-        "size": 565
-      },
-      {
-        "name": "latest.yml",
-        "size": 565
-      },
-      {
-        "name": "Neos75Screen-1.8.2-beta.1-arm64.dmg",
-        "size": 163953915
-      },
-      {
-        "name": "Neos75Screen-1.8.2-beta.1-arm64.zip",
-        "size": 159799799
-      },
-      {
-        "name": "Neos75Screen-1.8.2-beta.1-x64.dmg",
-        "size": 171889595
-      },
-      {
-        "name": "Neos75Screen-1.8.2-beta.1-x64.zip",
-        "size": 167707921
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-beta.1-arm64.exe",
-        "size": 138891885
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-beta.1-arm64.exe.blockmap",
-        "size": 146487
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-beta.1-x64.exe",
-        "size": 147535957
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.2-beta.1-x64.exe.blockmap",
-        "size": 154438
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.8.1",
-    "draft": false,
-    "prerelease": false,
-    "published_at": "2026-12-11T13:04:19Z",
-    "body": "### Windows ARM64 安装包架构防呆校验与下载分发优化\n- **Windows ARM64 安装包拦截非 ARM64 设备误装**：\n  - 修复 Windows ARM64 专用安装包（`Neos75Screen-Setup-*-arm64.exe`）在普通 x64 电脑上运行未拦截、导致空装且只留下卸载程序与无效快捷方式的问题。\n  - 在 NSIS 初始化阶段新增原生 ARM64 架构检测：非 ARM64 设备运行后会直接提示下载对应的 `x64` 安装包（静默模式 `/S` 安全退出码 `2`），不会写入任何文件或干扰已运行实例。\n- **下载页与分发工具改进**：\n  - 官方下载页支持自动识别当前设备的操作系统与 CPU 架构（`x64` / `arm64`），优先推荐匹配的安装包。\n  - 百度网盘同步脚本按版本号自动分目录归档，并新增多机对称 CI 调度工具用于发版前双端自动验证。\n",
-    "assets": [
-      {
-        "name": "latest.yml",
-        "size": 537
-      },
-      {
-        "name": "Neos75Screen-1.8.1-arm64.dmg",
-        "size": 163949410
-      },
-      {
-        "name": "Neos75Screen-1.8.1-arm64.zip",
-        "size": 159789827
-      },
-      {
-        "name": "Neos75Screen-1.8.1-x64.dmg",
-        "size": 171870968
-      },
-      {
-        "name": "Neos75Screen-1.8.1-x64.zip",
-        "size": 167697950
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.1-arm64.exe",
-        "size": 138882685
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.1-arm64.exe.blockmap",
-        "size": 146461
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.1-x64.exe",
-        "size": 147526964
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.1-x64.exe.blockmap",
-        "size": 154146
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.8.0",
-    "draft": false,
-    "prerelease": false,
-    "published_at": "2026-12-10T19:27:43Z",
-    "body": "## v1.8.0：macOS 全平台原生适配、四架构多端分发与自动更新全面升级\n\n> 本版本正式完成 macOS（Apple Silicon + Intel）全平台原生适配，新增 Windows ARM64 原生安装包，全量覆盖 Windows / macOS 四大架构；同步重构自动更新通道（正式版 / 测试版 SemVer 判高、严格架构匹配与国内镜像兜底），并增强 Page 5 离线取景、流媒体 `LIVE` 显示与多核并行构建管线。\n\n### 核心改动\n\n- **macOS 原生桌面端完整适配（Apple Silicon `arm64` + Intel `x64`）**：\n  - 提供 `.dmg` 与 `.zip` 安装包，内置原生 `Neos75Helper`、Core Audio Tap 实时音频频谱（macOS 14.2+）、Apple Silicon GPU / 温度传感读取，以及免驱动（无需 Zadig）的原生 USB DFU 刷机与无备份还原。\n  - 新增 **macOS 权限引导窗与状态面板**（辅助功能、输入监控、系统音频采集、自动化），升级后自动提示清理失效的旧 TCC 授权条目并在重新授权后热恢复后台服务。\n  - 新增可选 **「系统媒体信息」**（固定位于权限面板首位，随包分发、一键启用/自检/失败自动回滚/一键卸载），可读取网易云等任意播放器的曲目、状态与播放进度；修复约 1 分钟进度归零卡顿并支持适配器断流即时重连，未启用时自动回退 Apple Music / Spotify。\n- **四架构多端分发与严格区分架构的自动更新**：\n  - 新增 **Windows ARM64**（内嵌官方签名 ARM64 `libusb-1.0.dll` 与 ARM64 `qmk-via-api` 扩展）与 **macOS Intel (`x64`)** 原生安装包，完整覆盖 Windows `x64`/`arm64` 与 macOS `arm64`/`x64`。\n  - 自动更新新增 **正式版 / 测试版** 通道切换与严格 SemVer 跨版本判高规则（测试版在正式版版本号 ≥ 测试版时自动平滑升级回正式版），严格按当前系统与 CPU 架构匹配安装包（拒绝跨架构误装，同时兼容旧版 Windows `x64` 客户端）。\n  - 自动更新与官方站点（`keyboard.hotaron.top` / `maozi.io`）新增国内镜像加速兜底与多架构下载展示。\n- **屏幕页面与 Page 5 离线取景增强**：\n  - Page 5 离线上传图片、动图与视频支持缩放（`zoom`）与焦点位置（`cx`/`cy`）自由取景，SDK 与服务接口同步透传。\n  - 直播、电台等未知总时长的流媒体不再显示空进度条，Pages 4 / 7 与 Hi-Fi 播放器组件改为右侧显示 `LIVE` 标识，左侧已播时间持续累加；默认屏幕页面组更新为 Hi-Fi 播放器与卡带套装。\n- **构建与本地 CI 多核并行提速**：\n  - 打包链支持多架构并发构建、macOS `dmg`/`zip`/冒烟三路并行、原生代码与固件多核编译，以及本地 CI 分片并行校验。\n\n### 下载与安装\n\n- **Windows 10 / 11 (x64)**：\n  - 已安装 `v1.7.0 – v1.7.5` 的用户打开软件后将收到顶栏新版本提示，可直接通过 `electron-updater` + `.blockmap` 应用内一键差量更新并自动重启。\n  - 首次安装或手动升级请下载运行 `Neos75Screen-Setup-1.8.0-x64.exe`（`140.7 MiB / 147.5 MB`，无需管理员权限，覆盖安装自动保留全部设置与自定义页面，无需重刷已升级的屏幕固件）。\n- **Windows 11 (ARM64)**：\n  - 下载运行 `Neos75Screen-Setup-1.8.0-arm64.exe`（`132.4 MiB / 138.9 MB`，原生 ARM64，无需管理员权限）。\n- **macOS (Apple Silicon M1–M4 / arm64)**：\n  - 下载 `Neos75Screen-1.8.0-arm64.dmg`（`156.4 MiB / 163.9 MB`，拖入「应用程序」）或便携包 `Neos75Screen-1.8.0-arm64.zip`（`152.4 MiB / 159.8 MB`）。\n- **macOS (Intel / x64)**：\n  - 下载 `Neos75Screen-1.8.0-x64.dmg`（`163.9 MiB / 171.9 MB`）或便携包 `Neos75Screen-1.8.0-x64.zip`（`159.9 MiB / 167.7 MB`）。\n\n### SHA-256 校验和\n\n```text\n91cb14d5160bdcef6f038ef43f11cab13bcedea11036ba8546d6ff6f62d13dbc  Neos75Screen-Setup-1.8.0-x64.exe\na59bd2766bdde6b9ea770d9d3ba2355059f1c6430a3df89a42554eb1e95220e8  Neos75Screen-Setup-1.8.0-arm64.exe\n4b07e838650eae9bde1a582b12781c6265387ddce00c6f25b9903907fe607838  Neos75Screen-1.8.0-arm64.dmg\na6a45364a3bc52dfddeec43a767969bd8442e7e09e56895daa89e3f8fa3133f2  Neos75Screen-1.8.0-arm64.zip\ndfc44a1242e0286cb8f479b66bf33d49b4e7442173c3670e24bf119136f1af40  Neos75Screen-1.8.0-x64.dmg\ne0dfb1a42bcdbfc708c2b3174565609125efba67e0ce3479505af009f01b19bd  Neos75Screen-1.8.0-x64.zip\n```\n",
-    "assets": [
-      {
-        "name": "latest.yml",
-        "size": 537
-      },
-      {
-        "name": "Neos75Screen-1.8.0-arm64.dmg",
-        "size": 163949458
-      },
-      {
-        "name": "Neos75Screen-1.8.0-arm64.zip",
-        "size": 159789817
-      },
-      {
-        "name": "Neos75Screen-1.8.0-x64.dmg",
-        "size": 171870969
-      },
-      {
-        "name": "Neos75Screen-1.8.0-x64.zip",
-        "size": 167697950
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.0-arm64.exe",
-        "size": 138882498
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.0-arm64.exe.blockmap",
-        "size": 146485
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.0-x64.exe",
-        "size": 147526946
-      },
-      {
-        "name": "Neos75Screen-Setup-1.8.0-x64.exe.blockmap",
-        "size": 154210
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.7.5",
-    "draft": false,
-    "prerelease": false,
-    "published_at": "2026-12-09T16:07:30Z",
-    "body": "## v1.7.5：更新期间进程互斥等待、双击前台聚焦与冗余更新缓存清理\n\n> 本版本补齐了「安装器 ↔ 应用」之间的进程互斥边界，彻底避免更新尚未完成时手动点开图标撞进半成品目录；同时完善了双击已运行程序直达前台聚焦、冷启动自愈与升级后自动清理 140 MiB 冗余安装包缓存。\n\n### 核心改动\n\n- **更新期间进程互斥与等待（`updating.lock`）**：\n  - NSIS 安装器在开始替换文件前写入带安装器 PID 与目标版本号的 `updating.lock`，等全部文件与快捷方式落盘后、自动拉起新版前移除（异常退出时主进程自动清理失效锁，绝不死锁）。\n  - 更新中途再次双击图标时：旧版 EXE 立即退出避免占用目录句柄；新版 EXE 占住单实例锁静默等到安装完成、同时接手 `--updated` 通知，再一次性启动后台服务并展示唯一窗口。\n- **双击已运行程序直接恢复并置顶聚焦**：\n  - 当软件已在后台运行（含最小化到任务栏、被其他窗口遮挡或收进系统托盘），再次双击桌面或开始菜单图标会立即还原窗口并聚焦到最前台。\n- **冷启动路径统一与防误报「键盘未连接」**：\n  - 统一冷启动与运行中恢复路径（首启瞬态异常自动重试，前端不再提前中止初始化），在拿到真实设备状态前不再抢先显示「键盘未连接」。\n- **升级后自动清理冗余 `pending\\` 安装包缓存**：\n  - 新版启动后自动清理 `%LOCALAPPDATA%\\neos75-screen-app-updater\\pending\\` 中已安装的冗余副本（释放约 `140.6 MiB`），同时保留外层 `installer.exe` 与 `current.blockmap` 以维持后续差量更新。\n\n### 下载与安装\n- **Windows 10 / 11 (x64)**：\n  - 已安装 `v1.7.0`–`v1.7.4` 的用户打开软件后将收到顶栏新版本提示，可直接通过 `electron-updater` + `.blockmap` 应用内一键差量更新并自动重启。\n  - 首次安装或手动升级请下载运行 `Neos75Screen-Setup-1.7.5.exe`（`140.6 MiB` / `147.5 MB`，无需管理员权限，覆盖安装自动保留全部设置与自定义页面，无需重刷已升级的屏幕固件）。\n\n### SHA-256 校验和\n```text\na6e9136fc0bc4898891437c0fc069de961ef3db4e2a8d1230c5624e4a61a2053  Neos75Screen-Setup-1.7.5.exe\n```\n",
-    "assets": [
-      {
-        "name": "latest.yml",
-        "size": 353
-      },
-      {
-        "name": "Neos75Screen-Setup-1.7.5.exe",
-        "size": 147466746
-      },
-      {
-        "name": "Neos75Screen-Setup-1.7.5.exe.blockmap",
-        "size": 154121
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.7.4",
-    "draft": false,
-    "prerelease": false,
-    "published_at": "2026-12-09T15:36:22Z",
-    "body": "## v1.7.4：后台服务无感自动恢复、模拟模式隔离与侧边栏图标优化\n\n> 本版本重点提升后台连接稳定性：当本机服务意外中断、重启换新 token 或更新交接异常时，桌面端会自动静默恢复并重试请求，不再把英文 `Failed to fetch` 暴露给用户或误判为键盘未连接；同时彻底隔离模拟/截图模式并优化侧边栏图标细节。\n\n### 核心改动\n\n- **后台服务无感自动恢复与透明重试**：\n  - 桌面端接口请求遇到本机连接中断或重启后的旧 token（HTTP `401`）时，自动合并并发恢复请求、重绑服务与事件流并静默重试原请求，避免弹出原始 `Failed to fetch` 或误导为键盘断连。\n  - 从系统托盘重新唤起窗口时，如检测到后台服务已退出会自动静默拉起；主进程恢复逻辑在刷固件或应用内更新期间自动避让。\n  - 补齐应用内更新交接的同步异常回滚：停服务后若 `quitAndInstall` 同步抛错，同样自动拉回后台服务。\n- **彻底隔离 `--fake` 与 `--shots` 调试模式**：\n  - 模拟模式与截图模式默认使用独立临时数据目录（`NEOS75_HOME`）和随机空闲端口（`--port 0`），并禁止 `--fake` 关闭运行中的真机服务，与正在运行的安装版互不干扰。\n- **侧边栏图标重绘与符号清晰度优化**：\n  - 重绘旋钮、宏、高级键、灯光、性能、屏幕、日志等侧边栏 SVG 图标并补齐 `aria-hidden`；为齿轮与播放/暂停符号强制文本变体（`\\uFE0E`），避免系统渲染为彩色 Emoji。\n\n### 下载与安装\n- **Windows 10 / 11 (x64)**：\n  - 已安装 `v1.7.0`–`v1.7.3` 的用户打开软件后将收到顶栏新版本提示，可直接通过 `electron-updater` + `.blockmap` 应用内一键差量更新并自动重启。\n  - 首次安装或手动升级请下载运行 `Neos75Screen-Setup-1.7.4.exe`（`140.6 MiB` / `147.5 MB`，无需管理员权限，覆盖安装自动保留全部设置与自定义页面，无需重刷已升级的屏幕固件）。\n\n### SHA-256 校验和\n```text\n92e1b350a93e9c30c8e520639969647ace6d88bff629044ab4ff55819a9c2072  Neos75Screen-Setup-1.7.4.exe\n```\n",
-    "assets": [
-      {
-        "name": "latest.yml",
-        "size": 353
-      },
-      {
-        "name": "Neos75Screen-Setup-1.7.4.exe",
-        "size": 147465330
-      },
-      {
-        "name": "Neos75Screen-Setup-1.7.4.exe.blockmap",
-        "size": 153861
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.7.3",
-    "draft": false,
-    "prerelease": false,
-    "published_at": "2026-12-09T14:45:07Z",
-    "body": "## v1.7.3：安装包无损瘦身 32%（207 MiB → 140.6 MiB），移除 numpy / OpenBLAS 与冗余字体资源\n\n> 在不删减任何有效功能的前提下，全面重构音频频谱采集与打包资源：Windows 安装包从 `207.0 MiB`（`217.1 MB`）降至 **`140.6 MiB`（`147.5 MB`，`-32.1%`）**，安装后解包体积从 `528.4 MiB` 降至 **`369.5 MiB`（`-30.1%`）**，同时降低后台服务的内存占用与启动开销。\n\n### 核心改进\n\n- **音频实时频谱零依赖重构（彻底移除 `numpy` / OpenBLAS / `soundcard` / `cffi`）**：\n  - 新增纯标准库频谱引擎（`sdk/src/neos75screen/live/_spectrum.py`）：使用纯 Python 基 4 / 基 2 实数 FFT（2048 点约 `0.55 ms/帧`，与 NumPy 精度误差 `< 1e-10`）+ 原生 `ctypes` COM Windows WASAPI Loopback，完整保留 24 段实时频谱与左右声道峰值电平表。\n  - 原生适配设备 `GetMixFormat()`（兼容 `f32`/`f64`/`s16`/`s24`/`s32`、单/双/多声道及 44.1 / 48 / 96 / 192 kHz 采样率，高采样率自动抽取保持 ~23 Hz 频域分辨率），并支持切换 Windows 默认播放设备时自动重连；服务运行期间不再加载 OpenBLAS 线程池。\n- **单套可变字重 MiSansVF + Electron 语言包与冗余副本清理**：\n  - 字体同步改为仅保留单套可变字重 `MiSansVF`（`font-weight: 150 700`，`4.51 MiB`），同时保留旧静态字重 CSS 的 `@import` 垫片确保已有自定义页面 100% 兼容，并在 `app.asar` 中排除冗余 `node_modules/misans` 副本。\n  - Electron 打包配置裁剪 50+ 个未使用的 Chromium 多语言 `.pak`（仅保留 `zh-CN` / `en-US`）。\n- **固件工具与打包防回退校验**：\n  - 固件补丁生成器改用纯 Python ARMv7-M Thumb-2 `B.W`/`BL` 编码器移除 `keystone-engine`（编译产物与原版逐字节一致），移除闲置 `pycaw`/`comtypes` 依赖，并清理 `site-packages` 编译/测试/字节码冗余文件。\n  - 新增打包门禁 `verify_slim_bundle()` 校验语言包裁剪、单套 MiSansVF 与零重型依赖回归。\n\n### 下载与安装\n- **Windows 10 / 11 (x64)**：\n  - 已安装 `v1.7.0`–`v1.7.2` 的用户打开软件后将收到顶栏新版本提示，可直接通过 `electron-updater` + `.blockmap` 应用内一键差量更新并重启。\n  - 首次安装或手动升级请下载运行 `Neos75Screen-Setup-1.7.3.exe`（`140.6 MiB` / `147.5 MB`，无需管理员权限，覆盖安装自动保留全部设置与自定义页面，无需重刷已升级的屏幕固件）。\n\n### SHA-256 校验和\n```text\nb842a33872233768dda4af999a70ba5f7984cb189ab5bc50f060ccf81f91a89b  Neos75Screen-Setup-1.7.3.exe\n```\n",
-    "assets": [
-      {
-        "name": "latest.yml",
-        "size": 353
-      },
-      {
-        "name": "Neos75Screen-Setup-1.7.3.exe",
-        "size": 147464362
-      },
-      {
-        "name": "Neos75Screen-Setup-1.7.3.exe.blockmap",
-        "size": 153852
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.7.2",
-    "draft": false,
-    "prerelease": false,
-    "published_at": "2026-12-09T13:53:37Z",
-    "body": "## v1.7.2：排障引导全面增强、新增「常见 Q&A」页面与原厂固件状态修复\n\n> 针对新用户容易将 `出错 ZG06_2.31_V2.0` 误解为错误码的问题，本版本重构了屏幕状态语义与情境化排障引导，并新增内置「常见 Q&A」页面与一键复制诊断信息能力。\n\n### 核心改进\n\n- **彻底消除「出错 ZG06」误解，分场景呈现中文排障卡片**：\n  - 修正后端服务状态语义：检测到原厂屏幕固件时不再误将设备标为 `error`，而是准确识别为 **「已连接（原厂固件）」**，并新增 `STOCK_FIRMWARE`、`DEVICE_ABSENT`、`DEVICE_LOST`、`SCREEN_BOOTING`、`BROWSER_MISSING`、`BROWSER_FAILED`、`SCREEN_TIMEOUT`、`SCREEN_PROTOCOL`、`PAGE_CONFIG`、`UNKNOWN` 等结构化错误码，明确区分 PC 端渲染异常与屏幕硬件通信异常，同时消除轮询闪烁与重复刷屏日志。\n  - 「屏幕页面」状态栏与 CLI 统一明确标注 **`型号 ZG06_2.31_V2.0`**；屏幕页面顶部升级为情境化排障卡片，按具体问题给出中文原因、分步排查建议、快捷操作按钮（**「去一键刷入 →」**、**「重启显示」**、**「查看常见 Q&A」**、**「复制诊断信息」**）以及可折叠技术详情。\n  - 修复「屏幕固件」页原厂固件检测 Bug（此前原厂固件会误显为“未检测到有线屏幕”），并同步完善键盘未连接空态与「设备与备份」页的排障指引。\n- **新增「常见 Q&A」独立页面与一键复制诊断信息**：\n  - 侧边栏新增 **「常见 Q&A」** 页面，内置 12 条高频排障条目（覆盖 `ZG06` 硬件型号说明、原厂/实时固件、有线 / 2.4G / 蓝牙区别、Aula Hub 冲突、Zadig DFU 驱动、20 秒开机静默保护、无头浏览器依赖、Page 5 离线 vs 实时页、闪存寿命、旋钮动作与 macOS 说明），支持关键词实时搜索、分类筛选以及与当前屏幕异常状态联动定位展开。\n  - 在排障卡片、Q&A 页与日志页均新增 **「复制诊断信息」** 一键按钮（带主窗口 IPC 来源校验），自动汇总应用版本、平台、型号、错误码与最近日志，方便快速反馈定位。\n\n### 下载与安装\n- **Windows 10 / 11 (x64)**：\n  - 已安装 `v1.7.0` / `v1.7.1` 的用户打开软件后将收到顶栏新版本提示，可直接通过 `electron-updater` + `.blockmap` 应用内一键差量更新并重启。\n  - 首次安装或手动升级请下载运行 `Neos75Screen-Setup-1.7.2.exe`（207.0 MB，无需管理员权限，覆盖安装自动保留全部设置与自定义页面，无需重刷已升级的屏幕固件）。\n\n### SHA-256 校验和\n```text\na1ef7fec4a7af7aff639a060b21a7d8ed2fc63359ffd016650feda8a4453c48c  Neos75Screen-Setup-1.7.2.exe\n```\n",
-    "assets": [
-      {
-        "name": "latest.yml",
-        "size": 353
-      },
-      {
-        "name": "Neos75Screen-Setup-1.7.2.exe",
-        "size": 217097200
-      },
-      {
-        "name": "Neos75Screen-Setup-1.7.2.exe.blockmap",
-        "size": 226811
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.7.1",
-    "draft": false,
-    "prerelease": false,
-    "published_at": "2026-12-09T10:38:27Z",
-    "body": "## v1.7.1：屏幕页面媒体与自定义 HTML 交互重构（本地文件直拖、双目的地清晰分流）\n\n> 本版本包含 `v1.7.0` 的全部动图/视频泛化支持（PC 内存流畅推流 + 键盘 Page 5 离线持久化）与 `electron-updater` 自动更新能力，并进一步重构屏幕页 UI/UX，消除“模板参数”心智摩擦。\n\n### 核心改进\n\n- **「旋钮循环」一级快捷入口 + 原生本地文件拖放直达**：\n  - 旋钮循环顶栏新增 **`+ 图片 / 动图 / 视频…`** 主按钮，空槽升级为 **`+ 拖入页面或图片/动图/视频`**（点按直达选素材）。\n  - 支持直接从 Windows 资源管理器 / macOS 访达将本地图片、动图（GIF/WebP/APNG）或短视频拖进旋钮循环（自动插入对应槽位、支持批量拖入）；拖到原厂条 **Page 5**（「离线」角标）上直接打开预填好路径的离线写入弹窗；拖入 `.html` 文件自动导入自定义页面目录（同时全局拦截窗口外误放跳转）。\n- **合并页面库媒体入口、消除空壳陷阱与长文件名裁切**：\n  - 页面库统一置顶 **`图片 / 动图 / 视频`** 卡片，自动隐藏重复的旧「图片」（`neos_photo`）卡片（已有配置、CLI 与后端 API 仍 100% 兼容）；卡片按钮改为 **`选择文件`**，点击/拖拽或空路径提交均先引导选文件，不再误塞入空白占位页。\n  - 抽屉主操作栏吸底固定，免滚动即可同屏选择 **「添加到旋钮（Page N 实时播放）」** 或 **「存入 Page 5（离线）…」**（并附一行差异说明）；长路径输入框自动滚尾优先露出文件名，旋钮槽位直接显示真实文件名并保尾省略（如 `my_animation... .gif`）。\n- **新增「导入 HTML…」一等入口**：\n  - 页面库右上角与「我的页面」空态新增 **`导入 HTML…`** 按钮，安全拷贝至自定义页面目录、自动防同名覆盖（自动追加 `_2` / `_3`）并立即刷新弹出预览抽屉。\n\n### 下载与安装\n- **Windows 10 / 11 (x64)**：\n  - 已安装 `v1.7.0` 的用户打开软件后将收到顶栏新版本提示，可直接体验 `electron-updater` + `.blockmap` 应用内一键差量更新并重启。\n  - 首次安装或手动升级请下载运行 `Neos75Screen-Setup-1.7.1.exe`（207.0 MB，无需管理员权限，覆盖安装自动保留全部设置与自定义页面，无需重刷已升级的屏幕固件）。\n\n### SHA-256 校验和\n```text\n0a635e1f3bbcf090799ca56fcdb758dfdd79ee1ef195c462722391264d8b6953  Neos75Screen-Setup-1.7.1.exe\n```\n",
-    "assets": [
-      {
-        "name": "latest.yml",
-        "size": 353
-      },
-      {
-        "name": "Neos75Screen-Setup-1.7.1.exe",
-        "size": 217083033
-      },
-      {
-        "name": "Neos75Screen-Setup-1.7.1.exe.blockmap",
-        "size": 226738
-      }
-    ]
-  },
-  {
-    "tag_name": "v1.7.0",
-    "draft": false,
-    "prerelease": false,
-    "published_at": "2026-12-09T10:17:45Z",
-    "body": "## v1.7.0：新增动图/视频泛化支持（PC 内存流畅推流 + 键盘 Page 5 离线持久化）与自动更新全面升级\n\n### 核心新功能\n\n- **新增「动图 / 视频」实时页面（`neos_media`）与 PC 内存预解码快路径**：\n  - 全面支持常见动图与短视频格式：**GIF、动态 WebP、APNG / 动态 PNG、多页 TIFF、MP4、WebM、MOV、M4V、MKV、AVI、OGV** 及常规静图（JPG/PNG/BMP/SVG）。\n  - 支持全屏 / 左侧 Néos 装饰条切换、填满裁切 / 完整显示缩放、`0.5×–2×` 倍速、`10–30 fps` 帧率上限与页码开关。\n  - 本地动图与静图在 PC 内存预解码合成 480×360 并通过 16×16 区域差量推送与有界 LRU 编码缓存直接下发，跳过无头 Chrome 截屏，循环播放几乎零编码开销且跳帧无残影；视频文件在页内通过 `<video>` 原生流畅播放。\n- **支持将动图、短视频与图片持久写入键盘原厂 Page 5（离线 / 无线流畅播放）**：\n  - 无需改动或刷写屏幕固件，原厂与补丁固件均可使用：单帧静图走原厂静图分区 `B0`，2–256 帧动图或短视频自动封装为 320×320 原厂 `UB` 多帧 JPEG 容器写入外置闪存动图分区 `FC`（超 256 帧按总时长等距抽帧保节奏，超容自动逐级降画质/抽帧适配；短视频优先调用本机 `ffmpeg`，未安装时自动回退系统 Chrome/Edge 抽帧，零额外安装包体积）。\n  - 完整适配原厂 `0x31A6C` 在流总长恰为 4096 整数倍时不发末块 ACK 的边界行为；写入期间自动互斥 `flashing.lock`、暂停并独占 HID 完成后自动恢复实时显示。\n  - 桌面端提供双入口（屏幕页「原厂 Page 1–6」条上的 **Page 5** 入口，以及「动图 / 视频」「图片」抽屉内吸底主按钮「持久保存到 Page 5…」），弹出原生 `<dialog>` 配置缩放/倍速/帧率/画质/视频截取区间并实时展示写入进度；命令行新增 `neos75ctl page5 <file>`，服务新增 `POST /api/screen/page5`。\n- **自动更新全面迁移至 `electron-updater` 并新增显眼提示与自动检测开关**：\n  - 采用成熟稳定的 `electron-updater`（支持 `latest.yml` SHA-512 校验、`.blockmap` 差量下载、取消与重试、代理自适应及 GitHub Releases API 兜底）。\n  - 检测到新版本时在顶栏展示高对比度「发现新版本 vX.Y.Z」显眼胶囊（点击跳转并高亮更新区），侧边栏同步显示版本徽标；「应用设置」新增 **「自动检查新版本」** 开关（默认开启，可手动关闭）。\n  - Windows NSIS 升级自动将用户自定义页面持久化迁移至 `%APPDATA%\\neos75screen\\design\\custom`，彻底避免覆盖安装丢失自定义页面。\n\n### 下载与安装\n- **Windows 10 / 11 (x64)**：下载运行 `Neos75Screen-Setup-1.7.0.exe`（207.0 MB，无需管理员权限，直接覆盖安装即可，完整保留全部设置与自定义页面，无需重刷已升级的屏幕固件）。\n  - 已安装 `v1.6.1` 的用户可在软件「应用设置 → 软件版本与更新」中点击一键更新；从 `v1.7.0` 起将通过 `electron-updater` + `.blockmap` 进行更稳健的差量更新。\n\n### SHA-256 校验和\n```text\nfc780d00636a3ebf862bbc90b2a3d0be81cfe65f2a6bb30d06926155cd16aebb  Neos75Screen-Setup-1.7.0.exe\n```\n",
-    "assets": [
-      {
-        "name": "latest.yml",
-        "size": 353
-      },
-      {
-        "name": "Neos75Screen-Setup-1.7.0.exe",
-        "size": 217080849
-      },
-      {
-        "name": "Neos75Screen-Setup-1.7.0.exe.blockmap",
-        "size": 226906
       }
     ]
   }
