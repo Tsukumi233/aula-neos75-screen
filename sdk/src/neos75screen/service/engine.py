@@ -514,10 +514,10 @@ class Engine:
             screen.set_backlight(0)
             screen.set_backlight(target if override else None)
             self._clear_panel_dark()
-            self.log(f"firmware wake: screen backlight restored to {target}%")
+            self.log(f"screen wake: screen backlight restored to {target}%")
             return True
         except Exception as exc:  # noqa: BLE001 - backlight recovery must never break the runner
-            self.log(f"firmware wake: backlight restore failed: {exc}")
+            self.log(f"screen wake: backlight restore failed: {exc}")
             return False
 
     def _probe_keyboard_for_sleep(self) -> None:
@@ -691,9 +691,11 @@ class Engine:
         # "running" precedes the first frame. Refresh only at milestones, even on static pages.
         if event in ("first_frame", "transfer_error", "transfer_recovered"):
             self.bus.publish("display_trace", {"session_id": entry["session_id"], "event": event})
-        if event in ("first_frame", "transfer_recovered"):
+        if event == "first_frame":
             # A service restart while the keyboard slept leaves no in-process wake callback:
             # restore the panel once frames prove the realtime session is armed again.
+            self._kick_screen_backlight()
+        elif event == "transfer_recovered":
             self._restore_panel_if_dark()
 
     def _display_problem(self, session_id: str, trace: dict) -> str | None:
