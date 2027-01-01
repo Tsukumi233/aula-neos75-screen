@@ -102,6 +102,17 @@ def test_skip_stock_pages_remembers_and_restores_page(connect: Connect, tmp_path
     assert runner3.index == 0
 
 
+def test_page_memory_matches_widget_after_its_query_changed(tmp_path: Path) -> None:
+    from neos75screen.live import library
+    for name in ("a.html", "b.html"):
+        (tmp_path / name).write_text("<body>ok</body>", encoding="utf-8")
+    (tmp_path / "page-memory.json").write_text('{"entry": "b"}', encoding="utf-8")
+    pages = [library.Widget((tmp_path / "a.html").resolve()),
+             library.Widget((tmp_path / "b.html").resolve(), query="pill=1")]
+    runner = WidgetRunner(pages, out_dir=tmp_path / "out", config=tmp_path / "pages.json")
+    assert runner._remembered_index() == 1
+
+
 def test_skip_stock_pages_falls_back_without_takeover(connect: Connect) -> None:
     screen, fake, _ = connect(profile="v2-knob", host_pages=True)
     runner = WidgetRunner(["a.html", "b.html"], screen=screen, skip_stock_pages=True)

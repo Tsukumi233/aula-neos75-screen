@@ -693,3 +693,53 @@ def test_keyboard_awake_via_reports_via_state_and_marks_wake(tmp_path: Path) -> 
     engine.kb = SimpleNamespace(wired_sleep_read=Mock(side_effect=Timeout("no reply")))
     assert engine._keyboard_awake_via() is False
     assert engine._sleep_wake_at is None
+
+
+def test_dual_fallback_without_timeout_restores_panel_once(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    logs: list[str] = []
+    wrunner = _runner(tmp_path, logs)
+    recovered: list[int] = []
+    wrunner.on_transport_recovered = lambda: recovered.append(1)
+
+    def reset(force: bool = False) -> bool:
+        assert force is True
+        if wrunner.screen.dual_hid_error is not None:
+            wrunner.screen.dual_hid_error = None
+            return True
+        return False
+
+    wrunner.screen = SimpleNamespace(dual_hid_error="START reply: dual HID reply missing for 0x0e",
+                                     dual_hid_frames=0,
+                                     reset_after_firmware_sleep=Mock(side_effect=reset))
+    monkeypatch.setattr(runner, "DUAL_RECOVER_COOLDOWN_S", 0.0)
+    wrunner._observe_dual_health()
+    assert len(recovered) == 1
+    assert any("quick sleep/wake, restoring panel" in line for line in logs)
+    assert wrunner.screen.dual_hid_error is None
+
+    # Dual keeps failing right after the wake: retry the latch with backoff but never
+    # kick the backlight again, and stop after the retry cap.
+    for _ in range(runner.DUAL_RECOVER_MAX_TRIES + 3):
+        wrunner.screen.dual_hid_error = "START reply: dual HID reply missing for 0x0e"
+        wrunner._observe_dual_health()
+    assert len(recovered) == 1
+    assert wrunner.screen.reset_after_firmware_sleep.call_count == runner.DUAL_RECOVER_MAX_TRIES
+
+    # Confirmed dual frames re-arm the recovery path for a later sleep.
+    wrunner.screen.dual_hid_frames = 3
+    wrunner.screen.dual_hid_error = None
+    wrunner._observe_dual_health()
+    assert wrunner._dual_recover_streak == 0
+    assert len(recovered) == 1
+
+
+def test_dual_fallback_is_ignored_while_firmware_sleep_is_announced(tmp_path: Path) -> None:
+    logs: list[str] = []
+    wrunner = _runner(tmp_path, logs)
+    wrunner._firmware_sleep = True
+    wrunner.on_transport_recovered = Mock()
+    wrunner.screen = SimpleNamespace(dual_hid_error="START reply: Timeout",
+                                     reset_after_firmware_sleep=Mock(return_value=True))
+    wrunner._observe_dual_health()
+    wrunner.on_transport_recovered.assert_not_called()
+    wrunner.screen.reset_after_firmware_sleep.assert_not_called()

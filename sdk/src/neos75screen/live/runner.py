@@ -86,6 +86,9 @@ REFINE_SETTLE_S = 0.25          # send one crisp full-quality refinement pass af
 SLEEP_ACK_FAILURES = 3
 SLEEP_PROBE_INTERVAL_S = 1.5
 SLEEP_PROBE_STALL_HOPS = 3   # failed probes before asking whether the keyboard itself woke up
+DUAL_RECOVER_COOLDOWN_S = 5.0   # first quick sleep/wake recovery, then back off dual retries
+DUAL_RECOVER_MAX_S = 60.0
+DUAL_RECOVER_MAX_TRIES = 4      # give up re-arming dual HID after this many failures until reconnect
 
 
 def _capture(page: cdp.Page | render.ElectronBridgePage) -> tuple[bytes, Image.Image | None]:
@@ -376,6 +379,9 @@ class _Sender(threading.Thread):
                             continue
                 if getattr(r, "_stall_pending", False) and not getattr(r, "_firmware_sleep", False):
                     r._recover_after_stall()
+                observe = getattr(r, "_observe_dual_health", None)
+                if observe is not None:
+                    observe()
                 self.failures = 0
                 self.sleep_failures = 0
                 r._telemetry_timeouts = 0
@@ -487,6 +493,9 @@ class WidgetRunner:
         self._telemetry_timeouts = 0
         self._stall_pending = False
         self._sleep_misses = 0
+        self._dual_frames = 0
+        self._dual_recover_streak = 0
+        self._dual_retry_at = 0.0
         self.on_firmware_sleep_change: Callable[[bool], None] | None = None
         self.on_transport_recovered: Callable[[], None] | None = None
         self.keyboard_awake: Callable[[], bool] | None = None
@@ -621,6 +630,48 @@ class WidgetRunner:
                     self.log("keyboard awake but screen link stalled: reconnecting")
                     raise DeviceLost(OSError("screen link stalled after keyboard wake"))
             return False
+
+    def _observe_dual_health(self) -> None:
+        """React when dual HID drops to BA between two successful frames.
+
+        Keyboard firmware sleep cuts the dual endpoints first; a key press within a
+        second or two wakes the keyboard before the three-timeout detector fires, so
+        the in-flight frame simply retries over BA and succeeds. No exception reaches
+        the sender, yet the firmware blanked the panel and Screen latched
+        dual_hid_error. Treat that fallback as a wake boundary: restore the panel and
+        clear the latch once, then retry dual HID with backoff without touching the
+        backlight again."""
+        screen = self.screen
+        if screen is None or getattr(self, "_firmware_sleep", False):
+            return
+        frames = int(getattr(screen, "dual_hid_frames", 0))
+        if frames != self._dual_frames:
+            # Confirmed dual frames are the only proof the dual path is healthy again.
+            self._dual_frames = frames
+            self._dual_recover_streak = 0
+        error = getattr(screen, "dual_hid_error", None)
+        if not error:
+            return
+        now = time.monotonic()
+        if now < self._dual_retry_at:
+            return
+        if self._dual_recover_streak == 0:
+            self._dual_recover_streak = 1
+            self._dual_retry_at = now + DUAL_RECOVER_COOLDOWN_S
+            self.log("dual HID failed but BA frames still flow: quick sleep/wake, restoring panel")
+            self._recover_after_stall()
+            return
+        if self._dual_recover_streak >= DUAL_RECOVER_MAX_TRIES:
+            return
+        delay = min(DUAL_RECOVER_MAX_S, DUAL_RECOVER_COOLDOWN_S * (2 ** (self._dual_recover_streak - 1)))
+        self._dual_recover_streak += 1
+        self._dual_retry_at = now + delay
+        reset = getattr(screen, "reset_after_firmware_sleep", None)
+        if reset is not None:
+            try:
+                reset(force=True)
+            except Exception:  # noqa: BLE001 - optional diagnostic hook
+                pass
 
     def _recover_after_stall(self) -> None:
         """A timeout followed by success means the keyboard slept briefly and woke before
@@ -1134,7 +1185,13 @@ class WidgetRunner:
         entry = data.get("entry") if isinstance(data, dict) else None
         if not isinstance(entry, str):
             return None
-        return next((i for i, page in enumerate(self.pages) if page.name == entry), None)
+        for i, page in enumerate(self.pages):
+            if page.name == entry:
+                return i
+        # The page's query options may have changed since it was remembered
+        # (e.g. neos_pipboy -> neos_pipboy?pill=1): settle for the same widget file.
+        stem = entry.split("?", 1)[0]
+        return next((i for i, page in enumerate(self.pages) if page.stem == stem), None)
 
     def _resume_knob_page(self, wanted: int) -> None:
         """Turn the device's knob page to `wanted` so its page events pick up the remembered page."""
