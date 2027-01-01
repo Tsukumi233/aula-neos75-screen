@@ -89,6 +89,7 @@ SLEEP_PROBE_STALL_HOPS = 3   # failed probes before asking whether the keyboard 
 DUAL_RECOVER_COOLDOWN_S = 5.0   # first quick sleep/wake recovery, then back off dual retries
 DUAL_RECOVER_MAX_S = 60.0
 DUAL_RECOVER_MAX_TRIES = 4      # give up re-arming dual HID after this many failures until reconnect
+WAKE_CONFIRM_S = 2.5            # uninterrupted frames required before trusting a timeout/dual fallback as a wake
 
 
 def _capture(page: cdp.Page | render.ElectronBridgePage) -> tuple[bytes, Image.Image | None]:
@@ -378,10 +379,13 @@ class _Sender(threading.Thread):
                             r.log(f"page cache {library.page_label(cache_page)}: {_frame_error(exc)}")
                             continue
                 if getattr(r, "_stall_pending", False) and not getattr(r, "_firmware_sleep", False):
-                    r._recover_after_stall()
+                    r._note_wake_candidate("stall")
                 observe = getattr(r, "_observe_dual_health", None)
                 if observe is not None:
                     observe()
+                finish = getattr(r, "_finish_wake_if_confirmed", None)
+                if finish is not None:
+                    finish()
                 self.failures = 0
                 self.sleep_failures = 0
                 r._telemetry_timeouts = 0
@@ -397,6 +401,9 @@ class _Sender(threading.Thread):
                     pacing.back_off()
                 self.failures += 1
                 self.shown = None
+                cancel = getattr(r, "_cancel_wake_candidate", None)
+                if cancel is not None:
+                    cancel()
                 r.log(f"send failed ({self.failures}): {_frame_error(exc)}")
                 if isinstance(exc, Timeout):
                     r._note_stall_timeout()
@@ -498,6 +505,8 @@ class WidgetRunner:
         self._dual_healthy_confirmed: int | None = None
         self._dual_recover_streak = 0
         self._dual_retry_at = 0.0
+        self._wake_confirm_at = 0.0
+        self._wake_confirm_reason: str | None = None
         self.on_firmware_sleep_change: Callable[[bool], None] | None = None
         self.on_transport_recovered: Callable[[], None] | None = None
         self.keyboard_awake: Callable[[], bool] | None = None
@@ -571,6 +580,7 @@ class WidgetRunner:
         with self._stall_lock:
             self._stall_pending = False
             self._stall_confirmed = None
+        self._cancel_wake_candidate()
         if asleep:
             self._firmware_sleep_at = time.monotonic()
             self.log("keyboard firmware sleep: pausing screen transfer (press any key to wake)")
@@ -668,10 +678,9 @@ class WidgetRunner:
         if now < self._dual_retry_at:
             return
         if self._dual_recover_streak == 0:
-            self._dual_recover_streak = 1
-            self._dual_retry_at = now + DUAL_RECOVER_COOLDOWN_S
-            self.log("dual HID failed but BA frames still flow: quick sleep/wake, restoring panel")
-            self._recover_after_stall(force_recover=True, min_confirmed=self._dual_healthy_confirmed)
+            # Sleep onset also drops dual HID for a moment, so wait for uninterrupted
+            # frames before treating the fallback as a wake and touching the panel.
+            self._note_wake_candidate("dual fallback")
             return
         if self._dual_recover_streak >= DUAL_RECOVER_MAX_TRIES:
             return
@@ -679,6 +688,41 @@ class WidgetRunner:
         self._dual_recover_streak += 1
         self._dual_retry_at = now + delay
         self._reset_screen_after_sleep(min_confirmed=self._dual_healthy_confirmed)
+
+    def _note_wake_candidate(self, reason: str) -> None:
+        """A timeout or dual-HID fallback may mean the keyboard briefly slept and woke.
+
+        Sleep onset looks identical for a second or two (the keyboard cuts its endpoints
+        before the screen goes dark), so never restore the panel right away: require
+        WAKE_CONFIRM_S of uninterrupted successful frames first."""
+        if getattr(self, "_firmware_sleep", False) or self._wake_confirm_at:
+            return
+        self._wake_confirm_at = time.monotonic() + WAKE_CONFIRM_S
+        self._wake_confirm_reason = reason
+        self.log(f"{reason} candidate: waiting for {WAKE_CONFIRM_S:.1f}s of healthy frames")
+
+    def _cancel_wake_candidate(self) -> None:
+        self._wake_confirm_at = 0.0
+        self._wake_confirm_reason = None
+
+    def _finish_wake_if_confirmed(self) -> None:
+        if not self._wake_confirm_at or getattr(self, "_firmware_sleep", False):
+            return
+        if time.monotonic() < self._wake_confirm_at:
+            return
+        reason = self._wake_confirm_reason
+        self._wake_confirm_at = 0.0
+        self._wake_confirm_reason = None
+        if reason == "dual fallback":
+            # Count this as the first recovery so a still-broken dual path backs off
+            # instead of re-entering confirmation and touching the panel again.
+            self._dual_recover_streak = 1
+            self._dual_retry_at = time.monotonic() + DUAL_RECOVER_COOLDOWN_S
+            self.log("dual HID failed but BA frames still flow: quick sleep/wake, restoring panel")
+            self._recover_after_stall(force_recover=True, min_confirmed=self._dual_healthy_confirmed)
+            return
+        self.log(f"wake confirmed ({reason}): restoring panel")
+        self._recover_after_stall()
 
     def _note_stall_timeout(self) -> None:
         """Mark a transient HID timeout and snapshot confirmed frames so quick wake clears only this stall."""
@@ -744,6 +788,7 @@ class WidgetRunner:
             except Timeout as exc:
                 self.log(f"keyboard status: {exc}")
                 self._note_stall_timeout()
+                self._cancel_wake_candidate()
                 self._telemetry_timeouts += 1
                 if self._telemetry_timeouts >= SLEEP_ACK_FAILURES and not self._firmware_sleep and self._screen_enum():
                     self._set_firmware_sleep(True)
@@ -754,7 +799,8 @@ class WidgetRunner:
             else:
                 self._telemetry_timeouts = 0
                 if self._stall_pending and not self._firmware_sleep:
-                    self._recover_after_stall()
+                    self._note_wake_candidate("stall")
+                self._finish_wake_if_confirmed()
                 self._keyboard = {"kb_battery": k.battery if k.reported else None,
                                   "kb_charging": k.charging, "kb_link": k.link}
         return self._keyboard

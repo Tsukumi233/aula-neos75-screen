@@ -555,7 +555,8 @@ def test_run_loop_fast_wake_handshake_failure_falls_back_to_full_boot_wait(tmp_p
     assert any("唤醒后握手未就绪" in line for line in logs)
 
 
-def test_single_timeout_then_wake_recovers_dual_and_backlight(tmp_path: Path) -> None:
+def test_single_timeout_then_wake_recovers_dual_and_backlight(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    monkeypatch.setattr(runner, "WAKE_CONFIRM_S", 0.0)
     logs: list[str] = []
     wrunner = _runner(tmp_path, logs)
     wrunner.keyboard_interval = 0.0
@@ -588,6 +589,7 @@ def test_single_timeout_then_wake_recovers_dual_and_backlight(tmp_path: Path) ->
 
 
 def test_sender_timeout_then_success_runs_stall_recovery(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(runner, "WAKE_CONFIRM_S", 0.0)
     logs: list[str] = []
     wrunner = _runner(tmp_path, logs)
     sender = runner._Sender(wrunner)
@@ -754,10 +756,16 @@ def test_dual_fallback_without_timeout_restores_panel_once(tmp_path: Path, monke
                                      display_trace=lambda: {"confirmed": 10},
                                      reset_after_firmware_sleep=Mock(side_effect=reset))
     monkeypatch.setattr(runner, "DUAL_RECOVER_COOLDOWN_S", 0.0)
+    monkeypatch.setattr(runner, "WAKE_CONFIRM_S", 0.0)
     # Observe healthy dual traffic first, then simulate a quick sleep/wake fallback to BA.
     wrunner._observe_dual_health()
     wrunner.screen.dual_hid_error = "START reply: dual HID reply missing for 0x0e"
     wrunner._observe_dual_health()
+    # Sleep onset also drops dual HID for a moment: wait for WAKE_CONFIRM_S of healthy
+    # frames before restoring the panel.
+    assert len(recovered) == 0
+    assert any("dual fallback candidate" in line for line in logs)
+    wrunner._finish_wake_if_confirmed()
     assert len(recovered) == 1
     assert any("quick sleep/wake, restoring panel" in line for line in logs)
     assert wrunner.screen.dual_hid_error is None
@@ -801,3 +809,27 @@ def test_dual_fallback_is_ignored_while_firmware_sleep_is_announced(tmp_path: Pa
     wrunner._observe_dual_health()
     wrunner.on_transport_recovered.assert_not_called()
     wrunner.screen.reset_after_firmware_sleep.assert_not_called()
+
+
+def test_wake_candidate_waits_for_uninterrupted_frames(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    logs: list[str] = []
+    wrunner = _runner(tmp_path, logs)
+    recovered: list[int] = []
+    wrunner.on_transport_recovered = lambda: recovered.append(1)
+    monkeypatch.setattr(runner, "WAKE_CONFIRM_S", 10.0)
+    wrunner._note_wake_candidate("stall")
+    wrunner._finish_wake_if_confirmed()
+    assert recovered == []  # still inside the confirmation window
+
+    # A failed frame means the keyboard is going to sleep, not waking: drop the candidate.
+    wrunner._cancel_wake_candidate()
+    wrunner._finish_wake_if_confirmed()
+    assert recovered == []
+
+    # Once frames keep succeeding past the window, the wake is trusted.
+    monkeypatch.setattr(runner, "WAKE_CONFIRM_S", 0.0)
+    wrunner._stall_pending = True
+    wrunner._note_wake_candidate("stall")
+    wrunner._finish_wake_if_confirmed()
+    assert len(recovered) == 1
+    assert any("wake confirmed (stall)" in line for line in logs)
