@@ -555,8 +555,6 @@ def test_run_loop_fast_wake_handshake_failure_falls_back_to_full_boot_wait(tmp_p
     assert any("唤醒后握手未就绪" in line for line in logs)
 
 
-
-
 def test_single_timeout_then_wake_recovers_dual_and_backlight(tmp_path: Path) -> None:
     logs: list[str] = []
     wrunner = _runner(tmp_path, logs)
@@ -565,6 +563,7 @@ def test_single_timeout_then_wake_recovers_dual_and_backlight(tmp_path: Path) ->
     wrunner.screen = SimpleNamespace(
         sleep_paused=False,
         capabilities=SimpleNamespace(telemetry=True),
+        display_trace=lambda: {"confirmed": 12},
         keyboard=Mock(side_effect=[
             Timeout("no reply to 3B 05"),
             SimpleNamespace(battery=100, reported=True, charging=False, link="wired"),
@@ -577,11 +576,12 @@ def test_single_timeout_then_wake_recovers_dual_and_backlight(tmp_path: Path) ->
     # One timeout is not enough to announce sleep; the keyboard woke before the 3rd poll.
     wrunner._keyboard_status()
     assert wrunner._stall_pending is True and wrunner._firmware_sleep is False
+    assert wrunner._stall_confirmed == 12
     assert recovered == [] and reset.call_count == 0
 
     wrunner._keyboard_status()
     assert wrunner._stall_pending is False
-    assert reset.call_args == call(force=True)
+    assert reset.call_args == call(min_confirmed=12)
     assert recovered == [True]
     assert any("keyboard awake: resuming screen transfer" in line for line in logs)
     assert any("cleared transfer error" in line for line in logs)
@@ -593,7 +593,11 @@ def test_sender_timeout_then_success_runs_stall_recovery(monkeypatch, tmp_path: 
     sender = runner._Sender(wrunner)
     wrunner._sender = sender
     reset = Mock(return_value=True)
-    wrunner.screen = SimpleNamespace(sleep_paused=False, reset_after_firmware_sleep=reset)
+    wrunner.screen = SimpleNamespace(
+        sleep_paused=False,
+        display_trace=lambda: {"confirmed": 7},
+        reset_after_firmware_sleep=reset,
+    )
     recovered: list[bool] = []
     wrunner.on_transport_recovered = lambda: recovered.append(True)
     attempts = {"n": 0}
@@ -626,11 +630,11 @@ def test_sender_timeout_then_success_runs_stall_recovery(monkeypatch, tmp_path: 
         sender.cv.notify_all()
     sender.join(timeout=2.0)
     assert recovered == [True]
-    assert reset.call_args == call(force=True)
+    assert reset.call_args == call(min_confirmed=7)
     assert sender.fatal is None and sender.lost is None
 
 
-def test_forced_reset_clears_timeout_error_confirmed_by_ba_frames() -> None:
+def test_forced_and_min_confirmed_reset_scope() -> None:
     screen = Screen.__new__(Screen)
     screen.use_dual_hid = True
     screen._dual_supported = True
@@ -641,21 +645,50 @@ def test_forced_reset_clears_timeout_error_confirmed_by_ba_frames() -> None:
     screen._trace.fail(screen._trace.latest, Timeout("dual HID reply missing for 0x10"))
     screen._trace.confirmed = 20  # slower BA frames confirmed after the timeout
 
+    # Without force/min_confirmed, or with a later stall at confirmed=20, an older error at 5 is preserved.
     assert screen.reset_after_firmware_sleep() is False
+    assert screen.reset_after_firmware_sleep(min_confirmed=20) is False
     assert screen.dual_hid_error is not None
+    assert screen._trace.snapshot()["first_error"] is not None
 
-    assert screen.reset_after_firmware_sleep(force=True) is True
+    # A stall that began at confirmed=5 clears the error recorded at 5 even after BA frame 20 confirmed.
+    assert screen.reset_after_firmware_sleep(min_confirmed=5) is True
     assert screen.dual_hid_error is None
     assert screen.dual_hid_active
     assert screen._trace.snapshot()["first_error"] is None
 
+    # Explicit force=True remains supported.
+    screen.dual_hid_error = "FRAME_DONE reply: forced"
+    screen._dual_error_confirmed = 1
+    screen._trace.confirmed = 1
+    screen._trace.fail(screen._trace.latest, Timeout("forced"))
+    screen._trace.confirmed = 25
+    assert screen.reset_after_firmware_sleep(force=True) is True
+    assert screen.dual_hid_error is None
+    assert screen._trace.snapshot()["first_error"] is None
 
-def test_engine_transport_recovered_kicks_backlight_edge(tmp_path: Path) -> None:
+
+def test_engine_transport_recovered_kicks_backlight_edge_and_persists_on_failure(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(engine_mod.time, "sleep", lambda _s: None)
     logs: list[str] = []
     engine, screen = _panel_engine(tmp_path, logs)
     engine._on_transport_recovered()
     assert screen.set_backlight.call_args_list == [call(0), call(None)]
+    assert not (tmp_path / "screen-panel-dark").exists()
     assert any("screen backlight restored to 80%" in line for line in logs)
+
+    # A failed kick persists screen-panel-dark so the next confirmed frame retries recovery.
+    screen.set_backlight.reset_mock()
+    screen.set_backlight.side_effect = ProtocolError("device refused live backlight (requires armed session)")
+    engine._on_transport_recovered()
+    assert (tmp_path / "screen-panel-dark").exists()
+
+    # An active backlight claim (e.g. standby) skips cleanly without creating a dark marker.
+    (tmp_path / "screen-panel-dark").unlink()
+    screen.set_backlight.side_effect = None
+    engine._backlight_claims = {"standby": {"percent": 80, "override": False}}
+    engine._on_transport_recovered()
+    assert not (tmp_path / "screen-panel-dark").exists()
 
 
 def test_sleep_probe_reconnects_when_keyboard_woke_but_screen_link_stalled() -> None:
@@ -688,6 +721,14 @@ def test_keyboard_awake_via_reports_via_state_and_marks_wake(tmp_path: Path) -> 
     assert engine._sleep_wake_at is not None
     assert engine._kb_probe["minutes"] == 5
 
+    # A 2.4G dongle response must not be mistaken for a wired keyboard wake.
+    engine._kb_probe = {}
+    engine._sleep_wake_at = None
+    engine.kb = SimpleNamespace(wired_sleep_read=Mock(return_value={"connection": "2.4g",
+                                                                     "minutes": 5, "proximity_wake": 1}))
+    assert engine._keyboard_awake_via() is False
+    assert engine._sleep_wake_at is None
+
     engine._kb_probe = {}
     engine._sleep_wake_at = None
     engine.kb = SimpleNamespace(wired_sleep_read=Mock(side_effect=Timeout("no reply")))
@@ -701,17 +742,21 @@ def test_dual_fallback_without_timeout_restores_panel_once(tmp_path: Path, monke
     recovered: list[int] = []
     wrunner.on_transport_recovered = lambda: recovered.append(1)
 
-    def reset(force: bool = False) -> bool:
-        assert force is True
+    def reset(*, min_confirmed: int | None = None, force: bool = False) -> bool:
+        assert min_confirmed == 10 or force is True
         if wrunner.screen.dual_hid_error is not None:
             wrunner.screen.dual_hid_error = None
             return True
         return False
 
-    wrunner.screen = SimpleNamespace(dual_hid_error="START reply: dual HID reply missing for 0x0e",
-                                     dual_hid_frames=0,
+    wrunner.screen = SimpleNamespace(dual_hid_error=None,
+                                     dual_hid_frames=10,
+                                     display_trace=lambda: {"confirmed": 10},
                                      reset_after_firmware_sleep=Mock(side_effect=reset))
     monkeypatch.setattr(runner, "DUAL_RECOVER_COOLDOWN_S", 0.0)
+    # Observe healthy dual traffic first, then simulate a quick sleep/wake fallback to BA.
+    wrunner._observe_dual_health()
+    wrunner.screen.dual_hid_error = "START reply: dual HID reply missing for 0x0e"
     wrunner._observe_dual_health()
     assert len(recovered) == 1
     assert any("quick sleep/wake, restoring panel" in line for line in logs)
@@ -726,11 +771,23 @@ def test_dual_fallback_without_timeout_restores_panel_once(tmp_path: Path, monke
     assert wrunner.screen.reset_after_firmware_sleep.call_count == runner.DUAL_RECOVER_MAX_TRIES
 
     # Confirmed dual frames re-arm the recovery path for a later sleep.
-    wrunner.screen.dual_hid_frames = 3
+    wrunner.screen.dual_hid_frames = 13
     wrunner.screen.dual_hid_error = None
     wrunner._observe_dual_health()
     assert wrunner._dual_recover_streak == 0
     assert len(recovered) == 1
+
+
+def test_dual_fallback_on_startup_without_any_dual_frame_is_not_treated_as_sleep(tmp_path: Path) -> None:
+    logs: list[str] = []
+    wrunner = _runner(tmp_path, logs)
+    wrunner.on_transport_recovered = Mock()
+    wrunner.screen = SimpleNamespace(dual_hid_error="EP0 Feature 1/1: failed",
+                                     dual_hid_frames=0,
+                                     reset_after_firmware_sleep=Mock(return_value=True))
+    wrunner._observe_dual_health()
+    wrunner.on_transport_recovered.assert_not_called()
+    wrunner.screen.reset_after_firmware_sleep.assert_not_called()
 
 
 def test_dual_fallback_is_ignored_while_firmware_sleep_is_announced(tmp_path: Path) -> None:
@@ -739,6 +796,7 @@ def test_dual_fallback_is_ignored_while_firmware_sleep_is_announced(tmp_path: Pa
     wrunner._firmware_sleep = True
     wrunner.on_transport_recovered = Mock()
     wrunner.screen = SimpleNamespace(dual_hid_error="START reply: Timeout",
+                                     dual_hid_frames=10,
                                      reset_after_firmware_sleep=Mock(return_value=True))
     wrunner._observe_dual_health()
     wrunner.on_transport_recovered.assert_not_called()

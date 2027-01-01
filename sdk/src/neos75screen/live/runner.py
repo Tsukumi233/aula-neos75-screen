@@ -399,8 +399,7 @@ class _Sender(threading.Thread):
                 self.shown = None
                 r.log(f"send failed ({self.failures}): {_frame_error(exc)}")
                 if isinstance(exc, Timeout):
-                    if not r._firmware_sleep:
-                        r._stall_pending = True
+                    r._note_stall_timeout()
                     self.sleep_failures += 1
                     if self.sleep_failures >= SLEEP_ACK_FAILURES and not r._firmware_sleep and r._screen_enum():
                         r._set_firmware_sleep(True)
@@ -491,9 +490,12 @@ class WidgetRunner:
         self._firmware_sleep_at: float | None = None
         self._sleep_probe_at = 0.0
         self._telemetry_timeouts = 0
+        self._stall_lock = threading.Lock()
         self._stall_pending = False
+        self._stall_confirmed: int | None = None
         self._sleep_misses = 0
         self._dual_frames = 0
+        self._dual_healthy_confirmed: int | None = None
         self._dual_recover_streak = 0
         self._dual_retry_at = 0.0
         self.on_firmware_sleep_change: Callable[[bool], None] | None = None
@@ -566,7 +568,9 @@ class WidgetRunner:
         self._sleep_probe_at = 0.0
         self._telemetry_timeouts = 0
         self._sleep_misses = 0
-        self._stall_pending = False
+        with self._stall_lock:
+            self._stall_pending = False
+            self._stall_confirmed = None
         if asleep:
             self._firmware_sleep_at = time.monotonic()
             self.log("keyboard firmware sleep: pausing screen transfer (press any key to wake)")
@@ -612,6 +616,7 @@ class WidgetRunner:
             probe = screen.keyboard
         try:
             probe()
+            self._sleep_misses = 0
             return True
         except DeviceLost:
             raise
@@ -620,7 +625,8 @@ class WidgetRunner:
             # If the keyboard itself answers again while the screen still times out, the
             # link is stalled and only a fresh open (reconnect) brings the panel back.
             self._sleep_misses += 1
-            if self._sleep_misses >= SLEEP_PROBE_STALL_HOPS and self.keyboard_awake is not None:
+            stopping = bool(self._sender is not None and self._sender.stopping)
+            if not stopping and self._sleep_misses >= SLEEP_PROBE_STALL_HOPS and self.keyboard_awake is not None:
                 self._sleep_misses = 0
                 try:
                     awake = bool(self.keyboard_awake())
@@ -638,19 +644,25 @@ class WidgetRunner:
         second or two wakes the keyboard before the three-timeout detector fires, so
         the in-flight frame simply retries over BA and succeeds. No exception reaches
         the sender, yet the firmware blanked the panel and Screen latched
-        dual_hid_error. Treat that fallback as a wake boundary: restore the panel and
-        clear the latch once, then retry dual HID with backoff without touching the
+        dual_hid_error. Treat that fallback as a wake boundary only after dual HID has
+        actually worked on this connection (`dual_hid_frames > 0`): restore the panel
+        and clear the latch once, then retry dual HID with backoff without touching the
         backlight again."""
         screen = self.screen
         if screen is None or getattr(self, "_firmware_sleep", False):
             return
         frames = int(getattr(screen, "dual_hid_frames", 0))
+        error = getattr(screen, "dual_hid_error", None)
         if frames != self._dual_frames:
             # Confirmed dual frames are the only proof the dual path is healthy again.
             self._dual_frames = frames
+            if not error:
+                trace = screen.display_trace() if hasattr(screen, "display_trace") else None
+                self._dual_healthy_confirmed = int(trace.get("confirmed") or 0) if trace else None
             self._dual_recover_streak = 0
-        error = getattr(screen, "dual_hid_error", None)
-        if not error:
+        if not error or self._dual_frames <= 0:
+            # Never treat a startup dual-HID incompatibility (0 confirmed dual frames)
+            # as keyboard firmware sleep.
             return
         now = time.monotonic()
         if now < self._dual_retry_at:
@@ -659,35 +671,57 @@ class WidgetRunner:
             self._dual_recover_streak = 1
             self._dual_retry_at = now + DUAL_RECOVER_COOLDOWN_S
             self.log("dual HID failed but BA frames still flow: quick sleep/wake, restoring panel")
-            self._recover_after_stall()
+            self._recover_after_stall(force_recover=True, min_confirmed=self._dual_healthy_confirmed)
             return
         if self._dual_recover_streak >= DUAL_RECOVER_MAX_TRIES:
             return
         delay = min(DUAL_RECOVER_MAX_S, DUAL_RECOVER_COOLDOWN_S * (2 ** (self._dual_recover_streak - 1)))
         self._dual_recover_streak += 1
         self._dual_retry_at = now + delay
-        reset = getattr(screen, "reset_after_firmware_sleep", None)
-        if reset is not None:
-            try:
-                reset(force=True)
-            except Exception:  # noqa: BLE001 - optional diagnostic hook
-                pass
+        self._reset_screen_after_sleep(min_confirmed=self._dual_healthy_confirmed)
 
-    def _recover_after_stall(self) -> None:
-        """A timeout followed by success means the keyboard slept briefly and woke before
-        the three-timeout sleep detector fired. The firmware already dimmed the LCD panel
-        and Screen latched dual HID as failed, so clear that stale error, restore the
-        backlight edge and let the next frame retry dual HID."""
-        self._stall_pending = False
+    def _note_stall_timeout(self) -> None:
+        """Mark a transient HID timeout and snapshot confirmed frames so quick wake clears only this stall."""
+        with self._stall_lock:
+            if self._firmware_sleep or self._stall_pending:
+                return
+            screen = self.screen
+            trace = screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None
+            self._stall_confirmed = int(trace.get("confirmed") or 0) if trace else None
+            self._stall_pending = True
+
+    def _reset_screen_after_sleep(self, *, min_confirmed: int | None = None) -> bool:
+        if self.screen is None:
+            return False
+        reset = getattr(self.screen, "reset_after_firmware_sleep", None)
+        if reset is None:
+            return False
+        try:
+            return bool(reset(min_confirmed=min_confirmed))
+        except TypeError:
+            try:
+                return bool(reset(force=True))
+            except TypeError:
+                return bool(reset())
+        except Exception:  # noqa: BLE001 - optional diagnostic hook
+            return False
+
+    def _recover_after_stall(self, *, force_recover: bool = False, min_confirmed: int | None = None) -> None:
+        """A timeout (or dual-HID fallback after healthy dual traffic) followed by success
+        means the keyboard slept briefly and woke before the three-timeout sleep detector
+        fired. Clear errors recorded at/after this stall, restore the backlight edge and
+        let the next frame retry dual HID."""
+        with self._stall_lock:
+            if self._firmware_sleep:
+                return
+            if not self._stall_pending and not force_recover:
+                return
+            since_confirmed = self._stall_confirmed if self._stall_pending else min_confirmed
+            self._stall_pending = False
+            self._stall_confirmed = None
         self.log("keyboard awake: resuming screen transfer")
-        if self.screen is not None:
-            reset = getattr(self.screen, "reset_after_firmware_sleep", None)
-            if reset is not None:
-                try:
-                    if reset(force=True):
-                        self.log("firmware sleep: cleared transfer error, dual HID resumes after wake")
-                except Exception:  # noqa: BLE001 - optional diagnostic hook
-                    pass
+        if self._reset_screen_after_sleep(min_confirmed=since_confirmed):
+            self.log("firmware sleep: cleared transfer error, dual HID resumes after wake")
         self._keyboard_at = float("-inf")
         if self.on_transport_recovered is not None:
             try:
@@ -709,8 +743,7 @@ class WidgetRunner:
                 raise
             except Timeout as exc:
                 self.log(f"keyboard status: {exc}")
-                if not self._firmware_sleep:
-                    self._stall_pending = True
+                self._note_stall_timeout()
                 self._telemetry_timeouts += 1
                 if self._telemetry_timeouts >= SLEEP_ACK_FAILURES and not self._firmware_sleep and self._screen_enum():
                     self._set_firmware_sleep(True)
@@ -1194,37 +1227,50 @@ class WidgetRunner:
         return next((i for i, page in enumerate(self.pages) if page.stem == stem), None)
 
     def _resume_knob_page(self, wanted: int) -> None:
-        """Turn the device's knob page to `wanted` so its page events pick up the remembered page."""
-        if self.screen is None or not getattr(self.screen.capabilities, "test_knob", False):
+        """Move linearly within host pages to `wanted` without ever crossing onto stock pages.
+
+        Host pages sit inside a bounded segment [0, count - 1] of the stock cycle; wrapping
+        past 0 or count - 1 leaves realtime mode and triggers a stock flash save. Enter the
+        armed realtime slot first so `inject_knob` moves host pages instead of stock pages."""
+        if (self.screen is None or self._hidden
+                or not getattr(self.screen.capabilities, "test_knob", False)
+                or not (0 <= wanted < len(self.pages)) or wanted == self.index):
             return
-        count = len(self.pages)
-        steps = (wanted - self.index) % count
-        direction = 1
-        if steps > count // 2:
-            steps, direction = count - steps, -1
         try:
+            if not getattr(self.screen, "visible", False):
+                self.screen.enter()
+            if not getattr(self.screen, "visible", False):
+                return
+            direction = 1 if wanted > self.index else -1
+            steps = abs(wanted - self.index)
             for _ in range(steps):
                 self.screen.inject_knob(direction)
         except Exception:  # noqa: BLE001 - page memory must never block the display
             pass
 
-    def _register(self) -> None:
+    def _register(self, *, initial: bool = True) -> None:
         """Tell the firmware how many pages there are; it answers with the page it shows."""
         with self._reset_cache():
             if self.skip_stock_pages and self.screen.capabilities.host_pages:
                 self.screen.set_pages(1)
+                if initial:
+                    remembered = self._remembered_index()
+                    if remembered is not None and remembered != self.index:
+                        self.index = remembered
+                        if self.on_local_page is not None:
+                            self.on_local_page(PageEvent(self.index, len(self.pages)))
+            elif self.paged:
+                self.index = min(self.screen.set_pages(len(self.pages)), len(self.pages) - 1)
+                if initial:
+                    saved = self._remembered_index()
+                    if saved is not None and saved != self.index:
+                        self._resume_knob_page(saved)
+                self.log(f"{len(self.pages)} page(s) in the knob cycle: "
+                         + ", ".join(f"{self.page_label(i)} {p.name}" for i, p in enumerate(self.pages)))
+            elif initial:
                 remembered = self._remembered_index()
                 if remembered is not None and remembered != self.index:
                     self.index = remembered
-                    if self.on_local_page is not None:
-                        self.on_local_page(PageEvent(self.index, len(self.pages)))
-            elif self.paged:
-                self.index = min(self.screen.set_pages(len(self.pages)), len(self.pages) - 1)
-                saved = self._remembered_index()
-                if saved is not None and saved != self.index:
-                    self._resume_knob_page(saved)
-                self.log(f"{len(self.pages)} page(s) in the knob cycle: "
-                         + ", ".join(f"{self.page_label(i)} {p.name}" for i, p in enumerate(self.pages)))
 
     # --- main loop ---------------------------------------------------------------------------------
 
@@ -1316,6 +1362,7 @@ class WidgetRunner:
                 if changed is not None:
                     if self.temporary is None and self._can_update_options_inplace(self.pages, changed, tabs, sources):
                         self._apply_inplace_option_updates(changed, tabs)
+                        self._remember_page()
                     else:
                         current = self.pages[self.index]
                         if current not in changed:
@@ -1325,9 +1372,10 @@ class WidgetRunner:
                             self._last_frame = None
                         self.pages = changed
                         browser = self._sync_tabs(browser, tabs, sources, browser_args)
-                        self._register()
+                        self._register(initial=False)
                         if not self.paged:
                             self.index = changed.index(current) if current in changed else 0
+                        self._remember_page()
                         self._target = None
                         self._force.set()
                 elif self._reload_edited_tabs(tabs, sources):

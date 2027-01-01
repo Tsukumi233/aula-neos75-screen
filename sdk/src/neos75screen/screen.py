@@ -132,12 +132,15 @@ class _DisplayTrace:
                                         winerror=winerror if isinstance(winerror, int) else None)
                 self._first_error_confirmed = self.confirmed
 
-    def clear_error(self, *, only_unconfirmed_since: bool = False) -> bool:
+    def clear_error(self, *, only_unconfirmed_since: bool = False, min_confirmed: int | None = None) -> bool:
         """Forget the first error after the condition that caused it has gone away."""
         with self._lock:
             if self.first_error is None:
                 return False
-            if (only_unconfirmed_since and self._first_error_confirmed is not None
+            if min_confirmed is not None:
+                if self._first_error_confirmed is not None and self._first_error_confirmed < min_confirmed:
+                    return False
+            elif (only_unconfirmed_since and self._first_error_confirmed is not None
                     and self.confirmed != self._first_error_confirmed):
                 return False
             self.first_error = None
@@ -387,34 +390,43 @@ class Screen:
         """Both firmware and OS support dual transfers and no fallback has occurred."""
         return self.use_dual_hid and self._dual_supported and self.dual_hid_error is None
 
-    def reset_after_firmware_sleep(self, *, force: bool = False) -> bool:
+    def reset_after_firmware_sleep(self, *, min_confirmed: int | None = None, force: bool = False) -> bool:
         """Clear transfer errors caused by the keyboard's own wired sleep.
 
         A frame in flight when V3.0.7+ suspends HID times out (usually at FRAME_DONE or
         START), which latches dual_hid_error (and on Windows, dual_hid_concurrent_error)
         and would leave the connection on the slower BA or serialized path after wake.
-        Only errors with no subsequent confirmed frames are cleared, preserving any real
-        transport fault observed earlier in the session. `force` is used when the sleep was
-        never announced (the keyboard woke before three timeouts) and slower BA frames were
-        confirmed after the timeout: the error is still the only evidence of that sleep.
+        Only errors with no subsequent confirmed frames (or errors recorded at/after
+        `min_confirmed` when a quick wake already confirmed a BA frame before stall
+        recovery ran) are cleared, preserving any real transport fault observed earlier
+        in the session. `force` overrides the confirmation check explicitly.
         Returns True when a latched dual error was cleared."""
         confirmed = self._trace.confirmed
+
+        def eligible(recorded_at: int | None) -> bool:
+            if force or recorded_at is None:
+                return True
+            if min_confirmed is not None:
+                return recorded_at >= min_confirmed
+            return recorded_at == confirmed
+
         cleared = False
-        dual_at = getattr(self, "_dual_error_confirmed", None)
-        if self.dual_hid_error is not None and (force or dual_at is None or dual_at == confirmed):
+        if self.dual_hid_error is not None and eligible(getattr(self, "_dual_error_confirmed", None)):
             self.dual_hid_error = None
             self._dual_error_confirmed = None
             cleared = True
-        concurrent_at = getattr(self, "_dual_concurrent_confirmed", None)
-        if getattr(self, "dual_hid_concurrent_error", None) is not None and (
-                force or concurrent_at is None or concurrent_at == confirmed):
+        if getattr(self, "dual_hid_concurrent_error", None) is not None and eligible(
+                getattr(self, "_dual_concurrent_confirmed", None)):
             self.dual_hid_concurrent_error = None
             self._dual_concurrent_confirmed = None
             if getattr(self, "_dual_concurrent_auto_serialized", False):
                 self.dual_hid_serialized = False
                 self._dual_concurrent_auto_serialized = False
             cleared = True
-        self._trace.clear_error(only_unconfirmed_since=not force)
+        self._trace.clear_error(
+            only_unconfirmed_since=(not force and min_confirmed is None),
+            min_confirmed=None if force else min_confirmed,
+        )
         return cleared
 
     def display_trace(self) -> dict:

@@ -484,7 +484,13 @@ class Engine:
         """A frame succeeded right after a timeout: the keyboard slept and woke between
         polls, so the sleep detector never fired. The panel may still be dark; restore it."""
         self._panel_dark_retry_at = 0.0
-        self._kick_screen_backlight()
+        self._standby_activity()
+        self._wired_sleep_activity("firmware_wake")
+        if not self._kick_screen_backlight() and getattr(self, "_kick_last_failed", False):
+            screen = getattr(self, "_screen", None)
+            trace = screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None
+            self._panel_dark_after_confirmed = int(trace.get("confirmed") or 0) if trace else 0
+            self._mark_panel_dark()
 
     def _panel_dark_marker(self) -> Path | None:
         config = getattr(self, "config", None)
@@ -527,6 +533,7 @@ class Engine:
         Firmware wakes the keyboard LEDs but leaves the panel dark until the host writes PWM."""
         lock = getattr(self, "_backlight_lock", None)
         with (lock if lock is not None else nullcontext()):
+            self._kick_last_failed = False
             if getattr(self, "_backlight_claims", None):
                 return False
             screen = getattr(self, "_screen", None)
@@ -548,7 +555,9 @@ class Engine:
                 screen.set_backlight(0)
                 # Back-to-back PWM writes can be coalesced by the screen firmware, leaving the
                 # panel dark after a long/short sleep; keep the falling edge briefly.
-                time.sleep(BACKLIGHT_EDGE_HOLD_S)
+                sleep = getattr(time, "sleep", None)
+                if sleep is not None:
+                    sleep(BACKLIGHT_EDGE_HOLD_S)
                 status = screen.set_backlight(target if override else None)
                 self._kick_restore_target = None
                 if hasattr(status, "percent") and hasattr(status, "override"):
@@ -565,6 +574,7 @@ class Engine:
                 self.log(f"screen wake: screen backlight restored to {target}%")
                 return True
             except Exception as exc:  # noqa: BLE001 - backlight recovery must never break the runner
+                self._kick_last_failed = True
                 self.log(f"screen wake: backlight restore failed: {exc}")
                 return False
 
@@ -579,7 +589,7 @@ class Engine:
             state = self.kb.wired_sleep_read()
         except Exception:  # noqa: BLE001 - keyboard still asleep or held by another app
             return False
-        if not isinstance(state, dict) or not state:
+        if not isinstance(state, dict) or state.get("connection") != "wired":
             return False
         self._kb_probe = state
         ws = getattr(self, "wired_sleep", None)
@@ -1349,15 +1359,20 @@ class Engine:
                 recovering, waited_for_boot = True, False
                 last_logged_error = None
                 was_firmware_sleep = bool(getattr(runner, "_firmware_sleep", False))
+                had_frames = bool(screen is not None and hasattr(screen, "display_trace")
+                                  and (screen.display_trace().get("confirmed") or 0) > 0)
+                sleep_loss = was_firmware_sleep and (
+                    had_frames or dual_connected_at is None or time.monotonic() - dual_connected_at >= EARLY_LOSS_S
+                )
                 self.device_info = {}
                 self._record_display("lost", screen, winerror=getattr(exc.cause, "winerror", None),
                                      kind=type(exc.cause).__name__)
                 self.log(f"screen disconnected: {exc.cause}")
                 self._set_device("absent", str(exc), "DEVICE_LOST")
-                if was_firmware_sleep and self._early_loss_at is None:
+                if sleep_loss and self._early_loss_at is None:
                     self._sleep_wake_at = time.monotonic()
                     self._wake_fast_failed = False
-                if dual_connected_at is not None and not was_firmware_sleep:
+                if dual_connected_at is not None and not sleep_loss:
                     now = time.monotonic()
                     elapsed = now - dual_connected_at
                     if elapsed < EARLY_LOSS_S:
