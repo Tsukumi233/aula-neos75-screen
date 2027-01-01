@@ -622,6 +622,19 @@
               <button type="button" class="pill" data-source="github" role="radio" aria-checked="false">GitHub</button>
             </div>
           </div>
+          <div class="setting col" id="s-hardware-firmware">
+            <div>
+              <div class="setting-label">硬件固件</div>
+              <div class="dim" id="s-hw-desc">检测屏幕、键盘主控与 2.4G 接收器的官方版本；macOS / Windows 可直接校验并升级键盘主控</div>
+            </div>
+            <div id="s-hw-list" class="update-notes" aria-live="polite"></div>
+            <div class="update-actions">
+              <button class="pill" id="s-hw-check">检测固件</button>
+              <button class="pill primary hidden" id="s-hw-flash-kb">升级键盘主控 V3.0.7</button>
+              <button class="pill" id="s-hw-open-screen">前往屏幕固件</button>
+            </div>
+            <div class="dim" id="s-hw-status" role="status"></div>
+          </div>
           <details class="settings-advanced credits-fold" id="s-credits">
             <summary>致谢与灵感来源</summary>
             <div class="credits-body">

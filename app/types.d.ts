@@ -387,6 +387,9 @@ interface NeosBridge {
   firmwareReply: (id: string, action: string) => Promise<ActionResult>;
   firmwareCancel: () => Promise<ActionResult>;
   onFirmwareEvent: (cb: (evt: FlasherEvent) => void) => void;
+  hubFirmwareStatus: () => Promise<any>;
+  hubFirmwareVerify: () => Promise<any>;
+  hubFirmwareFlash: () => Promise<any>;
   restartService: () => Promise<ServiceInfo>;
   onServiceExit: (cb: (code: number | null) => void) => void;
   onServiceRestarted: (cb: (info: { service: ServiceInfo; code: number | null }) => void) => void;

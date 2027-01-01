@@ -119,6 +119,7 @@ FLASHER_FILES = (
     ("tools/flash.py", "flasher/tools/flash.py"),
     ("tools/enter_dfu.py", "flasher/tools/enter_dfu.py"),
     ("tools/patch_screen.py", "flasher/tools/patch_screen.py"),
+    ("tools/hub_firmware.py", "flasher/tools/hub_firmware.py"),
 )
 
 
