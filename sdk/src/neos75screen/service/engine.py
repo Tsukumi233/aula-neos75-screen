@@ -364,6 +364,11 @@ class Engine:
         self._kb_probe: dict = {}
         self._kb_probe_at = float("-inf")
         self._kb_probing = False
+        # While the runner announces firmware sleep, no VIA operation may scan the HID
+        # bus in this process (macOS IOKit SIGTRAPs inside hid_enumerate on suspended
+        # devices — a native crash that killed the service and lit the panel on restart).
+        self._via_gate_reason = self._keyboard_asleep_reason
+        self._wake_probe: Callable[[], dict | None] = self._fork_via_wake_probe
         self._suspend_stamp: tuple[float, float, int] | None = None
         self.visible: bool | None = None
         self.host_page: int | None = None
@@ -385,6 +390,7 @@ class Engine:
             fake_via = self._fake_module.FakeVia()
             self.kb = KeyboardControl(self.config.parent / "fake-keyboard", log=self.log, simulated=True,
                                       opener=lambda: via.Keyboard(fake_via, self.kb.definition, "wired"))
+        self.kb.gate = self._keyboard_asleep_reason  # block VIA opens while firmware sleep is announced
 
         # The knobs' own actions (knobmap): next to the selection file, independent of the runner (the volume
         # knob and the presses work without the screen; screen-knob turns need the screen in use).
@@ -578,16 +584,90 @@ class Engine:
                 self.log(f"screen wake: backlight restore failed: {exc}")
                 return False
 
+    def _keyboard_asleep_reason(self) -> str | None:
+        """A reason string while the runner announces keyboard firmware sleep, else None."""
+        if getattr(getattr(self, "_runner", None), "_firmware_sleep", False):
+            return "键盘固件休眠中，暂停访问键盘设置"
+        return None
+
+    def _fork_via_wake_probe(self) -> dict | None:
+        """Read the VIA sleep state in a forked child so a native crash cannot kill the service.
+
+        macOS IOKit SIGTRAPs inside `hid_enumerate` while the keyboard is suspended
+        (26 crash reports since 2026-12-25); the child does the scan + open + read and
+        only its own process dies. On platforms without fork (Windows) the read stays
+        in-process: the IOKit crash is macOS-specific."""
+        fork = getattr(os, "fork", None)
+        if fork is None:  # Windows: no fork, accept the in-process read
+            try:
+                return self.kb.wired_sleep_read()
+            except Exception:  # noqa: BLE001 - keyboard still asleep or held by another app
+                return None
+        from .. import via
+        read_fd, write_fd = os.pipe()
+        try:
+            pid = fork()
+        except OSError:
+            os.close(read_fd)
+            os.close(write_fd)
+            return None
+        if pid == 0:  # pragma: no cover - runs in the forked child
+            ok = False
+            try:
+                os.close(read_fd)
+                kb = via.Keyboard.open(self.kb.definition)
+                try:
+                    state = {"connection": kb.connection, "minutes": kb.system_item(7),
+                             "proximity_wake": kb.system_item(9)}
+                finally:
+                    kb.close()
+                os.write(write_fd, json.dumps(state).encode())
+                ok = True
+            except BaseException:  # noqa: BLE001 - the child must always exit
+                pass
+            finally:
+                try:
+                    os.close(write_fd)
+                except OSError:
+                    pass
+                os._exit(0 if ok else 1)
+        os.close(write_fd)
+        data = b""
+        deadline = time.monotonic() + 5.0
+        try:
+            while time.monotonic() < deadline:
+                import select
+                ready, _, _ = select.select([read_fd], [], [], max(0.0, deadline - time.monotonic()))
+                if not ready:
+                    break
+                chunk = os.read(read_fd, 4096)
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            os.close(read_fd)
+            try:
+                os.waitpid(pid, 0)
+            except (ChildProcessError, OSError):
+                pass
+        try:
+            state = json.loads(data.decode())
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return state if isinstance(state, dict) and state else None
+
     def _keyboard_awake_via(self) -> bool:
         """True when the keyboard's VIA link answers while the screen HID still times out.
 
         A short key press wakes the keyboard MCU first, but the screen link can stay
-        stalled until it is opened again. Report the wake so the runner reconnects."""
+        stalled until it is opened again. Report the wake so the runner reconnects.
+        The VIA read runs in a forked child: scanning the HID bus while the keyboard
+        sleeps can SIGTRAP the whole service on macOS (IOKit/hid_enumerate)."""
         if getattr(self, "fake", False) or getattr(self, "_kb_probing", False):
             return False
         try:
-            state = self.kb.wired_sleep_read()
-        except Exception:  # noqa: BLE001 - keyboard still asleep or held by another app
+            state = self._wake_probe()
+        except Exception:  # noqa: BLE001 - a broken probe must never break the runner
             return False
         if not isinstance(state, dict) or state.get("connection") != "wired":
             return False

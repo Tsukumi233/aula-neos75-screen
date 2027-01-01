@@ -5,7 +5,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock, patch, call
 
 import pytest
 from PIL import Image
@@ -717,8 +717,7 @@ def test_keyboard_awake_via_reports_via_state_and_marks_wake(tmp_path: Path) -> 
     engine, _ = _panel_engine(tmp_path, logs)
     engine._kb_probe = {}
     engine._sleep_wake_at = None
-    engine.kb = SimpleNamespace(wired_sleep_read=Mock(return_value={"connection": "wired",
-                                                                     "minutes": 5, "proximity_wake": 1}))
+    engine._wake_probe = Mock(return_value={"connection": "wired", "minutes": 5, "proximity_wake": 1})
     assert engine._keyboard_awake_via() is True
     assert engine._sleep_wake_at is not None
     assert engine._kb_probe["minutes"] == 5
@@ -726,16 +725,77 @@ def test_keyboard_awake_via_reports_via_state_and_marks_wake(tmp_path: Path) -> 
     # A 2.4G dongle response must not be mistaken for a wired keyboard wake.
     engine._kb_probe = {}
     engine._sleep_wake_at = None
-    engine.kb = SimpleNamespace(wired_sleep_read=Mock(return_value={"connection": "2.4g",
-                                                                     "minutes": 5, "proximity_wake": 1}))
+    engine._wake_probe = Mock(return_value={"connection": "2.4g", "minutes": 5, "proximity_wake": 1})
     assert engine._keyboard_awake_via() is False
     assert engine._sleep_wake_at is None
 
     engine._kb_probe = {}
     engine._sleep_wake_at = None
-    engine.kb = SimpleNamespace(wired_sleep_read=Mock(side_effect=Timeout("no reply")))
+    engine._wake_probe = Mock(side_effect=Timeout("no reply"))
     assert engine._keyboard_awake_via() is False
     assert engine._sleep_wake_at is None
+
+
+def test_via_wake_probe_runs_in_a_forked_child(tmp_path: Path) -> None:
+    """The forked child survives an IOKit SIGTRAP: the parent only loses the probe result."""
+    import neos75screen.via as via_mod
+    engine, _ = _panel_engine(tmp_path, [])
+    engine.kb = SimpleNamespace(definition={"name": "fake"})
+
+    class FakeKb:
+        connection = "wired"
+
+        def system_item(self, item: int) -> int:
+            return {7: 5, 9: 1}.get(item, 0)
+
+        def close(self) -> None:
+            pass
+
+    opened: list[dict] = []
+
+    def fake_open(definition):
+        opened.append(definition)
+        return FakeKb()
+
+    engine.kb = SimpleNamespace(definition={"name": "fake"})
+    with patch.object(via_mod.Keyboard, "open", staticmethod(fake_open)):
+        state = engine._fork_via_wake_probe()
+    assert state == {"connection": "wired", "minutes": 5, "proximity_wake": 1}
+    # The child's memory is a fork copy: parent-side side effects do not propagate back.
+    assert opened == []
+
+    # A crashing child (e.g. the IOKit SIGTRAP) yields no data instead of a dead service.
+    with patch.object(via_mod.Keyboard, "open",
+                      staticmethod(lambda d: (_ for _ in ()).throw(RuntimeError("boom")))):
+        assert engine._fork_via_wake_probe() is None
+
+    # Without fork (Windows) the probe falls back to an in-process read.
+    engine.kb = SimpleNamespace(definition={"name": "fake"},
+                                wired_sleep_read=Mock(return_value={"connection": "wired", "minutes": 3}))
+    with patch.object(engine_mod.os, "fork", None, create=True):
+        assert engine._fork_via_wake_probe() == {"connection": "wired", "minutes": 3}
+
+
+def test_via_gate_blocks_keyboard_during_firmware_sleep(tmp_path: Path) -> None:
+    from neos75screen.errors import KeyboardAsleep
+    logs: list[str] = []
+    engine, _ = _panel_engine(tmp_path, logs)
+    opened: list[int] = []
+    from neos75screen.service.keyboard import KeyboardControl
+    engine.kb = KeyboardControl(tmp_path / "kb", opener=lambda: SimpleNamespace(close=lambda: None))
+    engine.kb._opener = lambda: opened.append(1) or SimpleNamespace(close=lambda: None)
+    engine.kb.gate = engine._keyboard_asleep_reason
+
+    engine._runner = SimpleNamespace(_firmware_sleep=False)
+    assert engine._keyboard_asleep_reason() is None
+    assert engine.kb._with(lambda kb: "ok") == "ok"  # opens normally
+    assert opened == [1]
+
+    engine._runner = SimpleNamespace(_firmware_sleep=True)
+    assert engine._keyboard_asleep_reason() == "键盘固件休眠中，暂停访问键盘设置"
+    with pytest.raises(KeyboardAsleep):
+        engine.kb._with(lambda kb: "ok")
+    assert opened == [1]  # the gate refused before the opener ran again
 
 
 def test_dual_fallback_without_timeout_restores_panel_once(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
