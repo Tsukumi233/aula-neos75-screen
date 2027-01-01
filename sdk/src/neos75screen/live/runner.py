@@ -372,6 +372,8 @@ class _Sender(threading.Thread):
                             write.confirmed = False
                             r.log(f"page cache {library.page_label(cache_page)}: {_frame_error(exc)}")
                             continue
+                if getattr(r, "_stall_pending", False) and not getattr(r, "_firmware_sleep", False):
+                    r._recover_after_stall()
                 self.failures = 0
                 self.sleep_failures = 0
                 r._telemetry_timeouts = 0
@@ -389,6 +391,8 @@ class _Sender(threading.Thread):
                 self.shown = None
                 r.log(f"send failed ({self.failures}): {_frame_error(exc)}")
                 if isinstance(exc, Timeout):
+                    if not r._firmware_sleep:
+                        r._stall_pending = True
                     self.sleep_failures += 1
                     if self.sleep_failures >= SLEEP_ACK_FAILURES and not r._firmware_sleep and r._screen_enum():
                         r._set_firmware_sleep(True)
@@ -479,7 +483,9 @@ class WidgetRunner:
         self._firmware_sleep_at: float | None = None
         self._sleep_probe_at = 0.0
         self._telemetry_timeouts = 0
+        self._stall_pending = False
         self.on_firmware_sleep_change: Callable[[bool], None] | None = None
+        self.on_transport_recovered: Callable[[], None] | None = None
         self.keyboard_interval = KEYBOARD_INTERVAL
         self._keyboard: dict = {}
         self._keyboard_at = float("-inf")
@@ -546,6 +552,7 @@ class WidgetRunner:
         self._firmware_sleep = asleep
         self._sleep_probe_at = 0.0
         self._telemetry_timeouts = 0
+        self._stall_pending = False
         if asleep:
             self._firmware_sleep_at = time.monotonic()
             self.log("keyboard firmware sleep: pausing screen transfer (press any key to wake)")
@@ -597,6 +604,28 @@ class WidgetRunner:
         except Exception:  # noqa: BLE001 - Timeout / short write while suspended
             return False
 
+    def _recover_after_stall(self) -> None:
+        """A timeout followed by success means the keyboard slept briefly and woke before
+        the three-timeout sleep detector fired. The firmware already dimmed the LCD panel
+        and Screen latched dual HID as failed, so clear that stale error, restore the
+        backlight edge and let the next frame retry dual HID."""
+        self._stall_pending = False
+        self.log("keyboard awake: resuming screen transfer")
+        if self.screen is not None:
+            reset = getattr(self.screen, "reset_after_firmware_sleep", None)
+            if reset is not None:
+                try:
+                    if reset(force=True):
+                        self.log("firmware sleep: cleared transfer error, dual HID resumes after wake")
+                except Exception:  # noqa: BLE001 - optional diagnostic hook
+                    pass
+        self._keyboard_at = float("-inf")
+        if self.on_transport_recovered is not None:
+            try:
+                self.on_transport_recovered()
+            except Exception:  # noqa: BLE001 - telemetry must not break the sender
+                pass
+
     def _keyboard_status(self) -> dict:
         """kb_battery (None until the keyboard reports), kb_charging, kb_link; {} without support (the
         widgets then keep their preview values) and the last good values when a read fails."""
@@ -611,6 +640,8 @@ class WidgetRunner:
                 raise
             except Timeout as exc:
                 self.log(f"keyboard status: {exc}")
+                if not self._firmware_sleep:
+                    self._stall_pending = True
                 self._telemetry_timeouts += 1
                 if self._telemetry_timeouts >= SLEEP_ACK_FAILURES and not self._firmware_sleep and self._screen_enum():
                     self._set_firmware_sleep(True)
@@ -620,6 +651,8 @@ class WidgetRunner:
                 self._telemetry_timeouts = 0
             else:
                 self._telemetry_timeouts = 0
+                if self._stall_pending and not self._firmware_sleep:
+                    self._recover_after_stall()
                 self._keyboard = {"kb_battery": k.battery if k.reported else None,
                                   "kb_charging": k.charging, "kb_link": k.link}
         return self._keyboard

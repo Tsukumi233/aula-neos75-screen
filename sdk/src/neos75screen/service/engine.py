@@ -479,6 +479,12 @@ class Engine:
             self._kick_screen_backlight()
             self._set_runner("running")
 
+    def _on_transport_recovered(self) -> None:
+        """A frame succeeded right after a timeout: the keyboard slept and woke between
+        polls, so the sleep detector never fired. The panel may still be dark; restore it."""
+        self._panel_dark_retry_at = 0.0
+        self._kick_screen_backlight()
+
     def _panel_dark_marker(self) -> Path | None:
         config = getattr(self, "config", None)
         return config.parent / "screen-panel-dark" if config is not None else None
@@ -1282,6 +1288,7 @@ class Engine:
                                        on_state_patch=self._on_state_patch,
                                        pip_provider=self.pip_provider())
                 runner.on_firmware_sleep_change = self._on_firmware_sleep_change
+                runner.on_transport_recovered = self._on_transport_recovered
                 runner.standby = Standby(self, runner)
                 if runner.skip_stock_pages:
                     # Remember takeover before the first ENTER even if the mapper worker is busy.

@@ -550,3 +550,104 @@ def test_run_loop_fast_wake_handshake_failure_falls_back_to_full_boot_wait(tmp_p
     assert any("唤醒后握手未就绪" in line for line in logs)
 
 
+
+
+def test_single_timeout_then_wake_recovers_dual_and_backlight(tmp_path: Path) -> None:
+    logs: list[str] = []
+    wrunner = _runner(tmp_path, logs)
+    wrunner.keyboard_interval = 0.0
+    reset = Mock(return_value=True)
+    wrunner.screen = SimpleNamespace(
+        sleep_paused=False,
+        capabilities=SimpleNamespace(telemetry=True),
+        keyboard=Mock(side_effect=[
+            Timeout("no reply to 3B 05"),
+            SimpleNamespace(battery=100, reported=True, charging=False, link="wired"),
+        ]),
+        reset_after_firmware_sleep=reset,
+    )
+    recovered: list[bool] = []
+    wrunner.on_transport_recovered = lambda: recovered.append(True)
+
+    # One timeout is not enough to announce sleep; the keyboard woke before the 3rd poll.
+    wrunner._keyboard_status()
+    assert wrunner._stall_pending is True and wrunner._firmware_sleep is False
+    assert recovered == [] and reset.call_count == 0
+
+    wrunner._keyboard_status()
+    assert wrunner._stall_pending is False
+    assert reset.call_args == call(force=True)
+    assert recovered == [True]
+    assert any("keyboard awake: resuming screen transfer" in line for line in logs)
+    assert any("cleared transfer error" in line for line in logs)
+
+
+def test_sender_timeout_then_success_runs_stall_recovery(monkeypatch, tmp_path: Path) -> None:
+    logs: list[str] = []
+    wrunner = _runner(tmp_path, logs)
+    sender = runner._Sender(wrunner)
+    wrunner._sender = sender
+    reset = Mock(return_value=True)
+    wrunner.screen = SimpleNamespace(sleep_paused=False, reset_after_firmware_sleep=reset)
+    recovered: list[bool] = []
+    wrunner.on_transport_recovered = lambda: recovered.append(True)
+    attempts = {"n": 0}
+
+    def show(*_a, **_kw):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise Timeout("BA: no ACK for a BA block")
+        return None
+
+    monkeypatch.setattr(wrunner, "_show", Mock(side_effect=show))
+    monkeypatch.setattr(wrunner, "_screen_enum", lambda: True)
+    sender.frame = Image.new("RGB", (480, 360))
+    sender.force = True
+    sender.start()
+    deadline = time.monotonic() + 3.0
+    while not wrunner._stall_pending and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert wrunner._stall_pending is True and wrunner._firmware_sleep is False
+
+    sender.frame = Image.new("RGB", (480, 360))
+    sender.force = True
+    with sender.cv:
+        sender.cv.notify_all()
+    deadline = time.monotonic() + 3.0
+    while not recovered and time.monotonic() < deadline:
+        time.sleep(0.01)
+    sender.stopping = True
+    with sender.cv:
+        sender.cv.notify_all()
+    sender.join(timeout=2.0)
+    assert recovered == [True]
+    assert reset.call_args == call(force=True)
+    assert sender.fatal is None and sender.lost is None
+
+
+def test_forced_reset_clears_timeout_error_confirmed_by_ba_frames() -> None:
+    screen = Screen.__new__(Screen)
+    screen.use_dual_hid = True
+    screen._dual_supported = True
+    screen.dual_hid_error = "FRAME_DONE reply: dual HID reply missing for 0x10"
+    screen._dual_error_confirmed = 5
+    screen._trace = _DisplayTrace()
+    screen._trace.confirmed = 5
+    screen._trace.fail(screen._trace.latest, Timeout("dual HID reply missing for 0x10"))
+    screen._trace.confirmed = 20  # slower BA frames confirmed after the timeout
+
+    assert screen.reset_after_firmware_sleep() is False
+    assert screen.dual_hid_error is not None
+
+    assert screen.reset_after_firmware_sleep(force=True) is True
+    assert screen.dual_hid_error is None
+    assert screen.dual_hid_active
+    assert screen._trace.snapshot()["first_error"] is None
+
+
+def test_engine_transport_recovered_kicks_backlight_edge(tmp_path: Path) -> None:
+    logs: list[str] = []
+    engine, screen = _panel_engine(tmp_path, logs)
+    engine._on_transport_recovered()
+    assert screen.set_backlight.call_args_list == [call(0), call(None)]
+    assert any("screen backlight restored to 80%" in line for line in logs)

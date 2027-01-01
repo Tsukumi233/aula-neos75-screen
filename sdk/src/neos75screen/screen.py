@@ -387,32 +387,34 @@ class Screen:
         """Both firmware and OS support dual transfers and no fallback has occurred."""
         return self.use_dual_hid and self._dual_supported and self.dual_hid_error is None
 
-    def reset_after_firmware_sleep(self) -> bool:
+    def reset_after_firmware_sleep(self, *, force: bool = False) -> bool:
         """Clear transfer errors caused by the keyboard's own wired sleep.
 
         A frame in flight when V3.0.7+ suspends HID times out (usually at FRAME_DONE or
         START), which latches dual_hid_error (and on Windows, dual_hid_concurrent_error)
         and would leave the connection on the slower BA or serialized path after wake.
         Only errors with no subsequent confirmed frames are cleared, preserving any real
-        transport fault observed earlier in the session. Returns True when a latched dual
-        error was cleared."""
+        transport fault observed earlier in the session. `force` is used when the sleep was
+        never announced (the keyboard woke before three timeouts) and slower BA frames were
+        confirmed after the timeout: the error is still the only evidence of that sleep.
+        Returns True when a latched dual error was cleared."""
         confirmed = self._trace.confirmed
         cleared = False
         dual_at = getattr(self, "_dual_error_confirmed", None)
-        if self.dual_hid_error is not None and (dual_at is None or dual_at == confirmed):
+        if self.dual_hid_error is not None and (force or dual_at is None or dual_at == confirmed):
             self.dual_hid_error = None
             self._dual_error_confirmed = None
             cleared = True
         concurrent_at = getattr(self, "_dual_concurrent_confirmed", None)
         if getattr(self, "dual_hid_concurrent_error", None) is not None and (
-                concurrent_at is None or concurrent_at == confirmed):
+                force or concurrent_at is None or concurrent_at == confirmed):
             self.dual_hid_concurrent_error = None
             self._dual_concurrent_confirmed = None
             if getattr(self, "_dual_concurrent_auto_serialized", False):
                 self.dual_hid_serialized = False
                 self._dual_concurrent_auto_serialized = False
             cleared = True
-        self._trace.clear_error(only_unconfirmed_since=True)
+        self._trace.clear_error(only_unconfirmed_since=not force)
         return cleared
 
     def display_trace(self) -> dict:
