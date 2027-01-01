@@ -14,6 +14,7 @@ import io
 import json
 import os
 import queue
+import subprocess
 import sys
 import threading
 import types
@@ -55,6 +56,23 @@ TICK_S = 1.0
 LOG_LINES = 300
 VERIFY_FRAME_S = 3.0
 VERIFY_OBSERVE_S = 10.0
+
+# Runs in a throwaway subprocess (fresh interpreter, exec): scanning the HID bus while
+# the keyboard is suspended can SIGTRAP the whole process on macOS (IOKit), and a
+# fork()ed child cannot touch CoreFoundation at all. The child only reads the wired
+# sleep state and prints one JSON object.
+_WAKE_PROBE_SCRIPT = """
+import json, sys
+from neos75screen import via
+definition = json.loads(sys.argv[1]) if sys.argv[1] != "null" else None
+kb = via.Keyboard.open(definition)
+try:
+    state = {"connection": kb.connection, "minutes": kb.system_item(7),
+             "proximity_wake": kb.system_item(9)}
+finally:
+    kb.close()
+print(json.dumps(state))
+"""
 
 
 @dataclass
@@ -368,7 +386,7 @@ class Engine:
         # bus in this process (macOS IOKit SIGTRAPs inside hid_enumerate on suspended
         # devices — a native crash that killed the service and lit the panel on restart).
         self._via_gate_reason = self._keyboard_asleep_reason
-        self._wake_probe: Callable[[], dict | None] = self._fork_via_wake_probe
+        self._wake_probe: Callable[[], dict | None] = self._subprocess_via_wake_probe
         self._suspend_stamp: tuple[float, float, int] | None = None
         self.visible: bool | None = None
         self.host_page: int | None = None
@@ -590,69 +608,27 @@ class Engine:
             return "键盘固件休眠中，暂停访问键盘设置"
         return None
 
-    def _fork_via_wake_probe(self) -> dict | None:
-        """Read the VIA sleep state in a forked child so a native crash cannot kill the service.
+    def _subprocess_via_wake_probe(self) -> dict | None:
+        """Read the VIA sleep state in a throwaway subprocess so a native crash cannot kill the service.
 
         macOS IOKit SIGTRAPs inside `hid_enumerate` while the keyboard is suspended
-        (26 crash reports since 2026-12-25); the child does the scan + open + read and
-        only its own process dies. On platforms without fork (Windows) the read stays
-        in-process: the IOKit crash is macOS-specific."""
-        fork = getattr(os, "fork", None)
-        if fork is None:  # Windows: no fork, accept the in-process read
-            try:
-                return self.kb.wired_sleep_read()
-            except Exception:  # noqa: BLE001 - keyboard still asleep or held by another app
-                return None
-        from .. import via
-        read_fd, write_fd = os.pipe()
+        (26 crash reports since 2026-12-25). A `fork()`ed child is not an option:
+        CoreFoundation aborts ("you cannot use this CoreFoundation functionality
+        safely. You MUST exec()") in a forked process, so the child segfaults before
+        answering. A real subprocess (fresh interpreter, exec) runs the scan + open +
+        read and only its own process dies."""
+        definition = getattr(getattr(self, "kb", None), "definition", None)
         try:
-            pid = fork()
-        except OSError:
-            os.close(read_fd)
-            os.close(write_fd)
+            proc = subprocess.run(
+                [sys.executable, "-c", _WAKE_PROBE_SCRIPT, json.dumps(definition)],
+                capture_output=True, text=True, timeout=8, check=False)
+        except (OSError, subprocess.TimeoutExpired):
             return None
-        if pid == 0:  # pragma: no cover - runs in the forked child
-            ok = False
-            try:
-                os.close(read_fd)
-                kb = via.Keyboard.open(self.kb.definition)
-                try:
-                    state = {"connection": kb.connection, "minutes": kb.system_item(7),
-                             "proximity_wake": kb.system_item(9)}
-                finally:
-                    kb.close()
-                os.write(write_fd, json.dumps(state).encode())
-                ok = True
-            except BaseException:  # noqa: BLE001 - the child must always exit
-                pass
-            finally:
-                try:
-                    os.close(write_fd)
-                except OSError:
-                    pass
-                os._exit(0 if ok else 1)
-        os.close(write_fd)
-        data = b""
-        deadline = time.monotonic() + 5.0
+        if proc.returncode != 0:
+            return None
         try:
-            while time.monotonic() < deadline:
-                import select
-                ready, _, _ = select.select([read_fd], [], [], max(0.0, deadline - time.monotonic()))
-                if not ready:
-                    break
-                chunk = os.read(read_fd, 4096)
-                if not chunk:
-                    break
-                data += chunk
-        finally:
-            os.close(read_fd)
-            try:
-                os.waitpid(pid, 0)
-            except (ChildProcessError, OSError):
-                pass
-        try:
-            state = json.loads(data.decode())
-        except (ValueError, UnicodeDecodeError):
+            state = json.loads(proc.stdout.strip())
+        except ValueError:
             return None
         return state if isinstance(state, dict) and state else None
 

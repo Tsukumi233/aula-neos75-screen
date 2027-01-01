@@ -1,6 +1,8 @@
 """Keyboard firmware-managed wired sleep (V3.0.7+) compatibility tests."""
 from __future__ import annotations
 
+import json
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -736,44 +738,44 @@ def test_keyboard_awake_via_reports_via_state_and_marks_wake(tmp_path: Path) -> 
     assert engine._sleep_wake_at is None
 
 
-def test_via_wake_probe_runs_in_a_forked_child(tmp_path: Path) -> None:
-    """The forked child survives an IOKit SIGTRAP: the parent only loses the probe result."""
-    import neos75screen.via as via_mod
+def test_via_wake_probe_runs_in_a_subprocess(tmp_path: Path) -> None:
+    """The probe subprocess may die natively (IOKit SIGTRAP): the service only loses the result."""
     engine, _ = _panel_engine(tmp_path, [])
     engine.kb = SimpleNamespace(definition={"name": "fake"})
 
-    class FakeKb:
-        connection = "wired"
+    class Proc:
+        def __init__(self, returncode: int, stdout: str = "") -> None:
+            self.returncode = returncode
+            self.stdout = stdout
 
-        def system_item(self, item: int) -> int:
-            return {7: 5, 9: 1}.get(item, 0)
+    captured: list[list] = []
 
-        def close(self) -> None:
-            pass
+    def fake_run(argv, **kwargs):  # noqa: ANN001, ANN202
+        captured.append(argv)
+        return Proc(0, json.dumps({"connection": "wired", "minutes": 5, "proximity_wake": 1}) + "\n")
 
-    opened: list[dict] = []
+    with patch.object(engine_mod.subprocess, "run", fake_run):
+        assert engine._subprocess_via_wake_probe() == {"connection": "wired", "minutes": 5, "proximity_wake": 1}
+    assert captured and captured[0][0] == engine_mod.sys.executable and "-c" in captured[0]
+    assert json.dumps({"name": "fake"}) in captured[0]
 
-    def fake_open(definition):
-        opened.append(definition)
-        return FakeKb()
+    # A crashing child (returncode from SIGTRAP/SIGSEGV) yields no data, not a dead service.
+    with patch.object(engine_mod.subprocess, "run", lambda *a, **k: Proc(-11)):
+        assert engine._subprocess_via_wake_probe() is None
 
-    engine.kb = SimpleNamespace(definition={"name": "fake"})
-    with patch.object(via_mod.Keyboard, "open", staticmethod(fake_open)):
-        state = engine._fork_via_wake_probe()
-    assert state == {"connection": "wired", "minutes": 5, "proximity_wake": 1}
-    # The child's memory is a fork copy: parent-side side effects do not propagate back.
-    assert opened == []
+    # A hanging child is abandoned after the timeout.
+    with patch.object(engine_mod.subprocess, "run",
+                      Mock(side_effect=subprocess.TimeoutExpired(cmd="x", timeout=8))):
+        assert engine._subprocess_via_wake_probe() is None
 
-    # A crashing child (e.g. the IOKit SIGTRAP) yields no data instead of a dead service.
-    with patch.object(via_mod.Keyboard, "open",
-                      staticmethod(lambda d: (_ for _ in ()).throw(RuntimeError("boom")))):
-        assert engine._fork_via_wake_probe() is None
+    # Garbage output is ignored.
+    with patch.object(engine_mod.subprocess, "run", lambda *a, **k: Proc(0, "not json")):
+        assert engine._subprocess_via_wake_probe() is None
 
-    # Without fork (Windows) the probe falls back to an in-process read.
-    engine.kb = SimpleNamespace(definition={"name": "fake"},
-                                wired_sleep_read=Mock(return_value={"connection": "wired", "minutes": 3}))
-    with patch.object(engine_mod.os, "fork", None, create=True):
-        assert engine._fork_via_wake_probe() == {"connection": "wired", "minutes": 3}
+    # A 2.4G dongle answer is reported as-is; the caller filters for "wired".
+    with patch.object(engine_mod.subprocess, "run",
+                      lambda *a, **k: Proc(0, json.dumps({"connection": "2.4g", "minutes": 5}))):
+        assert engine._subprocess_via_wake_probe() == {"connection": "2.4g", "minutes": 5}
 
 
 def test_via_gate_blocks_keyboard_during_firmware_sleep(tmp_path: Path) -> None:
