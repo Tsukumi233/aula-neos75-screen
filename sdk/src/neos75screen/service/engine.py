@@ -48,6 +48,7 @@ EARLY_LOSS_S = 10.0
 LONG_ABSENCE_S = 60.0
 TRIAL_BOOT_WAIT_S = 85.0  # allow for the boot animation and the release firmware's trial period
 WAKE_SETTLE_S = 2.0       # a screen re-enumerated after keyboard firmware sleep is already awake
+BACKLIGHT_EDGE_HOLD_S = 0.2  # hold PWM at 0 before restoring so the panel sees a distinct falling edge
 SLEEP_HANDOFF_S = 30.0    # short wake handoff window before reverting to the full boot silence wait
 UNSTABLE_HINT = "屏幕启动后反复断开，已暂停自动重连。请保持供电，待屏幕稳定后再手动开始显示。"
 TICK_S = 1.0
@@ -545,6 +546,9 @@ class Engine:
                     return False
                 self._kick_restore_target = (override, target)
                 screen.set_backlight(0)
+                # Back-to-back PWM writes can be coalesced by the screen firmware, leaving the
+                # panel dark after a long/short sleep; keep the falling edge briefly.
+                time.sleep(BACKLIGHT_EDGE_HOLD_S)
                 status = screen.set_backlight(target if override else None)
                 self._kick_restore_target = None
                 if hasattr(status, "percent") and hasattr(status, "override"):

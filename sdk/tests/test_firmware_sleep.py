@@ -147,7 +147,7 @@ def test_firmware_sleep_pauses_screen_and_notifies(tmp_path: Path) -> None:
     assert events == [True, False]
 
 
-def test_kick_screen_backlight_writes_falling_edge() -> None:
+def test_kick_screen_backlight_writes_falling_edge(monkeypatch) -> None:
     engine = Engine.__new__(Engine)
     logs: list[str] = []
     engine.log = logs.append
@@ -158,8 +158,11 @@ def test_kick_screen_backlight_writes_falling_edge() -> None:
         set_backlight=Mock(return_value=SimpleNamespace(percent=80, override=False)),
     )
     engine._screen = screen
+    sleeps: list[float] = []
+    monkeypatch.setattr(engine_mod.time, "sleep", sleeps.append)
     assert engine._kick_screen_backlight() is True
     assert screen.set_backlight.call_args_list == [call(0), call(None)]
+    assert sleeps == [engine_mod.BACKLIGHT_EDGE_HOLD_S]
     assert any("screen backlight restored to 80%" in line for line in logs)
 
 
