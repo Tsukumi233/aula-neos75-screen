@@ -170,6 +170,7 @@ class _Sender(threading.Thread):
         self.shown: Image.Image | None = None
         self.failures = 0
         self.sleep_failures = 0
+        self.lost: DeviceLost | None = None
         self.fatal: BaseException | None = None
 
     def has_pending(self) -> bool:
@@ -249,11 +250,25 @@ class _Sender(threading.Thread):
                     r._sleep_probe_at = now + SLEEP_PROBE_INTERVAL_S
                     try:
                         awake = r._sleep_probe()
-                    except DeviceLost:
-                        raise
+                    except DeviceLost as exc:
+                        if getattr(exc, "frame_stage", None) or getattr(exc, "dual_hid_stage", None):
+                            r.log(f"screen transfer interrupted: {_frame_error(exc)}")
+                        self.lost = exc
+                        r._wake.set()   # the render loop sees `screen.lost` / `sender.lost` and ends the run
+                        return
+                    except Exception as exc:  # noqa: BLE001 - unexpected crash must wake and surface to runner
+                        self.fatal = exc
+                        r.log(f"sender crashed: {exc!r}")
+                        r._wake.set()
+                        return
                     if awake:
                         r._set_firmware_sleep(False)
                         continue
+                    if not r._screen_enum():
+                        self.lost = DeviceLost(OSError("screen disconnected during firmware sleep"))
+                        r.log("screen disconnected during firmware sleep")
+                        r._wake.set()
+                        return
                 with self.cv:
                     if not self.stopping:
                         self.cv.wait(min(0.5, max(0.0, r._sleep_probe_at - time.monotonic())))
@@ -359,9 +374,11 @@ class _Sender(threading.Thread):
                             continue
                 self.failures = 0
                 self.sleep_failures = 0
+                r._telemetry_timeouts = 0
             except DeviceLost as exc:
                 if getattr(exc, "frame_stage", None) or getattr(exc, "dual_hid_stage", None):
                     r.log(f"screen transfer interrupted: {_frame_error(exc)}")
+                self.lost = exc
                 r._wake.set()   # the render loop sees `screen.lost` and ends the run
                 return
             except (Neos75Error, ValueError, OSError) as exc:
@@ -371,7 +388,7 @@ class _Sender(threading.Thread):
                 self.failures += 1
                 self.shown = None
                 r.log(f"send failed ({self.failures}): {_frame_error(exc)}")
-                if isinstance(exc, Timeout) and "no ACK for a BA block" in str(exc):
+                if isinstance(exc, Timeout):
                     self.sleep_failures += 1
                     if self.sleep_failures >= SLEEP_ACK_FAILURES and not r._firmware_sleep and r._screen_enum():
                         r._set_firmware_sleep(True)
@@ -461,6 +478,7 @@ class WidgetRunner:
         self._firmware_sleep = False
         self._firmware_sleep_at: float | None = None
         self._sleep_probe_at = 0.0
+        self._telemetry_timeouts = 0
         self.on_firmware_sleep_change: Callable[[bool], None] | None = None
         self.keyboard_interval = KEYBOARD_INTERVAL
         self._keyboard: dict = {}
@@ -513,6 +531,9 @@ class WidgetRunner:
         self._media_encode_bytes = 0
         self._media_encode_lock = threading.Lock()
 
+    def _check_stop(self) -> None:
+        """Subclass hook checked at the top of each render loop pass, including during sleep."""
+
     def _screen_enum(self) -> bool:
         """Enumeration-only check; never sends anything to a sleeping device."""
         from ..transport import screen_present
@@ -524,6 +545,7 @@ class WidgetRunner:
             return
         self._firmware_sleep = asleep
         self._sleep_probe_at = 0.0
+        self._telemetry_timeouts = 0
         if asleep:
             self._firmware_sleep_at = time.monotonic()
             self.log("keyboard firmware sleep: pausing screen transfer (press any key to wake)")
@@ -545,6 +567,9 @@ class WidgetRunner:
             # sleep-probe loop immediately instead of waiting on an empty frame queue.
             with self._sender.cv:
                 self._sender.cv.notify_all()
+        if not asleep:
+            self._force.set()
+        self._wake.set()
         if self.on_firmware_sleep_change is not None:
             try:
                 self.on_firmware_sleep_change(asleep)
@@ -552,12 +577,20 @@ class WidgetRunner:
                 pass
 
     def _sleep_probe(self) -> bool:
-        """One read-only telemetry request; True once the keyboard answers again."""
+        """One read-only status request; True once the keyboard answers again.
+
+        Prefers RT_STATUS (0x04), which works on all patched firmware and refreshes
+        Screen._visible/_armed/_entered via _on_report if HOST_TIMEOUT expired during sleep."""
         screen = self.screen
-        if screen is None or not getattr(screen.capabilities, "telemetry", False):
+        if screen is None:
             return True
+        probe = getattr(screen, "status", None)
+        if probe is None:
+            if not getattr(getattr(screen, "capabilities", None), "telemetry", False):
+                return False
+            probe = screen.keyboard
         try:
-            screen.keyboard()
+            probe()
             return True
         except DeviceLost:
             raise
@@ -574,9 +607,19 @@ class WidgetRunner:
             self._keyboard_at = now
             try:
                 k = self.screen.keyboard()
+            except DeviceLost:
+                raise
+            except Timeout as exc:
+                self.log(f"keyboard status: {exc}")
+                self._telemetry_timeouts += 1
+                if self._telemetry_timeouts >= SLEEP_ACK_FAILURES and not self._firmware_sleep and self._screen_enum():
+                    self._set_firmware_sleep(True)
+                    self._telemetry_timeouts = 0
             except Exception as exc:  # noqa: BLE001 - a missed poll only delays the status bar
                 self.log(f"keyboard status: {exc}")
+                self._telemetry_timeouts = 0
             else:
+                self._telemetry_timeouts = 0
                 self._keyboard = {"kb_battery": k.battery if k.reported else None,
                                   "kb_charging": k.charging, "kb_link": k.link}
         return self._keyboard
@@ -1068,8 +1111,17 @@ class WidgetRunner:
                 if self._sender is not None and not self._sender.is_alive():
                     if self.screen is not None and (lost := self.screen.lost) is not None:
                         raise DeviceLost(lost)
+                    if self._sender.lost is not None:
+                        raise self._sender.lost
                     fatal = self._sender.fatal
                     raise RuntimeError(f"screen sender stopped: {fatal!r}" if fatal else "screen sender stopped") from fatal
+                self._check_stop()
+                if self._firmware_sleep:
+                    pacing = idle = None
+                    self._clear_soft()
+                    self.spectrum = providers.demand_spectrum(False, False)
+                    self._wake.wait(1.0)
+                    continue
                 if (current_generation := render.generation()) != generation:
                     generation = current_generation
                     if browser is not None:
@@ -1333,7 +1385,7 @@ class WidgetRunner:
                 self.standby.close()
             providers.close()
             self.media = self.spectrum = None
-            if self.paged and self.screen.lost is None:
+            if self.paged and self.screen.lost is None and not self._firmware_sleep:
                 try:
                     self.screen.set_pages(1)  # leave the slot as other apps expect it
                 except Exception as exc:  # noqa: BLE001

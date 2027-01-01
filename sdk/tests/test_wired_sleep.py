@@ -307,9 +307,12 @@ def test_recovery_file_contents(tmp_path):
 
 def test_status_reports_proximity_switch(tmp_path):
     ws, *_ = make(tmp_path)
+    assert ws.status()["proximity_wake"] == "unknown"
+    assert "未读取感应唤醒状态" in ws.status()["proximity_note"]
+    ws.set_proximity_wake(0)
     assert ws.status()["proximity_wake"] == "disabled"
     assert "按键 / 旋钮 / 按钮唤醒" in ws.status()["proximity_note"]
-    ws.proximity_wake = 1
+    ws.set_proximity_wake(1)
     assert ws.status()["proximity_wake"] == "enabled"
     assert "挥手或按任意键唤醒" in ws.status()["proximity_note"]
 

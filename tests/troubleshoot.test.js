@@ -94,6 +94,17 @@ test("diagnoseScreenIssue handles absent, booting, browser, timeout, config, unk
   assert.equal(absent.severity, "warn");
   assert.equal(absent.faqId, "wireless");
 
+  const sleeping = ts.diagnoseScreenIssue({
+    service: { fake: false },
+    device: { state: "connected", realtime: true, model: "ZG06_2.31_V2.0" },
+    runner: { state: "waiting", error: "键盘已进入休眠，挥手或按任意键唤醒", error_code: "KEYBOARD_SLEEP" },
+  });
+  assert.equal(sleeping.code, "KEYBOARD_SLEEP");
+  assert.equal(sleeping.severity, "accent");
+  assert.equal(sleeping.badge, "键盘休眠中");
+  assert.equal(sleeping.rawError, null);
+  assert.match(sleeping.shortStatus, /挥手或按任意键唤醒/);
+
   const booting = ts.diagnoseScreenIssue({
     service: { fake: false },
     device: { state: "connecting" },

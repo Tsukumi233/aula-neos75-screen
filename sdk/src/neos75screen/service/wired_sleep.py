@@ -14,6 +14,7 @@ from typing import Any, Callable
 RETRY_S = 10.0
 PROXIMITY_NOTE_OFF = "有线感应唤醒未开启（VIA item 9）；按键 / 旋钮 / 按钮唤醒，开启后可挥手唤醒（键盘 V3.0.7+）"
 PROXIMITY_NOTE_ON = "有线感应唤醒已开启（VIA item 9）；挥手或按任意键唤醒（键盘 V3.0.7+）"
+PROXIMITY_NOTE_UNKNOWN = "未读取感应唤醒状态（VIA item 9）；按键 / 旋钮 / 按钮唤醒，开启后可挥手唤醒（键盘 V3.0.7+）"
 
 
 class _AbortSleep(Exception):
@@ -113,6 +114,14 @@ class WiredSleep:
     def set_minutes(self, minutes: int | None) -> None:
         with self._lock:
             self.minutes = minutes if type(minutes) is int and 1 <= minutes <= 60 else None
+            self._wake_event.set()
+
+    def set_proximity_wake(self, value: int | None) -> None:
+        with self._lock:
+            normalized = value if type(value) is int and value in (0, 1) else None
+            if self.proximity_wake == normalized:
+                return
+            self.proximity_wake = normalized
             self._wake_event.set()
 
     def set_sensing(self, ok: bool, reason: str | None = None) -> None:
@@ -372,11 +381,17 @@ class WiredSleep:
             state = "armed"
         idle = max(0.0, now - self._activity()[0]) if state == "armed" else 0
         remaining = max(0, round(self.minutes * 60 - idle)) if state == "armed" and self.minutes else None
+        if self.proximity_wake == 1:
+            proximity_wake, proximity_note = "enabled", PROXIMITY_NOTE_ON
+        elif self.proximity_wake == 0:
+            proximity_wake, proximity_note = "disabled", PROXIMITY_NOTE_OFF
+        else:
+            proximity_wake, proximity_note = "unknown", PROXIMITY_NOTE_UNKNOWN
         return {
             "enabled": self.enabled, "state": state, "connection": self.connection,
             "minutes": self.minutes, "idle_seconds": round(idle), "remaining_seconds": remaining,
             "sensing_ok": self.sensing_ok, "keyboard_dark": self._keyboard_dark,
             "screen_dark": self._screen_dark, "reason": self._reason or self._screen_reason,
-            "proximity_wake": "enabled" if self.proximity_wake == 1 else "disabled",
-            "proximity_note": PROXIMITY_NOTE_ON if self.proximity_wake == 1 else PROXIMITY_NOTE_OFF,
+            "proximity_wake": proximity_wake,
+            "proximity_note": proximity_note,
         }

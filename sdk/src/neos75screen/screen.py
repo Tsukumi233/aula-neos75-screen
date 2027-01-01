@@ -105,6 +105,7 @@ class _DisplayTrace:
         self.confirmed = self.dual_confirmed = self.cache_confirmed = 0
         self.first_ms: int | None = None
         self.first_error: dict | None = None
+        self._first_error_confirmed: int | None = None
 
     def begin(self, stream: bytes) -> _FrameAttempt:
         with self._lock:
@@ -129,11 +130,19 @@ class _DisplayTrace:
                 winerror = getattr(getattr(exc, "cause", exc), "winerror", None)
                 self.first_error = dict(seq=frame.seq, stage=frame.stage, kind=type(exc).__name__,
                                         winerror=winerror if isinstance(winerror, int) else None)
+                self._first_error_confirmed = self.confirmed
 
-    def clear_error(self) -> None:
+    def clear_error(self, *, only_unconfirmed_since: bool = False) -> bool:
         """Forget the first error after the condition that caused it has gone away."""
         with self._lock:
+            if self.first_error is None:
+                return False
+            if (only_unconfirmed_since and self._first_error_confirmed is not None
+                    and self.confirmed != self._first_error_confirmed):
+                return False
             self.first_error = None
+            self._first_error_confirmed = None
+            return True
 
     def confirm(self, frame: _FrameAttempt) -> None:
         with self._lock:
@@ -195,6 +204,9 @@ class Screen:
         self.dual_hid_concurrent_error: str | None = None
         self.dual_hid_frames = 0
         self.dual_hid_error: str | None = None
+        self._dual_error_confirmed: int | None = None
+        self._dual_concurrent_confirmed: int | None = None
+        self._dual_concurrent_auto_serialized = False
         self._dual_supported = False
         self._trace = _DisplayTrace()
         # ACKs a region-frame upload may have outstanding (1: wait for every start/block ACK). Waiting only
@@ -239,7 +251,7 @@ class Screen:
             self._press_hook.stop()
             self._press_hook = None
         try:
-            if leave and self._entered and self._t.lost is None:
+            if leave and self._entered and self._t.lost is None and not self.sleep_paused:
                 self.leave()
         finally:
             self._closed = True
@@ -379,13 +391,28 @@ class Screen:
         """Clear transfer errors caused by the keyboard's own wired sleep.
 
         A frame in flight when V3.0.7+ suspends HID times out (usually at FRAME_DONE or
-        START), which latches dual_hid_error and would leave the connection on the much
-        slower BA path after wake. Keyboard firmware sleep is not a transport fault, so
-        drop the latched error and let the next frame try dual HID again. Returns True
-        when a latched dual error was cleared."""
-        cleared = self.dual_hid_error is not None
-        self.dual_hid_error = None
-        self._trace.clear_error()
+        START), which latches dual_hid_error (and on Windows, dual_hid_concurrent_error)
+        and would leave the connection on the slower BA or serialized path after wake.
+        Only errors with no subsequent confirmed frames are cleared, preserving any real
+        transport fault observed earlier in the session. Returns True when a latched dual
+        error was cleared."""
+        confirmed = self._trace.confirmed
+        cleared = False
+        dual_at = getattr(self, "_dual_error_confirmed", None)
+        if self.dual_hid_error is not None and (dual_at is None or dual_at == confirmed):
+            self.dual_hid_error = None
+            self._dual_error_confirmed = None
+            cleared = True
+        concurrent_at = getattr(self, "_dual_concurrent_confirmed", None)
+        if getattr(self, "dual_hid_concurrent_error", None) is not None and (
+                concurrent_at is None or concurrent_at == confirmed):
+            self.dual_hid_concurrent_error = None
+            self._dual_concurrent_confirmed = None
+            if getattr(self, "_dual_concurrent_auto_serialized", False):
+                self.dual_hid_serialized = False
+                self._dual_concurrent_auto_serialized = False
+            cleared = True
+        self._trace.clear_error(only_unconfirmed_since=True)
         return cleared
 
     def display_trace(self) -> dict:
@@ -707,12 +734,14 @@ class Screen:
                 raise
             stage = getattr(first, "dual_hid_stage", "session")
             self.dual_hid_concurrent_error = f"{stage}: {first}"
+            self._dual_concurrent_confirmed = self._trace.confirmed
             if self._t.lost is not None or not getattr(first, "dual_hid_retry_ready", False):
                 # A disconnect can precede the reader's error. Retry serialized
                 # on the next connection instead of starting another transfer here.
                 raise
             _log.warning("Concurrent HID failed, retrying serialized: %s", self.dual_hid_concurrent_error)
             self.dual_hid_serialized = True
+            self._dual_concurrent_auto_serialized = True
             try:
                 return send(True)
             except (OSError, ProtocolError) as retry:
@@ -742,6 +771,7 @@ class Screen:
                     if trace is not None:
                         self._trace.fail(trace, exc, stage)
                     self.dual_hid_error = f"{stage}: {str(exc) or type(exc).__name__}"
+                    self._dual_error_confirmed = self._trace.confirmed
                     if self._t.lost is not None:
                         raise
                     if frame_errors is None:
