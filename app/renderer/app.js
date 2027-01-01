@@ -5514,6 +5514,80 @@ function wire() {
     if (s) { renderDirs(s.extra_dirs); loadWidgets(); }
   };
   $("#s-check-update").onclick = () => runUpdateCheck({ force: true, quiet: false });
+  let hwFirmwareChecked = false;
+  async function refreshHubFirmware(force = false) {
+    const listEl = $("#s-hw-list"), statusEl = $("#s-hw-status"), flashBtn = $("#s-hw-flash-kb");
+    if (!listEl || !statusEl || !window.neos?.hubFirmwareStatus) return;
+    if (hwFirmwareChecked && !force) return;
+    hwFirmwareChecked = true;
+    statusEl.textContent = "正在检测硬件固件…";
+    let info;
+    try { info = await window.neos.hubFirmwareStatus(); }
+    catch (err) { statusEl.textContent = "检测失败：" + (err instanceof Error ? err.message : String(err)); return; }
+    const targets = info?.targets || {};
+    const verify = info?.keyboardVerify;
+    const dfu = info?.dfu || {};
+    const screenBuild = String(info?.screen?.info?.build || "");
+    const rows = [];
+    for (const key of ["screen_ui", "screen_mcu", "keyboard_mcu", "dongle"]) {
+      const t = targets[key];
+      if (!t) continue;
+      let state = "官方目标 " + t.version;
+      if (key === "keyboard_mcu") {
+        state = verify?.match ? "已是 " + t.version
+          : dfu.keyboard_mcu ? "DFU 已就绪 · 当前 " + (verify?.sha256 || "未知").slice(0, 12) + "…"
+            : "正常运行 · 进入 DFU 后可校验 / 升级";
+      } else if (key === "screen_mcu") {
+        state = screenBuild.includes("Nov 11") ? "已是 2026-11 内测版" : state;
+      } else if (key === "dongle") {
+        state += " · 请使用官方工具箱配套升级";
+      }
+      const row = document.createElement("div");
+      row.textContent = `${t.label}（#${t.id}）：${state} · SHA-256 ${t.sha256.slice(0, 12)}…`;
+      rows.push(row);
+    }
+    listEl.replaceChildren(...rows);
+    if (!info?.supported) {
+      statusEl.textContent = "当前环境不支持硬件固件升级。";
+      flashBtn.classList.add("hidden");
+      return;
+    }
+    if (verify?.match) {
+      statusEl.textContent = "键盘主控已是 V3.0.7（固件指纹与官网 #498 一致）";
+      flashBtn.classList.add("hidden");
+    } else if (dfu.keyboard_mcu) {
+      statusEl.textContent = "已检测到键盘 DFU 设备，升级前会自动备份原机固件并回读校验。";
+      flashBtn.classList.remove("hidden");
+    } else {
+      statusEl.textContent = "未检测到键盘 DFU 设备；请让键盘进入升级模式后点击「检测固件」。";
+      flashBtn.classList.add("hidden");
+    }
+  }
+  $("#s-hw-check").onclick = () => refreshHubFirmware(true);
+  $("#s-hw-open-screen").onclick = () => showView("firmware");
+  $("#s-hw-flash-kb").onclick = async () => {
+    if (!window.confirm("即将写入官方键盘主控 V3.0.7 固件。\n升级前会自动备份原机固件，完成后回读校验。\n请保持 USB 连接，确认继续？")) return;
+    const statusEl = $("#s-hw-status"), btn = $("#s-hw-flash-kb");
+    btn.disabled = true;
+    statusEl.textContent = "正在校验并写入键盘主控固件，请勿断开 USB…";
+    try {
+      const res = await window.neos.hubFirmwareFlash();
+      if (res?.ok) {
+        statusEl.textContent = res.already_current ? "键盘主控已是 V3.0.7，无需升级。" : "键盘主控升级成功，已通过回读校验。";
+        toast("键盘主控升级完成");
+      } else {
+        statusEl.textContent = "升级未完成：" + (res?.error || "未知错误");
+        toast(res?.error || "键盘主控升级失败", true);
+      }
+    } catch (err) {
+      statusEl.textContent = "升级异常：" + (err instanceof Error ? err.message : String(err));
+      toast("键盘主控升级异常", true);
+    } finally {
+      btn.disabled = false;
+      refreshHubFirmware(true);
+    }
+  };
+  refreshHubFirmware();
   $("#s-install-update").onclick = () => runInAppUpdate();
   $("#s-cancel-update").onclick = async () => {
     const res = await window.neos.cancelUpdate();

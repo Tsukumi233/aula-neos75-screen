@@ -15,6 +15,7 @@ const { startRenderBridge } = require(path.join(__dirname, "main", "render"));
 const { createRadioAudioController } = require(path.join(__dirname, "main", "radio-audio"));
 const { createPipCaptureController } = require(path.join(__dirname, "main", "pip-capture"));
 const { createFlasher, LATEST_PATCH_VERSION, LATEST_FLAGS, LATEST_FLAGS2 } = require(path.join(__dirname, "main", "flasher"));
+const { createHubFirmware } = require(path.join(__dirname, "main", "hub-firmware"));
 const { firmwareReport, firmwareActivity } = require(path.join(__dirname, "main", "firmware-trace"));
 const { createUpdater, isPrereleaseVersion, resolveUpdateChannel, resolveUpdateSource } = require(path.join(__dirname, "main", "updater"));
 const { ensurePackagedCustomDir } = require(path.join(__dirname, "main", "custom-dir"));
@@ -465,6 +466,10 @@ const flasher = createFlasher({
   ROOT, PACKAGED, WINDOWS, MAC, FAKE, SHOTS, dataDir, pythonPath, getWindow: () => win,
   onPowerProtection: setFlashPowerProtection,
 });
+const hubFirmware = createHubFirmware({
+  fs, path, spawn, processObj: process, ROOT, PACKAGED, WINDOWS, MAC, FAKE, SHOTS, dataDir, pythonPath,
+  probeFirmwareStatus: () => probeFirmwareStatus(),
+});
 const {
   flasherState,
   isFirmwareLockActive,
@@ -802,6 +807,15 @@ ipcMain.handle("firmware-start", (e, opts) => {
 });
 ipcMain.handle("firmware-reply", (e, { id, action } = {}) => (isMainWindowFrame(e) ? replyFirmwarePrompt(id, action) : { ok: false }));
 ipcMain.handle("firmware-cancel", e => (isMainWindowFrame(e) ? cancelFirmwareJob() : { ok: false }));
+ipcMain.handle("hub-firmware-status", e => (isMainWindowFrame(e) ? hubFirmware.status() : { supported: false }));
+ipcMain.handle("hub-firmware-verify", e => (isMainWindowFrame(e) ? hubFirmware.verify() : { ok: false }));
+ipcMain.handle("hub-firmware-flash", e => {
+  if (!isMainWindowFrame(e)) return { ok: false, error: "未授权的调用来源" };
+  if (runtime?.trial) return { ok: false, error: "新版正在启动，请稍后重试。" };
+  if (isFirmwareLockActive()) return { ok: false, error: "屏幕固件正在升级，请等待完成后再升级键盘固件。" };
+  if (snapshotUpdateJob().active) return { ok: false, error: "正在下载或安装应用更新，请稍后再试。" };
+  return hubFirmware.flash();
+});
 /** @param {string} sourcePath */
 function importCustomHtml(sourcePath) {
   if (typeof sourcePath !== "string" || !sourcePath.trim()) {
