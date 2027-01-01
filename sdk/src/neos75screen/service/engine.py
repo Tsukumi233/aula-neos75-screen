@@ -455,6 +455,7 @@ class Engine:
         if asleep:
             proximity = self.wired_sleep.proximity_wake if self.wired_sleep is not None else None
             hint = "键盘已进入休眠，挥手或按任意键唤醒" if proximity == 1 else "键盘已进入休眠，按任意键唤醒"
+            self._mark_panel_dark()
             self._set_runner("waiting", hint, "KEYBOARD_SLEEP")
         else:
             self._sleep_wake_at = time.monotonic()
@@ -462,23 +463,62 @@ class Engine:
             self._kick_screen_backlight()
             self._set_runner("running")
 
-    def _kick_screen_backlight(self) -> None:
+    def _panel_dark_marker(self) -> Path | None:
+        config = getattr(self, "config", None)
+        return config.parent / "screen-panel-dark" if config is not None else None
+
+    def _panel_dark_pending(self) -> bool:
+        marker = self._panel_dark_marker()
+        try:
+            return marker is not None and marker.exists()
+        except OSError:
+            return False
+
+    def _mark_panel_dark(self) -> None:
+        """Remember that keyboard sleep left the LCD panel dark, even across a service restart."""
+        marker = self._panel_dark_marker()
+        if marker is None:
+            return
+        try:
+            marker.write_text(str(int(time.time())), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _clear_panel_dark(self) -> None:
+        marker = self._panel_dark_marker()
+        if marker is None:
+            return
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _restore_panel_if_dark(self) -> bool:
+        """Retry a pending backlight edge once the realtime session is armed again."""
+        if not self._panel_dark_pending():
+            return False
+        return self._kick_screen_backlight()
+
+    def _kick_screen_backlight(self) -> bool:
         """A 0 -> target PWM edge re-enables the LCD panel after keyboard firmware sleep.
         Firmware wakes the keyboard LEDs but leaves the panel dark until the host writes PWM."""
         screen = getattr(self, "_screen", None)
         if screen is None or not getattr(getattr(screen, "capabilities", None), "live_backlight", False):
-            return
+            return False
         try:
             diag = screen.diag()
             override = bool(diag.backlight_override)
             target = int(diag.backlight_percent if override else diag.stock_backlight_percent)
             if target <= 0:
-                return
+                return False
             screen.set_backlight(0)
             screen.set_backlight(target if override else None)
+            self._clear_panel_dark()
             self.log(f"firmware wake: screen backlight restored to {target}%")
+            return True
         except Exception as exc:  # noqa: BLE001 - backlight recovery must never break the runner
             self.log(f"firmware wake: backlight restore failed: {exc}")
+            return False
 
     def _probe_keyboard_for_sleep(self) -> None:
         """Refresh connection/minutes over VIA when telemetry cannot tell us (runner stopped,
@@ -651,6 +691,10 @@ class Engine:
         # "running" precedes the first frame. Refresh only at milestones, even on static pages.
         if event in ("first_frame", "transfer_error", "transfer_recovered"):
             self.bus.publish("display_trace", {"session_id": entry["session_id"], "event": event})
+        if event in ("first_frame", "transfer_recovered"):
+            # A service restart while the keyboard slept leaves no in-process wake callback:
+            # restore the panel once frames prove the realtime session is armed again.
+            self._restore_panel_if_dark()
 
     def _display_problem(self, session_id: str, trace: dict) -> str | None:
         if (not session_id or session_id != self._trace_id or self._screen is None or self._runner is None

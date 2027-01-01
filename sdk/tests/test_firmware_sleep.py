@@ -132,3 +132,64 @@ def test_firmware_sleep_notifies_screen_to_clear_transfer_error(tmp_path: Path) 
     assert calls == [True]
     assert any("cleared transfer error" in line for line in logs)
     assert wrunner.screen.sleep_paused is True
+
+
+def _panel_engine(tmp_path: Path, logs: list[str]) -> tuple[Engine, Mock]:
+    engine = Engine.__new__(Engine)
+    engine.config = tmp_path / "app.json"
+    engine.log = logs.append
+    engine.wired_sleep = SimpleNamespace(proximity_wake=0)
+    engine._set_runner = Mock()
+    screen = SimpleNamespace(
+        capabilities=SimpleNamespace(live_backlight=True),
+        diag=Mock(return_value=SimpleNamespace(backlight_override=False,
+                                               backlight_percent=80, stock_backlight_percent=80)),
+        set_backlight=Mock(),
+    )
+    engine._screen = screen
+    return engine, screen
+
+
+def test_firmware_sleep_persists_dark_panel_and_restores_after_restart(tmp_path: Path) -> None:
+    logs: list[str] = []
+    engine, _ = _panel_engine(tmp_path, logs)
+    engine._on_firmware_sleep_change(True)
+    marker = tmp_path / "screen-panel-dark"
+    assert marker.exists()
+
+    # The daemon restarts while the keyboard sleeps: a fresh Engine shares only the data dir.
+    fresh, screen = _panel_engine(tmp_path, logs)
+    assert fresh._panel_dark_pending() is True
+    assert fresh._restore_panel_if_dark() is True
+    assert screen.set_backlight.call_args_list == [call(0), call(None)]
+    assert not marker.exists()
+    assert fresh._restore_panel_if_dark() is False
+    assert screen.set_backlight.call_count == 2
+
+
+def test_firmware_wake_clears_dark_panel_marker(tmp_path: Path) -> None:
+    logs: list[str] = []
+    engine, screen = _panel_engine(tmp_path, logs)
+    engine._on_firmware_sleep_change(True)
+    marker = tmp_path / "screen-panel-dark"
+    assert marker.exists()
+    engine._on_firmware_sleep_change(False)
+    assert screen.set_backlight.call_args_list == [call(0), call(None)]
+    assert not marker.exists()
+    assert engine._set_runner.call_args.args[0] == "running"
+
+
+def test_failed_backlight_kick_keeps_marker_for_retry(tmp_path: Path) -> None:
+    from neos75screen.errors import ProtocolError
+
+    logs: list[str] = []
+    engine, screen = _panel_engine(tmp_path, logs)
+    engine._on_firmware_sleep_change(True)
+    marker = tmp_path / "screen-panel-dark"
+    screen.set_backlight.side_effect = ProtocolError("device refused live backlight (requires armed session)")
+    assert engine._restore_panel_if_dark() is False
+    assert marker.exists()
+    screen.set_backlight.side_effect = None
+    screen.set_backlight.reset_mock()
+    assert engine._restore_panel_if_dark() is True
+    assert not marker.exists()
