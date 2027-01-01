@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 RETRY_S = 10.0
-PROXIMITY_NOTE = "有线下感应唤醒暂不支持，按键 / 旋钮 / 按钮唤醒"
+PROXIMITY_NOTE_OFF = "有线感应唤醒未开启（VIA item 9）；按键 / 旋钮 / 按钮唤醒，开启后可挥手唤醒（键盘 V3.0.7+）"
+PROXIMITY_NOTE_ON = "有线感应唤醒已开启（VIA item 9）；挥手或按任意键唤醒（键盘 V3.0.7+）"
 
 
 class _AbortSleep(Exception):
@@ -44,6 +45,7 @@ class WiredSleep:
         self.enabled = False
         self.connection = "unknown"
         self.minutes: int | None = None
+        self.proximity_wake: int | None = None
         self.sensing_ok = False
         self.sensing_reason: str | None = "活动感知未就绪"
         self.screen_available = False
@@ -375,5 +377,6 @@ class WiredSleep:
             "minutes": self.minutes, "idle_seconds": round(idle), "remaining_seconds": remaining,
             "sensing_ok": self.sensing_ok, "keyboard_dark": self._keyboard_dark,
             "screen_dark": self._screen_dark, "reason": self._reason or self._screen_reason,
-            "proximity_wake": "unsupported_wired", "proximity_note": PROXIMITY_NOTE,
+            "proximity_wake": "enabled" if self.proximity_wake == 1 else "disabled",
+            "proximity_note": PROXIMITY_NOTE_ON if self.proximity_wake == 1 else PROXIMITY_NOTE_OFF,
         }

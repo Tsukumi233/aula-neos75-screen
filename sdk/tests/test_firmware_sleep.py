@@ -1,0 +1,105 @@
+"""Keyboard firmware-managed wired sleep (V3.0.7+) compatibility tests."""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, call
+
+from PIL import Image
+
+from neos75screen.errors import Timeout
+from neos75screen.live import runner
+from neos75screen.service.engine import Engine
+
+
+def _widget(tmp_path: Path) -> Path:
+    page = tmp_path / "a.html"
+    page.write_text("<body>ok</body>", encoding="utf-8")
+    return page
+
+
+def _runner(tmp_path: Path, logs: list[str]) -> runner.WidgetRunner:
+    return runner.WidgetRunner([_widget(tmp_path)], out_dir=tmp_path / "out",
+                               interval=0.02, log=logs.append)
+
+
+def test_sender_enters_firmware_sleep_after_three_ba_timeouts(monkeypatch, tmp_path: Path) -> None:
+    logs: list[str] = []
+    wrunner = _runner(tmp_path, logs)
+    sender = runner._Sender(wrunner)
+    wrunner._sender = sender
+    monkeypatch.setattr(wrunner, "_screen_enum", lambda: True)
+    monkeypatch.setattr(wrunner, "_sleep_probe", lambda: False)
+    monkeypatch.setattr(wrunner, "_show", Mock(side_effect=lambda *_a, **_kw: (
+        setattr(sender, "frame", Image.new("RGB", (480, 360))),
+        (_ for _ in ()).throw(Timeout("BA: no ACK for a BA block")),
+    )[1]))
+    sender.frame = Image.new("RGB", (480, 360))
+    sender.force = True
+    sender.start()
+    deadline = time.monotonic() + 4.0
+    while not wrunner._firmware_sleep and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert wrunner._firmware_sleep is True
+    assert any("keyboard firmware sleep" in line for line in logs)
+    monkeypatch.setattr(wrunner, "_sleep_probe", lambda: True)
+    deadline = time.monotonic() + 3.0
+    while wrunner._firmware_sleep and time.monotonic() < deadline:
+        time.sleep(0.02)
+    sender.stopping = True
+    with sender.cv:
+        sender.cv.notify_all()
+    sender.join(timeout=2.0)
+    assert wrunner._firmware_sleep is False
+    assert any("keyboard awake" in line for line in logs)
+    assert sender.fatal is None
+
+
+def test_firmware_sleep_pauses_screen_and_notifies(tmp_path: Path) -> None:
+    logs: list[str] = []
+    wrunner = _runner(tmp_path, logs)
+    wrunner.screen = SimpleNamespace(sleep_paused=False)
+    events: list[bool] = []
+    wrunner.on_firmware_sleep_change = events.append
+
+    wrunner._set_firmware_sleep(True)
+    assert wrunner.screen.sleep_paused is True
+    assert events == [True]
+    assert wrunner._keyboard_status() == {}
+
+    wrunner._sleep_probe = lambda: True
+    wrunner._set_firmware_sleep(False)
+    assert wrunner.screen.sleep_paused is False
+    assert events == [True, False]
+
+
+def test_kick_screen_backlight_writes_falling_edge() -> None:
+    engine = Engine.__new__(Engine)
+    logs: list[str] = []
+    engine.log = logs.append
+    screen = SimpleNamespace(
+        capabilities=SimpleNamespace(live_backlight=True),
+        diag=Mock(return_value=SimpleNamespace(backlight_override=False,
+                                               backlight_percent=80, stock_backlight_percent=80)),
+        set_backlight=Mock(),
+    )
+    engine._screen = screen
+    engine._kick_screen_backlight()
+    assert screen.set_backlight.call_args_list == [call(0), call(None)]
+    assert any("screen backlight restored to 80%" in line for line in logs)
+
+
+def test_sleep_hint_depends_on_proximity_switch() -> None:
+    engine = Engine.__new__(Engine)
+    engine._set_runner = Mock()
+    engine._kick_screen_backlight = Mock()
+    engine.wired_sleep = SimpleNamespace(proximity_wake=1)
+    engine._on_firmware_sleep_change(True)
+    assert engine._set_runner.call_args.args[2] == "KEYBOARD_SLEEP"
+    assert "挥手或按任意键唤醒" in engine._set_runner.call_args.args[1]
+
+    engine.wired_sleep.proximity_wake = 0
+    engine._on_firmware_sleep_change(True)
+    assert "按任意键唤醒" in engine._set_runner.call_args.args[1]
+    assert "挥手" not in engine._set_runner.call_args.args[1]

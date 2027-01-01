@@ -47,6 +47,8 @@ APPEAR_WAIT_S = 20.0  # a re-enumerated MCU may still be in its stock boot anima
 EARLY_LOSS_S = 10.0
 LONG_ABSENCE_S = 60.0
 TRIAL_BOOT_WAIT_S = 85.0  # allow for the boot animation and the release firmware's trial period
+WAKE_SETTLE_S = 2.0       # a screen re-enumerated after keyboard firmware sleep is already awake
+SLEEP_HANDOFF_S = 600.0   # a wake within this window uses the fast reconnect path
 UNSTABLE_HINT = "屏幕启动后反复断开，已暂停自动重连。请保持供电，待屏幕稳定后再手动开始显示。"
 TICK_S = 1.0
 LOG_LINES = 300
@@ -297,6 +299,8 @@ class Engine:
         self._uploading = False
         self._want_run = False
         self._early_loss_at: float | None = None  # pending retry, including a manual restart
+        self._sleep_wake_at: float | None = None  # last wake from firmware-managed wired sleep
+        self._wake_fast_failed = False
         self._ba_builds: set[tuple[int, str]] = set()  # failed dual transfers followed by a startup disconnect
         self._last_display_trace: dict | None = None
         self._history_lock = threading.Lock()
@@ -445,6 +449,37 @@ class Engine:
         if self.wired_sleep is not None:
             self.wired_sleep.note_activity(source)
 
+    def _on_firmware_sleep_change(self, asleep: bool) -> None:
+        """Keyboard V3.0.7+ wired sleep suspends HID without unplugging: show a wake hint
+        instead of a disconnect error, and remember the wake for a fast reconnect."""
+        if asleep:
+            proximity = self.wired_sleep.proximity_wake if self.wired_sleep is not None else None
+            hint = "键盘已进入休眠，挥手或按任意键唤醒" if proximity == 1 else "键盘已进入休眠，按任意键唤醒"
+            self._set_runner("waiting", hint, "KEYBOARD_SLEEP")
+        else:
+            self._sleep_wake_at = time.monotonic()
+            self._wake_fast_failed = False
+            self._kick_screen_backlight()
+            self._set_runner("running")
+
+    def _kick_screen_backlight(self) -> None:
+        """A 0 -> target PWM edge re-enables the LCD panel after keyboard firmware sleep.
+        Firmware wakes the keyboard LEDs but leaves the panel dark until the host writes PWM."""
+        screen = getattr(self, "_screen", None)
+        if screen is None or not getattr(getattr(screen, "capabilities", None), "live_backlight", False):
+            return
+        try:
+            diag = screen.diag()
+            override = bool(diag.backlight_override)
+            target = int(diag.backlight_percent if override else diag.stock_backlight_percent)
+            if target <= 0:
+                return
+            screen.set_backlight(0)
+            screen.set_backlight(target if override else None)
+            self.log(f"firmware wake: screen backlight restored to {target}%")
+        except Exception as exc:  # noqa: BLE001 - backlight recovery must never break the runner
+            self.log(f"firmware wake: backlight restore failed: {exc}")
+
     def _probe_keyboard_for_sleep(self) -> None:
         """Refresh connection/minutes over VIA when telemetry cannot tell us (runner stopped,
         or item 7 may have changed in Aula Hub). At most every 30 s, in the background."""
@@ -464,6 +499,7 @@ class Engine:
                 state = self.kb.wired_sleep_read()
                 self._kb_probe = state
                 ws.set_minutes(state.get("minutes"))
+                ws.proximity_wake = state.get("proximity_wake")
             except Exception as exc:  # noqa: BLE001 - keyboard absent or Aula Hub holds it
                 if self._kb_probe:
                     self.log(f"wired sleep probe: {exc}")
@@ -1000,12 +1036,18 @@ class Engine:
         # A long absence after a startup loss can include a DFU timeout. Give
         # the newly enumerated screen a quiet trial window before opening HID.
         delay = APPEAR_WAIT_S
-        if self._early_loss_at is not None and time.monotonic() - self._early_loss_at >= LONG_ABSENCE_S:
+        recent_wake = (self._sleep_wake_at is not None
+                       and time.monotonic() - self._sleep_wake_at <= SLEEP_HANDOFF_S
+                       and not self._wake_fast_failed)
+        if recent_wake:
+            delay = WAKE_SETTLE_S
+        elif self._early_loss_at is not None and time.monotonic() - self._early_loss_at >= LONG_ABSENCE_S:
             delay = max(delay, TRIAL_BOOT_WAIT_S)
         self._record_display("enumerated", wait_s=int(delay))
         self.log(f"screen found, connecting in {delay:.0f} s")
         self._set_device("connecting")
-        reason = "等待启动稳定" if delay > APPEAR_WAIT_S else "等待开机动画完成"
+        reason = "等待唤醒稳定" if recent_wake else (
+            "等待启动稳定" if delay > APPEAR_WAIT_S else "等待开机动画完成")
         self._set_runner("waiting", f"检测到屏幕，{reason}（约 {delay:.0f} 秒）…", "SCREEN_BOOTING")
         if self._early_loss_at is None:
             return not self._interrupt.wait(delay)
@@ -1073,6 +1115,7 @@ class Engine:
                 else:
                     previous_early_loss = False
                 self._early_loss_at = None
+                self._wake_fast_failed = False
                 if getattr(caps, "live_backlight", False) and getattr(caps, "hw_diag", False):
                     try:
                         d = screen.diag()
@@ -1115,6 +1158,7 @@ class Engine:
                                        on_foreground_change=self._on_foreground_change,
                                        on_state_patch=self._on_state_patch,
                                        pip_provider=self.pip_provider())
+                runner.on_firmware_sleep_change = self._on_firmware_sleep_change
                 runner.standby = Standby(self, runner)
                 if runner.skip_stock_pages:
                     # Remember takeover before the first ENTER even if the mapper worker is busy.
@@ -1182,6 +1226,9 @@ class Engine:
                 last_logged_error = None
                 self.device_info = {}
                 booting = "handshake not ready" in str(exc)
+                if booting and self._sleep_wake_at is not None and not self._wake_fast_failed:
+                    self._wake_fast_failed = True
+                    self.log("唤醒后握手未就绪，改用开机等待流程。")
                 code = "SCREEN_BOOTING" if booting else "DEVICE_ABSENT"
                 msg = "屏幕正在启动，等待握手就绪…" if booting else "键盘屏幕未连接"
                 driver = screen_driver_mismatch() if not booting and not self.fake else None

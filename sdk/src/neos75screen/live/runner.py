@@ -46,7 +46,7 @@ from urllib.parse import parse_qsl
 from PIL import Image, ImageChops
 
 from .. import constants as c
-from ..errors import DeviceLost, FrameRejected, Neos75Error
+from ..errors import DeviceLost, FrameRejected, Neos75Error, Timeout
 from ..imaging import encode_jpeg
 from ..protocol import PageEvent
 from . import cdp, contracts, feeds as feeds_mod, library, media_source, render
@@ -79,6 +79,11 @@ MOTION_QUALITY_MIN_PIXELS = 20_000  # small updates (clock digits, progress bars
 V6_FB1 = 0x800FE604
 V6_FLIP_MIN_PIXELS = 25_000
 REFINE_SETTLE_S = 0.25          # send one crisp full-quality refinement pass after large motion settles
+# Keyboard MCU V3.0.7+ implements wired sleep in hardware: after the VIA idle timer it stops
+# answering HID reports while the USB devices remain enumerated. Three consecutive BA ACK
+# timeouts with the screen still present distinguish that from an unplug/device loss.
+SLEEP_ACK_FAILURES = 3
+SLEEP_PROBE_INTERVAL_S = 1.5
 
 
 def _capture(page: cdp.Page | render.ElectronBridgePage) -> tuple[bytes, Image.Image | None]:
@@ -164,6 +169,7 @@ class _Sender(threading.Thread):
         self._wake_on_pop = False
         self.shown: Image.Image | None = None
         self.failures = 0
+        self.sleep_failures = 0
         self.fatal: BaseException | None = None
 
     def has_pending(self) -> bool:
@@ -235,6 +241,25 @@ class _Sender(threading.Thread):
     def run(self) -> None:
         r = self.runner
         while True:
+            if getattr(r, "_firmware_sleep", False):
+                # Static pages post no frames. Poll on a timer, independent of the frame
+                # queue, so a sleeping keyboard is detected and woken without a disconnect.
+                now = time.monotonic()
+                if now >= getattr(r, "_sleep_probe_at", 0.0):
+                    r._sleep_probe_at = now + SLEEP_PROBE_INTERVAL_S
+                    try:
+                        awake = r._sleep_probe()
+                    except DeviceLost:
+                        raise
+                    if awake:
+                        r._set_firmware_sleep(False)
+                        continue
+                with self.cv:
+                    if not self.stopping:
+                        self.cv.wait(min(0.5, max(0.0, r._sleep_probe_at - time.monotonic())))
+                if self.stopping:
+                    return
+                continue
             with self.cv:
                 # A turn may arrive before the render thread has captured the new page.
                 # The next frame post or stop wakes us, including when returning from a stock page.
@@ -333,6 +358,7 @@ class _Sender(threading.Thread):
                             r.log(f"page cache {library.page_label(cache_page)}: {_frame_error(exc)}")
                             continue
                 self.failures = 0
+                self.sleep_failures = 0
             except DeviceLost as exc:
                 if getattr(exc, "frame_stage", None) or getattr(exc, "dual_hid_stage", None):
                     r.log(f"screen transfer interrupted: {_frame_error(exc)}")
@@ -345,6 +371,14 @@ class _Sender(threading.Thread):
                 self.failures += 1
                 self.shown = None
                 r.log(f"send failed ({self.failures}): {_frame_error(exc)}")
+                if isinstance(exc, Timeout) and "no ACK for a BA block" in str(exc):
+                    self.sleep_failures += 1
+                    if self.sleep_failures >= SLEEP_ACK_FAILURES and not r._firmware_sleep and r._screen_enum():
+                        r._set_firmware_sleep(True)
+                        self.sleep_failures = 0
+                        self.failures = 0
+                else:
+                    self.sleep_failures = 0
                 time.sleep(min(2.0, 0.1 * self.failures))
             except Exception as exc:  # noqa: BLE001 - unexpected crash must wake and surface to runner
                 self.fatal = exc
@@ -424,6 +458,10 @@ class WidgetRunner:
         self._step = 0                          # steps queued for the shared realtime slot
         self._target: int | None = None         # page mode: the page the knob moved to
         self.frames = 0
+        self._firmware_sleep = False
+        self._firmware_sleep_at: float | None = None
+        self._sleep_probe_at = 0.0
+        self.on_firmware_sleep_change: Callable[[bool], None] | None = None
         self.keyboard_interval = KEYBOARD_INTERVAL
         self._keyboard: dict = {}
         self._keyboard_at = float("-inf")
@@ -475,10 +513,54 @@ class WidgetRunner:
         self._media_encode_bytes = 0
         self._media_encode_lock = threading.Lock()
 
+    def _screen_enum(self) -> bool:
+        """Enumeration-only check; never sends anything to a sleeping device."""
+        from ..transport import screen_present
+        return screen_present()
+
+    def _set_firmware_sleep(self, asleep: bool) -> None:
+        """Pause writes while the keyboard's own wired-sleep timer holds the HID link suspended."""
+        if self._firmware_sleep == asleep:
+            return
+        self._firmware_sleep = asleep
+        self._sleep_probe_at = 0.0
+        if asleep:
+            self._firmware_sleep_at = time.monotonic()
+            self.log("keyboard firmware sleep: pausing screen transfer (press any key to wake)")
+        else:
+            self._firmware_sleep_at = None
+            self.log("keyboard awake: resuming screen transfer")
+            self._keyboard_at = float("-inf")
+        if self.screen is not None:
+            self.screen.sleep_paused = asleep
+        if self._sender is not None:
+            # A static page posts no new frames; wake the sender so it enters/leaves the
+            # sleep-probe loop immediately instead of waiting on an empty frame queue.
+            with self._sender.cv:
+                self._sender.cv.notify_all()
+        if self.on_firmware_sleep_change is not None:
+            try:
+                self.on_firmware_sleep_change(asleep)
+            except Exception:  # noqa: BLE001 - telemetry must not break the sender
+                pass
+
+    def _sleep_probe(self) -> bool:
+        """One read-only telemetry request; True once the keyboard answers again."""
+        screen = self.screen
+        if screen is None or not getattr(screen.capabilities, "telemetry", False):
+            return True
+        try:
+            screen.keyboard()
+            return True
+        except DeviceLost:
+            raise
+        except Exception:  # noqa: BLE001 - Timeout / short write while suspended
+            return False
+
     def _keyboard_status(self) -> dict:
         """kb_battery (None until the keyboard reports), kb_charging, kb_link; {} without support (the
         widgets then keep their preview values) and the last good values when a read fails."""
-        if self.screen is None or not self.screen.capabilities.telemetry:
+        if self._firmware_sleep or self.screen is None or not self.screen.capabilities.telemetry:
             return {}
         now = time.monotonic()
         if now - self._keyboard_at >= self.keyboard_interval:

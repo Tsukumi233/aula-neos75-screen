@@ -305,11 +305,13 @@ def test_recovery_file_contents(tmp_path):
     assert data["minutes"] == 1 and data["slept_at"] > 0
 
 
-def test_status_reports_proximity_unsupported(tmp_path):
+def test_status_reports_proximity_switch(tmp_path):
     ws, *_ = make(tmp_path)
-    status = ws.status()
-    assert status["proximity_wake"] == "unsupported_wired"
-    assert "感应唤醒暂不支持" in status["proximity_note"]
+    assert ws.status()["proximity_wake"] == "disabled"
+    assert "按键 / 旋钮 / 按钮唤醒" in ws.status()["proximity_note"]
+    ws.proximity_wake = 1
+    assert ws.status()["proximity_wake"] == "enabled"
+    assert "挥手或按任意键唤醒" in ws.status()["proximity_note"]
 
 
 def test_settings_default_off_and_type_checked():

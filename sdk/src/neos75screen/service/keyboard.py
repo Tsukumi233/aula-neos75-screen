@@ -893,8 +893,9 @@ class KeyboardControl:
                 "dark_field": "effect"}
 
     def wired_sleep_read(self) -> dict:
-        """Only the timer and connection are needed during background polling."""
-        return self._with(lambda kb: {"connection": kb.connection, "minutes": kb.system_item(7)})
+        """Only the timer, connection and proximity-wake switch are needed during background polling."""
+        return self._with(lambda kb: {"connection": kb.connection, "minutes": kb.system_item(7),
+                                      "proximity_wake": kb.system_item(9)})
 
     def wired_sleep_inspect(self, record: dict) -> dict:
         def read(kb: via.Keyboard) -> dict:

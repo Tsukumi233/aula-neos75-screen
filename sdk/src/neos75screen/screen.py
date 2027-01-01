@@ -175,6 +175,7 @@ class Screen:
         self._version: VersionInfo | None = None
         self._entered = False
         self._closed = False
+        self.sleep_paused = False    # set by WidgetRunner while keyboard firmware wired sleep holds HID
         self._io = threading.RLock()            # one writer at a time; held for whole BA streams
         self._state = threading.Condition()     # guards the visibility state below
         self._visible = False
@@ -635,6 +636,8 @@ class Screen:
         """Send STATUS when nothing realtime was sent for host_timeout_ms / 3. Skipped while another thread
         holds the I/O lock (a request or a BA stream in progress, which is activity anyway)."""
         if self._closed or not self._entered or self._t.lost is not None:
+            return
+        if self.sleep_paused:
             return
         if time.monotonic() - self._last_activity < self._keepalive_period():
             return
