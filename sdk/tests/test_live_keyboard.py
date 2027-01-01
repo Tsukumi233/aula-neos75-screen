@@ -76,6 +76,32 @@ def test_skip_stock_pages_queues_turns_and_ignores_presses(connect: Connect) -> 
     assert runner._next_index() is None
 
 
+def test_skip_stock_pages_remembers_and_restores_page(connect: Connect, tmp_path) -> None:  # noqa: ANN001
+    import json
+    screen, _, _ = connect(profile="v2-knob", host_pages=True, knob_takeover=True)
+    config = tmp_path / "pages.json"
+    runner = WidgetRunner(["a.html", "b.html", "c.html"], screen=screen, skip_stock_pages=True, config=config)
+    runner._register()
+    assert runner.index == 0
+    runner.step_page(2)
+    runner.index = runner._next_index() or 0
+    runner._remember_page()
+    assert json.loads((tmp_path / "page-memory.json").read_text())["entry"] == "c"
+    screen2, _, _ = connect(profile="v2-knob", host_pages=True, knob_takeover=True)
+    pages = []
+    runner2 = WidgetRunner(["a.html", "b.html", "c.html"], screen=screen2, skip_stock_pages=True,
+                           config=config, on_local_page=pages.append)
+    runner2._register()
+    assert runner2.index == 2
+    assert len(pages) == 1 and pages[0].page == 2 and pages[0].count == 3
+    # An unknown remembered entry falls back to the first page instead of failing.
+    (tmp_path / "page-memory.json").write_text('{"entry": "gone"}', encoding="utf-8")
+    screen3, _, _ = connect(profile="v2-knob", host_pages=True, knob_takeover=True)
+    runner3 = WidgetRunner(["a.html", "b.html", "c.html"], screen=screen3, skip_stock_pages=True, config=config)
+    runner3._register()
+    assert runner3.index == 0
+
+
 def test_skip_stock_pages_falls_back_without_takeover(connect: Connect) -> None:
     screen, fake, _ = connect(profile="v2-knob", host_pages=True)
     runner = WidgetRunner(["a.html", "b.html"], screen=screen, skip_stock_pages=True)

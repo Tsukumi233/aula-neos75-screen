@@ -568,6 +568,30 @@ class Engine:
                 self.log(f"screen wake: backlight restore failed: {exc}")
                 return False
 
+    def _keyboard_awake_via(self) -> bool:
+        """True when the keyboard's VIA link answers while the screen HID still times out.
+
+        A short key press wakes the keyboard MCU first, but the screen link can stay
+        stalled until it is opened again. Report the wake so the runner reconnects."""
+        if getattr(self, "fake", False) or getattr(self, "_kb_probing", False):
+            return False
+        try:
+            state = self.kb.wired_sleep_read()
+        except Exception:  # noqa: BLE001 - keyboard still asleep or held by another app
+            return False
+        if not isinstance(state, dict) or not state:
+            return False
+        self._kb_probe = state
+        ws = getattr(self, "wired_sleep", None)
+        if ws is not None:
+            if hasattr(ws, "set_minutes"):
+                ws.set_minutes(state.get("minutes"))
+            if hasattr(ws, "set_proximity_wake"):
+                ws.set_proximity_wake(state.get("proximity_wake"))
+        self._sleep_wake_at = time.monotonic()
+        self._wake_fast_failed = False
+        return True
+
     def _probe_keyboard_for_sleep(self) -> None:
         """Refresh connection/minutes/proximity_wake over VIA when telemetry cannot tell us
         (runner stopped, or item 7/9 may have changed in Aula Hub). At most every 30 s, in the background."""
@@ -1293,6 +1317,7 @@ class Engine:
                                        pip_provider=self.pip_provider())
                 runner.on_firmware_sleep_change = self._on_firmware_sleep_change
                 runner.on_transport_recovered = self._on_transport_recovered
+                runner.keyboard_awake = self._keyboard_awake_via
                 runner.standby = Standby(self, runner)
                 if runner.skip_stock_pages:
                     # Remember takeover before the first ENTER even if the mapper worker is busy.
@@ -1332,7 +1357,7 @@ class Engine:
                 if was_firmware_sleep and self._early_loss_at is None:
                     self._sleep_wake_at = time.monotonic()
                     self._wake_fast_failed = False
-                if dual_connected_at is not None:
+                if dual_connected_at is not None and not was_firmware_sleep:
                     now = time.monotonic()
                     elapsed = now - dual_connected_at
                     if elapsed < EARLY_LOSS_S:

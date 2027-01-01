@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import threading
 import time
 from collections import OrderedDict
@@ -50,7 +51,7 @@ from ..errors import DeviceLost, FrameRejected, Neos75Error, Timeout
 from ..imaging import encode_jpeg
 from ..protocol import PageEvent
 from . import cdp, contracts, feeds as feeds_mod, library, media_source, render
-from ._provider_util import finite_float
+from ._provider_util import finite_float, write_json_atomic
 from .apple_music import is_apple_music
 from .pacing import DEFAULT_FPS, MIN_FPS, AdaptiveFPS, IdlePoll, page_rates, wait_for_frame
 from .regions import (MAX_PIXELS as REGION_MAX_PIXELS, MAX_REGIONS as REGION_MAX_COUNT, TILE,
@@ -84,6 +85,7 @@ REFINE_SETTLE_S = 0.25          # send one crisp full-quality refinement pass af
 # timeouts with the screen still present distinguish that from an unplug/device loss.
 SLEEP_ACK_FAILURES = 3
 SLEEP_PROBE_INTERVAL_S = 1.5
+SLEEP_PROBE_STALL_HOPS = 3   # failed probes before asking whether the keyboard itself woke up
 
 
 def _capture(page: cdp.Page | render.ElectronBridgePage) -> tuple[bytes, Image.Image | None]:
@@ -484,8 +486,10 @@ class WidgetRunner:
         self._sleep_probe_at = 0.0
         self._telemetry_timeouts = 0
         self._stall_pending = False
+        self._sleep_misses = 0
         self.on_firmware_sleep_change: Callable[[bool], None] | None = None
         self.on_transport_recovered: Callable[[], None] | None = None
+        self.keyboard_awake: Callable[[], bool] | None = None
         self.keyboard_interval = KEYBOARD_INTERVAL
         self._keyboard: dict = {}
         self._keyboard_at = float("-inf")
@@ -552,6 +556,7 @@ class WidgetRunner:
         self._firmware_sleep = asleep
         self._sleep_probe_at = 0.0
         self._telemetry_timeouts = 0
+        self._sleep_misses = 0
         self._stall_pending = False
         if asleep:
             self._firmware_sleep_at = time.monotonic()
@@ -602,6 +607,19 @@ class WidgetRunner:
         except DeviceLost:
             raise
         except Exception:  # noqa: BLE001 - Timeout / short write while suspended
+            # A quick key press wakes the keyboard before its screen HID link is usable.
+            # If the keyboard itself answers again while the screen still times out, the
+            # link is stalled and only a fresh open (reconnect) brings the panel back.
+            self._sleep_misses += 1
+            if self._sleep_misses >= SLEEP_PROBE_STALL_HOPS and self.keyboard_awake is not None:
+                self._sleep_misses = 0
+                try:
+                    awake = bool(self.keyboard_awake())
+                except Exception:  # noqa: BLE001 - optional probe
+                    awake = False
+                if awake:
+                    self.log("keyboard awake but screen link stalled: reconnecting")
+                    raise DeviceLost(OSError("screen link stalled after keyboard wake"))
             return False
 
     def _recover_after_stall(self) -> None:
@@ -1092,13 +1110,62 @@ class WidgetRunner:
             self._warm = True
             yield
 
+    def _page_memory_path(self) -> Path | None:
+        return self.config.with_name("page-memory.json") if self.config is not None else None
+
+    def _remember_page(self) -> None:
+        """Persist the page on screen so a screen restart or reconnect resumes it."""
+        path = self._page_memory_path()
+        if path is None or not (0 <= self.index < len(self.pages)):
+            return
+        try:
+            write_json_atomic(path, {"entry": self.pages[self.index].name}, label="page memory")
+        except (OSError, ValueError):
+            pass
+
+    def _remembered_index(self) -> int | None:
+        path = self._page_memory_path()
+        if path is None:
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        entry = data.get("entry") if isinstance(data, dict) else None
+        if not isinstance(entry, str):
+            return None
+        return next((i for i, page in enumerate(self.pages) if page.name == entry), None)
+
+    def _resume_knob_page(self, wanted: int) -> None:
+        """Turn the device's knob page to `wanted` so its page events pick up the remembered page."""
+        if self.screen is None or not getattr(self.screen.capabilities, "test_knob", False):
+            return
+        count = len(self.pages)
+        steps = (wanted - self.index) % count
+        direction = 1
+        if steps > count // 2:
+            steps, direction = count - steps, -1
+        try:
+            for _ in range(steps):
+                self.screen.inject_knob(direction)
+        except Exception:  # noqa: BLE001 - page memory must never block the display
+            pass
+
     def _register(self) -> None:
         """Tell the firmware how many pages there are; it answers with the page it shows."""
         with self._reset_cache():
             if self.skip_stock_pages and self.screen.capabilities.host_pages:
                 self.screen.set_pages(1)
+                remembered = self._remembered_index()
+                if remembered is not None and remembered != self.index:
+                    self.index = remembered
+                    if self.on_local_page is not None:
+                        self.on_local_page(PageEvent(self.index, len(self.pages)))
             elif self.paged:
                 self.index = min(self.screen.set_pages(len(self.pages)), len(self.pages) - 1)
+                saved = self._remembered_index()
+                if saved is not None and saved != self.index:
+                    self._resume_knob_page(saved)
                 self.log(f"{len(self.pages)} page(s) in the knob cycle: "
                          + ", ".join(f"{self.page_label(i)} {p.name}" for i, p in enumerate(self.pages)))
 
@@ -1217,6 +1284,7 @@ class WidgetRunner:
                 index = self._next_index()
                 if index is not None:
                     self.index = index
+                    self._remember_page()
                     if self.skip_stock_pages and self.on_local_page:
                         self.on_local_page(PageEvent(index, len(self.pages)))
                     self._last_capture = None

@@ -7,13 +7,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
+import pytest
 from PIL import Image
 
 from neos75screen.errors import DeviceLost, ProtocolError, Timeout
 from neos75screen.live import runner
 from neos75screen.screen import Screen, _DisplayTrace
 from neos75screen.service import engine as engine_mod
-from neos75screen.service.engine import APPEAR_WAIT_S, Engine, LONG_ABSENCE_S, SLEEP_HANDOFF_S, TRIAL_BOOT_WAIT_S, WAKE_SETTLE_S
+from neos75screen.service.engine import (APPEAR_WAIT_S, Engine, LONG_ABSENCE_S, SLEEP_HANDOFF_S,
+                                         TRIAL_BOOT_WAIT_S, WAKE_SETTLE_S)
 from neos75screen.service.wired_sleep import WiredSleep
 
 
@@ -654,3 +656,40 @@ def test_engine_transport_recovered_kicks_backlight_edge(tmp_path: Path) -> None
     engine._on_transport_recovered()
     assert screen.set_backlight.call_args_list == [call(0), call(None)]
     assert any("screen backlight restored to 80%" in line for line in logs)
+
+
+def test_sleep_probe_reconnects_when_keyboard_woke_but_screen_link_stalled() -> None:
+    logs: list[str] = []
+    screen = SimpleNamespace(capabilities=SimpleNamespace(),
+                             status=Mock(side_effect=Timeout("no reply to 3B 04")))
+    wrunner = runner.WidgetRunner(["a.html"], screen=screen, log=logs.append)
+    wrunner._firmware_sleep = True
+    wrunner.keyboard_awake = lambda: True
+    for _ in range(runner.SLEEP_PROBE_STALL_HOPS - 1):
+        assert wrunner._sleep_probe() is False
+    with pytest.raises(DeviceLost):
+        wrunner._sleep_probe()
+    assert any("screen link stalled" in line for line in logs)
+
+    wrunner._firmware_sleep = True
+    wrunner.keyboard_awake = lambda: False
+    for _ in range(runner.SLEEP_PROBE_STALL_HOPS + 1):
+        assert wrunner._sleep_probe() is False
+
+
+def test_keyboard_awake_via_reports_via_state_and_marks_wake(tmp_path: Path) -> None:
+    logs: list[str] = []
+    engine, _ = _panel_engine(tmp_path, logs)
+    engine._kb_probe = {}
+    engine._sleep_wake_at = None
+    engine.kb = SimpleNamespace(wired_sleep_read=Mock(return_value={"connection": "wired",
+                                                                     "minutes": 5, "proximity_wake": 1}))
+    assert engine._keyboard_awake_via() is True
+    assert engine._sleep_wake_at is not None
+    assert engine._kb_probe["minutes"] == 5
+
+    engine._kb_probe = {}
+    engine._sleep_wake_at = None
+    engine.kb = SimpleNamespace(wired_sleep_read=Mock(side_effect=Timeout("no reply")))
+    assert engine._keyboard_awake_via() is False
+    assert engine._sleep_wake_at is None
