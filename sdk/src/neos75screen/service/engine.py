@@ -622,8 +622,9 @@ class Engine:
                 seen = bool(trace.get("confirmed")), bool(trace.get("first_error"))
                 if not any(seen) or self._trace_seen == seen:
                     return
+                recovered = bool(self._trace_seen[1]) and seen[0] and not seen[1]
                 self._trace_seen = seen
-                event = "transfer_error" if seen[1] else "first_frame"
+                event = "transfer_recovered" if recovered else ("transfer_error" if seen[1] else "first_frame")
             if event == "connected":
                 self._trace_id = uuid.uuid4().hex[:16]
                 self._trace_seen = (False, False)
@@ -648,7 +649,7 @@ class Engine:
             except OSError:
                 pass
         # "running" precedes the first frame. Refresh only at milestones, even on static pages.
-        if event in ("first_frame", "transfer_error"):
+        if event in ("first_frame", "transfer_error", "transfer_recovered"):
             self.bus.publish("display_trace", {"session_id": entry["session_id"], "event": event})
 
     def _display_problem(self, session_id: str, trace: dict) -> str | None:

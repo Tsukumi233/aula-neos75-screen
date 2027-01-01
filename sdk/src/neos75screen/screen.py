@@ -130,6 +130,11 @@ class _DisplayTrace:
                 self.first_error = dict(seq=frame.seq, stage=frame.stage, kind=type(exc).__name__,
                                         winerror=winerror if isinstance(winerror, int) else None)
 
+    def clear_error(self) -> None:
+        """Forget the first error after the condition that caused it has gone away."""
+        with self._lock:
+            self.first_error = None
+
     def confirm(self, frame: _FrameAttempt) -> None:
         with self._lock:
             frame.stage = "FRAME_DONE"
@@ -369,6 +374,19 @@ class Screen:
     def dual_hid_active(self) -> bool:
         """Both firmware and OS support dual transfers and no fallback has occurred."""
         return self.use_dual_hid and self._dual_supported and self.dual_hid_error is None
+
+    def reset_after_firmware_sleep(self) -> bool:
+        """Clear transfer errors caused by the keyboard's own wired sleep.
+
+        A frame in flight when V3.0.7+ suspends HID times out (usually at FRAME_DONE or
+        START), which latches dual_hid_error and would leave the connection on the much
+        slower BA path after wake. Keyboard firmware sleep is not a transport fault, so
+        drop the latched error and let the next frame try dual HID again. Returns True
+        when a latched dual error was cleared."""
+        cleared = self.dual_hid_error is not None
+        self.dual_hid_error = None
+        self._trace.clear_error()
+        return cleared
 
     def display_trace(self) -> dict:
         """Snapshot the latest realtime request and first error without accessing the device.

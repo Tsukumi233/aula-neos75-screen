@@ -10,6 +10,7 @@ from PIL import Image
 
 from neos75screen.errors import Timeout
 from neos75screen.live import runner
+from neos75screen.screen import Screen, _DisplayTrace
 from neos75screen.service.engine import Engine
 
 
@@ -103,3 +104,31 @@ def test_sleep_hint_depends_on_proximity_switch() -> None:
     engine._on_firmware_sleep_change(True)
     assert "按任意键唤醒" in engine._set_runner.call_args.args[1]
     assert "挥手" not in engine._set_runner.call_args.args[1]
+
+
+def test_firmware_sleep_resets_latched_dual_error_and_trace() -> None:
+    screen = Screen.__new__(Screen)
+    screen.use_dual_hid = True
+    screen._dual_supported = True
+    screen.dual_hid_error = "FRAME_DONE reply: dual HID reply missing for 0x10"
+    screen._trace = _DisplayTrace()
+    screen._trace.fail(screen._trace.latest, Timeout("dual HID reply missing for 0x10"))
+    assert not screen.dual_hid_active and screen._trace.snapshot()["first_error"]
+
+    assert screen.reset_after_firmware_sleep() is True
+    assert screen.dual_hid_active
+    assert screen.dual_hid_error is None
+    assert screen._trace.snapshot()["first_error"] is None
+    assert screen.reset_after_firmware_sleep() is False
+
+
+def test_firmware_sleep_notifies_screen_to_clear_transfer_error(tmp_path: Path) -> None:
+    logs: list[str] = []
+    wrunner = _runner(tmp_path, logs)
+    calls: list[bool] = []
+    wrunner.screen = SimpleNamespace(sleep_paused=False,
+                                     reset_after_firmware_sleep=lambda: calls.append(True) or True)
+    wrunner._set_firmware_sleep(True)
+    assert calls == [True]
+    assert any("cleared transfer error" in line for line in logs)
+    assert wrunner.screen.sleep_paused is True

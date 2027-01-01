@@ -533,6 +533,13 @@ class WidgetRunner:
             self._keyboard_at = float("-inf")
         if self.screen is not None:
             self.screen.sleep_paused = asleep
+            reset = getattr(self.screen, "reset_after_firmware_sleep", None)
+            if reset is not None:
+                try:
+                    if reset():
+                        self.log("firmware sleep: cleared transfer error, dual HID resumes after wake")
+                except Exception:  # noqa: BLE001 - optional diagnostic hook
+                    pass
         if self._sender is not None:
             # A static page posts no new frames; wake the sender so it enters/leaves the
             # sleep-probe loop immediately instead of waiting on an empty frame queue.

@@ -395,6 +395,18 @@ def test_display_milestones_refresh_static_pages_only_on_first_ack_and_first_err
         (e._trace_id, "first_frame"), (e._trace_id, "transfer_error")]
 
 
+def test_display_trace_publishes_recovery_after_firmware_sleep_error_clears(display_check):
+    e, _, trace = display_check
+    events = e.bus.subscribe()
+    trace["first_error"] = {"kind": "Timeout"}
+    e._record_display("sample", e._screen)
+    trace["first_error"] = None
+    trace["confirmed"] += 1
+    e._record_display("sample", e._screen)
+    assert [(ev["session_id"], ev["event"]) for ev in _drain(events) if ev["type"] == "display_trace"] == [
+        (e._trace_id, "transfer_error"), (e._trace_id, "transfer_recovered")]
+
+
 @pytest.mark.parametrize("dual", [True, False])
 def test_quick_verify_requires_a_new_foreground_ack_then_observes_in_service(display_check, home, dual):
     e, api, trace = display_check
