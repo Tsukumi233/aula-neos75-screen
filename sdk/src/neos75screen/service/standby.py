@@ -207,14 +207,17 @@ class Standby:
                 self.policy.update(time.monotonic(), display_off=False)
             self.runner._wake.set()
 
-    def activity(self, manual=False):
+    def activity(self, manual=False, *, cooldown=True):
         with self.lock:
             if manual:
                 self.saved = None
             now = time.monotonic()
             self.policy.activity(now)
-            self.rules.activity(now)
-            if self.stage or self.presence:
+            if cooldown:
+                self.rules.activity(now)
+            else:
+                self.rules.next_sample = 0
+            if self.stage or self.presence or not cooldown:
                 self.runner._wake.set()
 
     def left_slot(self):

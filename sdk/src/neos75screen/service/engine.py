@@ -505,7 +505,7 @@ class Engine:
             self._firmware_sleep_started_at = None
             self._sleep_wake_at = now
             self._wake_fast_failed = False
-            self._standby_activity()
+            self._standby_activity(cooldown=False)
             self._wired_sleep_activity("firmware_wake")
             short_sleep = started is not None and (now - started) < SHORT_SLEEP_WINDOW_S
             if short_sleep and self._panel_dark_pending():
@@ -526,7 +526,7 @@ class Engine:
         """A frame succeeded right after a timeout: the keyboard slept and woke between
         polls, so the sleep detector never fired. The panel may still be dark; restore it."""
         self._panel_dark_retry_at = 0.0
-        self._standby_activity()
+        self._standby_activity(cooldown=False)
         self._wired_sleep_activity("firmware_wake")
         claims = getattr(self, "_backlight_claims", None) or {}
         if "wired_sleep" in claims:
@@ -1623,9 +1623,12 @@ class Engine:
             self.backlight = {"percent": stock_pct, "override": False, "stock_percent": stock_pct}
             self.bus.publish("backlight", dict(self.backlight))
 
-    def _standby_activity(self) -> None:
+    def _standby_activity(self, *, cooldown: bool = True) -> None:
         if standby := getattr(getattr(self, "_runner", None), "standby", None):
-            standby.activity()
+            try:
+                standby.activity(cooldown=cooldown)
+            except TypeError:
+                standby.activity()
 
     def _on_knob(self, event) -> None:  # noqa: ANN001
         self._standby_activity()

@@ -1259,3 +1259,65 @@ def test_disconnect_mid_backlight_kick_preserves_target_across_reconnect(tmp_pat
     assert not (tmp_path / "screen-panel-dark").exists()
     assert screen.set_backlight.call_args_list[-2:] == [call(0), call(None)]
 
+
+def test_firmware_wake_preserves_active_shortcut_without_cooldown(tmp_path: Path, monkeypatch) -> None:
+    """Waking from firmware wired sleep must reset idle standby without arming the 60 s manual shortcut cooldown."""
+    from neos75screen.service import automation
+    from neos75screen.service.standby import Standby
+
+    monkeypatch.setattr(engine_mod.time, "sleep", lambda _s: None)
+    logs: list[str] = []
+    engine, _screen = _panel_engine(tmp_path, logs)
+    cfg = automation.validate({
+        "enabled": True,
+        "cooldown": 60,
+        "shortcuts": [{
+            "name": "听歌自动切封面",
+            "enabled": True,
+            "trigger": {
+                "contract": "media.now-playing@1",
+                "source": "builtin",
+                "field": "playing",
+                "op": "eq",
+                "value": "true",
+                "enter": 0,
+                "exit": 0,
+            },
+            "steps": [{"action": "page", "target": "neos_cover"}],
+        }],
+    })
+    engine.settings = SimpleNamespace(automation=cfg, dirs=[])
+    engine.providers = SimpleNamespace(owners={"media.now-playing@1": "media"})
+    engine.capabilities = {}
+    engine.companions = SimpleNamespace(watch=lambda _: None)
+    engine.registry = SimpleNamespace(snapshot=(0, {}))
+
+    fake_runner = SimpleNamespace(_wake=threading.Event(), request_repaint=Mock())
+    standby = Standby(engine, fake_runner)
+    standby.ready = True
+    standby.rules.configure(cfg, True)
+    fake_runner.standby = standby
+    engine._runner = fake_runner
+
+    now = time.monotonic()
+    frames = {"media": {"playing": True}}
+    assert standby.rules.sample(now, frames) == {"display": ("page", "neos_cover")}
+
+    # 1. Quick sleep/wake recovery (_on_transport_recovered) must NOT arm cooldown or evict the active shortcut.
+    engine._on_transport_recovered()
+    assert standby.rules.cooldown_until == 0
+    assert standby.rules.sample(now + 1.0, frames) == {"display": ("page", "neos_cover")}
+
+    # 2. Formal firmware sleep wake (_on_firmware_sleep_change(False)) must also preserve active shortcuts.
+    engine._on_firmware_sleep_change(True)
+    engine._firmware_sleep_started_at = time.monotonic() - engine_mod.SHORT_SLEEP_WINDOW_S - 1.0
+    engine._on_firmware_sleep_change(False)
+    assert standby.rules.cooldown_until == 0
+    assert standby.rules.sample(now + 2.0, frames) == {"display": ("page", "neos_cover")}
+
+    # 3. Genuine manual user override (knob turn / page click -> default cooldown=True) STILL arms cooldown.
+    engine._standby_activity()
+    assert standby.rules.cooldown_until > now
+    assert standby.rules.sample(now + 3.0, frames) == {}
+
+
