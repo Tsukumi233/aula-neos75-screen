@@ -1321,3 +1321,121 @@ def test_firmware_wake_preserves_active_shortcut_without_cooldown(tmp_path: Path
     assert standby.rules.sample(now + 3.0, frames) == {}
 
 
+def test_power_suspend_and_resume_marks_panel_dark_for_backlight_restore(tmp_path: Path, monkeypatch) -> None:
+    """OS suspend/resume stops the runner cleanly while V3.0.7+ may blank LCD; resume must restore backlight."""
+    monkeypatch.setattr(engine_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(engine_mod, "data_dir", lambda: tmp_path)
+    logs: list[str] = []
+    engine, screen = _panel_engine(tmp_path, logs)
+    engine._lifecycle_lock = threading.RLock()
+    engine._sleeping = False
+    engine._suspended_runner = False
+    engine._last_resume = float("-inf")
+    engine._want_run = True
+    engine._suspend_stamp = None
+    engine.wired_sleep = None
+    engine.knobs = SimpleNamespace(reset_state=Mock())
+    engine._stop_runner = Mock()
+    engine._start_runner = Mock()
+
+    marker = tmp_path / "screen-panel-dark"
+    assert not marker.exists()
+    assert engine.handle_power_event("suspend")["action"] == "stopped"
+    assert marker.exists()
+
+    # Even if the marker was cleared while suspended, resume re-marks it before reconnecting.
+    marker.unlink()
+    assert engine.handle_power_event("resume")["action"] == "started"
+    assert marker.exists()
+    engine._start_runner.assert_called_once_with(recovering=True)
+
+    # First confirmed frame after reconnect restores the LCD backlight edge and clears the marker.
+    screen.display_trace = lambda: {"confirmed": 1, "first_error": None}
+    engine._record_display("sample", screen)
+    assert screen.set_backlight.call_args_list == [call(0), call(None)]
+    assert not marker.exists()
+
+
+def test_visibility_timeout_does_not_latch_hidden_on_long_sleep(tmp_path: Path) -> None:
+    """Firmware HOST_TIMEOUT (reason=3) during long sleep must not latch _hidden=True and deadlock re-ENTER."""
+    from neos75screen import constants as c
+    from neos75screen.protocol import VisibilityEvent
+
+    logs: list[str] = []
+    wrunner = _runner(tmp_path, logs)
+    wrunner._hidden = False
+    wrunner._force.clear()
+
+    # HOST_TIMEOUT arrives after >10s sleep: must keep _hidden=False and request a repaint to re-ENTER.
+    wrunner._on_visibility(VisibilityEvent(visible=False, reason=c.VISIBILITY_REASON_TIMEOUT))
+    assert wrunner._hidden is False
+    assert wrunner._force.is_set()
+
+    # A genuine knob turn onto a stock page (reason=KNOB) still hides the host slot as designed.
+    wrunner._force.clear()
+    wrunner._on_visibility(VisibilityEvent(visible=False, reason=c.VISIBILITY_REASON_KNOB))
+    assert wrunner._hidden is True
+
+
+def test_run_loop_retries_hello_once_when_version_answers_after_wake(tmp_path: Path, monkeypatch) -> None:
+    """If Screen.open()'s initial HELLO timed out right after wake while version() succeeds, retry HELLO once."""
+    from neos75screen.service.paths import Settings
+
+    logs: list[str] = []
+    engine, _ = _panel_engine(tmp_path, logs)
+    engine.fake = False
+    engine.settings = Settings()
+    engine._lock = threading.RLock()
+    engine._verification = None
+    engine._serial_builds = set()
+    engine._ba_builds = set()
+    engine._early_loss_at = None
+    engine._sleep_wake_at = None
+    engine._wake_fast_failed = False
+    engine._want_run = True
+    engine._runner = None
+    engine._screen = None
+    engine._fake_device = None
+    engine.device_state = "absent"
+    engine.device_info = {}
+    engine.wired_sleep = None
+    engine.knobs = SimpleNamespace(reset_state=Mock(), screen_session=Mock(), machine=SimpleNamespace(capture=lambda: SimpleNamespace(screen_press=False)))
+    engine.capabilities = SimpleNamespace(on_media_track=Mock())
+    engine._on_foreground_change = Mock()
+    engine._on_runner_subscriptions_changed = Mock()
+    engine._update_verification = Mock()
+    engine._set_device = Mock()
+    engine._record_display = Mock()
+    engine._interrupt = SimpleNamespace(wait=Mock(return_value=False))
+
+    class WakeScreen:
+        def __init__(self) -> None:
+            self.realtime = False
+            self.hello_calls = 0
+            self.capabilities = SimpleNamespace(dual_hid=False, live_backlight=False, hw_diag=False, knob=False)
+
+        def hello(self):
+            self.hello_calls += 1
+            self.realtime = True
+            return SimpleNamespace(realtime=True)
+
+        def close(self) -> None:
+            pass
+
+    fake_screen = WakeScreen()
+    engine._open_screen = Mock(return_value=fake_screen)
+    engine._describe_device = Mock(side_effect=lambda s: {"build": "V1.0.3 Nov 11 2026", "realtime": s.realtime})
+    # Stop cleanly once realtime handshake succeeds and engine starts describing/connecting.
+    def stop_on_connect(state, *_a, **_kw):
+        if state == "connected":
+            engine._want_run = False
+            raise engine_mod._Stop()
+
+    engine._set_device.side_effect = stop_on_connect
+    engine._run_loop(recovering=False)
+    assert fake_screen.hello_calls == 1
+    assert fake_screen.realtime is True
+    assert not any("stock firmware" in line for line in logs)
+
+
+

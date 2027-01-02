@@ -1206,6 +1206,9 @@ class Engine:
                     self._last_resume = float("-inf")  # a new sleep cycle, even after a short wake
                     if self._want_run:
                         self._suspended_runner = True
+                        # Keyboard V3.0.7+ may enter wired sleep and blank its LCD panel while
+                        # the OS sleeps; mark it dark so resume writes a 0 -> target PWM edge.
+                        self._mark_panel_dark()
                         self._stop_runner(None)  # release HID before acknowledging suspend
                         self._mirror = None
                         action = "stopped"
@@ -1221,6 +1224,7 @@ class Engine:
                            for directory in lock_dirs):
                         self.log("检测到 flashing.lock，跳过唤醒恢复")
                     elif self._suspended_runner:
+                        self._mark_panel_dark()
                         self._start_runner(recovering=True)
                         self._suspended_runner = False
                         action = "started"
@@ -1367,6 +1371,14 @@ class Engine:
                 self._screen = screen
                 self.device_info = self._describe_device(screen)
                 self.backlight = None
+                if not screen.realtime and self.device_info.get("build") and hasattr(screen, "hello"):
+                    # Right after wake reconnect, Screen.open()'s initial HELLO can time out just
+                    # before the link starts answering version(); retry HELLO once before declaring stock.
+                    try:
+                        if screen.hello().realtime:
+                            self.device_info = self._describe_device(screen)
+                    except OSError:
+                        pass
                 if not screen.realtime:
                     if not self.device_info.get("build"):
                         # HELLO silence alone also occurs while booting. A responsive stock

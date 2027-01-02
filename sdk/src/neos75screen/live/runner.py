@@ -923,6 +923,14 @@ class WidgetRunner:
         self._wake.set()
 
     def _on_visibility(self, event) -> None:  # noqa: ANN001
+        if not event.visible and getattr(event, "reason", None) == c.VISIBILITY_REASON_TIMEOUT:
+            # Firmware HOST_TIMEOUT disarmed the host slot during silence (e.g. keyboard
+            # wired sleep), not because the user turned the knob to a stock page. Keep
+            # _hidden as-is so the next post-wake frame re-ENTERs and re-arms the slot.
+            if not self._hidden:
+                self._force.set()
+            self._wake.set()
+            return
         self._hidden = not event.visible
         if event.visible:
             self._force.set()
