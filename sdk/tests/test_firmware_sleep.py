@@ -329,6 +329,8 @@ def test_firmware_wake_clears_dark_panel_marker(tmp_path: Path) -> None:
     engine._on_firmware_sleep_change(True)
     marker = tmp_path / "screen-panel-dark"
     assert marker.exists()
+    # Long sleep (> SHORT_SLEEP_WINDOW_S): wake immediately attempts the backlight edge.
+    engine._firmware_sleep_started_at = time.monotonic() - engine_mod.SHORT_SLEEP_WINDOW_S - 1.0
     engine._on_firmware_sleep_change(False)
     assert screen.set_backlight.call_args_list == [call(0), call(None)]
     assert not marker.exists()
@@ -373,7 +375,8 @@ def test_sleep_skips_premature_recovery_and_retries_dark_panel_after_new_frame(t
     assert engine.bus.publish.call_count == 0
     assert screen.set_backlight.call_count == 0
 
-    # Keyboard wakes, but rt.armed expired so the immediate wake kick fails and keeps the marker.
+    # Keyboard wakes after a long sleep (> HOST_TIMEOUT), so rt.armed expired and the immediate wake kick fails.
+    engine._firmware_sleep_started_at = time.monotonic() - engine_mod.SHORT_SLEEP_WINDOW_S - 1.0
     screen.sleep_paused = False
     screen.set_backlight.side_effect = ProtocolError("device refused live backlight (requires armed session)")
     engine._on_firmware_sleep_change(False)
@@ -895,3 +898,364 @@ def test_wake_candidate_waits_for_uninterrupted_frames(tmp_path: Path, monkeypat
     wrunner._finish_wake_if_confirmed()
     assert len(recovered) == 1
     assert any("wake confirmed (stall)" in line for line in logs)
+
+
+def test_swallowed_screen_timeout_retry_still_triggers_wake_recovery(monkeypatch, tmp_path: Path) -> None:
+    """An internal Screen._show_stream_locked Timeout retry that succeeds mid-wake must still restore the panel."""
+    from neos75screen import constants as c
+    from neos75screen.screen import FrameResult
+    import collections
+
+    # 1. Verify Screen._show_stream_locked increments timeout_events when attempt 0 times out and attempt 1 succeeds.
+    screen_obj = Screen.__new__(Screen)
+    screen_obj._hello = SimpleNamespace(knob=True)
+    screen_obj._visible = True
+    screen_obj._armed = True
+    screen_obj._entered = True
+    screen_obj._hidden_epoch = 0
+    screen_obj._shown_epoch = 0
+    screen_obj._events = collections.deque()
+    screen_obj._timeouts = SimpleNamespace(frame_done=0.01)
+    screen_obj._trace = _DisplayTrace()
+    screen_obj.timeout_events = 0
+    screen_obj._drain = lambda: None
+    screen_obj._ensure_entered = lambda: None
+    send_calls = {"n": 0}
+
+    def fake_send(*_a, **_kw):
+        send_calls["n"] += 1
+        if send_calls["n"] == 1:
+            raise Timeout("BA: no ACK for a BA block")
+
+    screen_obj._send_stream = fake_send
+    screen_obj._collect = lambda _trace: FrameResult(c.FRAME_SHOWN, seq=1, decode_ms=10)
+    res = screen_obj._show_stream_locked(1, b"x", [], _DisplayTrace().begin(b"x"))
+    assert res.shown is True
+    assert screen_obj.timeout_events == 1
+
+    # 1b. Verify Screen._collect also increments timeout_events when FRAME_DONE times out and status() succeeds.
+    screen_obj._wait = lambda *_a, **_kw: None
+    screen_obj.status = lambda: SimpleNamespace(armed=True, visible=True)
+    res_collect = Screen._collect(screen_obj, screen_obj._trace.begin(b"x"))
+    assert res_collect.timed_out is True
+    assert screen_obj.timeout_events == 2
+
+    # 2. Verify _Sender detects timeout_events advancing on a successful _show() and runs wake recovery.
+    monkeypatch.setattr(runner, "WAKE_CONFIRM_S", 0.0)
+    logs: list[str] = []
+    wrunner = _runner(tmp_path, logs)
+    reset = Mock(return_value=True)
+    trace = {"confirmed": 9}
+    wrunner.screen = SimpleNamespace(
+        sleep_paused=False,
+        timeout_events=0,
+        display_trace=lambda: dict(trace),
+        reset_after_firmware_sleep=reset,
+    )
+    recovered: list[bool] = []
+    wrunner.on_transport_recovered = lambda: recovered.append(True)
+
+    def show_with_internal_retry(*_a, **_kw):
+        wrunner.screen.timeout_events += 1
+        trace["confirmed"] = 10
+        return None
+
+    monkeypatch.setattr(wrunner, "_show", Mock(side_effect=show_with_internal_retry))
+    sender = runner._Sender(wrunner)
+    wrunner._sender = sender
+    sender.frame = Image.new("RGB", (480, 360))
+    sender.force = True
+    sender.start()
+    deadline = time.monotonic() + 3.0
+    while not recovered and time.monotonic() < deadline:
+        time.sleep(0.01)
+    sender.stopping = True
+    with sender.cv:
+        sender.cv.notify_all()
+    sender.join(timeout=2.0)
+    assert recovered == [True]
+    assert reset.call_args == call(min_confirmed=9)
+    assert sender.fatal is None and sender.lost is None
+
+
+def test_keepalive_unanswered_probe_increments_timeout_events(monkeypatch) -> None:
+    """An unanswered keepalive RT_STATUS on a static page must count as a timeout event."""
+    now = [100.0]
+    monkeypatch.setattr("neos75screen.screen.time.monotonic", lambda: now[0])
+    screen_obj = Screen.__new__(Screen)
+    screen_obj._closed = False
+    screen_obj._entered = True
+    screen_obj.sleep_paused = False
+    screen_obj._t = SimpleNamespace(lost=None)
+    screen_obj._io = threading.RLock()
+    screen_obj._timeouts = SimpleNamespace(reply=1.5)
+    screen_obj._last_activity = 90.0
+    screen_obj._keepalive_period = lambda: 3.3
+    screen_obj._rx_seq = 5
+    screen_obj._keepalive_rx_seq = 0
+    screen_obj._keepalive_sent_at = 0.0
+    screen_obj.timeout_events = 0
+    sent: list[bytes] = []
+
+    def fake_send(report: bytes) -> None:
+        sent.append(report)
+        screen_obj._last_activity = now[0]
+
+    screen_obj._send = fake_send
+
+    # Send keepalive at t=100; no reply arrives by t=101.6 -> timeout_events increments.
+    screen_obj._keepalive_tick()
+    assert len(sent) == 1 and screen_obj.timeout_events == 0
+    now[0] = 101.6
+    screen_obj._keepalive_tick()
+    assert screen_obj.timeout_events == 1
+
+    # When a reply DOES arrive (_rx_seq advances), timeout_events must not increment.
+    now[0] = 105.0
+    screen_obj._keepalive_tick()
+    assert len(sent) == 2
+    screen_obj._rx_seq += 1
+    now[0] = 107.0
+    screen_obj._keepalive_tick()
+    assert screen_obj.timeout_events == 1
+
+
+def test_short_firmware_sleep_defers_backlight_kick_until_post_wake_frame_settles(tmp_path: Path, monkeypatch) -> None:
+    """Short sleep (< SHORT_SLEEP_WINDOW_S) skips T+0ms kick and restores once after post-wake frame + settle."""
+    now = [500.0]
+    monkeypatch.setattr(engine_mod.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(engine_mod.time, "sleep", lambda _s: None)
+    logs: list[str] = []
+    engine, screen = _panel_engine(tmp_path, logs)
+    trace = {"confirmed": 10, "first_error": None}
+    screen.display_trace = lambda: dict(trace)
+    repaint = Mock()
+    engine._runner = SimpleNamespace(request_repaint=repaint)
+
+    # Entering firmware sleep schedules the first probe after SLEEP_PROBE_INTERVAL_S (not at 0ms).
+    wrunner = _runner(tmp_path, logs)
+    t_before = time.monotonic()
+    wrunner._set_firmware_sleep(True)
+    assert wrunner._sleep_probe_at >= t_before + runner.SLEEP_PROBE_INTERVAL_S - 0.05
+
+    # Engine enters sleep at t=500 and wakes 3s later (< SHORT_SLEEP_WINDOW_S).
+    engine._on_firmware_sleep_change(True)
+    marker = tmp_path / "screen-panel-dark"
+    assert marker.exists()
+    now[0] = 503.0
+    engine._on_firmware_sleep_change(False)
+
+    # Must NOT fire a premature T+0ms kick or delete the marker; must request a repaint.
+    assert screen.set_backlight.call_count == 0
+    assert marker.exists()
+    assert repaint.call_count == 1
+
+    # Even if a post-wake frame confirms immediately (t=503.2), wait out SHORT_WAKE_BACKLIGHT_DELAY_S.
+    trace["confirmed"] = 11
+    now[0] = 503.2
+    engine._record_display("sample", screen)
+    assert screen.set_backlight.call_count == 0
+    assert marker.exists()
+
+    # Once both confirmed > 10 AND settle delay elapsed, fire the single clean falling edge and clear marker.
+    now[0] = 503.0 + engine_mod.SHORT_WAKE_BACKLIGHT_DELAY_S + 0.05
+    engine._record_display("sample", screen)
+    assert screen.set_backlight.call_args_list == [call(0), call(None)]
+    assert not marker.exists()
+
+
+def test_static_page_wake_confirm_deadline_probes_without_new_frames(monkeypatch, tmp_path: Path) -> None:
+    """On a static page (no new frames), _Sender wakes at WAKE_CONFIRM_S and probes screen.status() to confirm."""
+    monkeypatch.setattr(runner, "WAKE_CONFIRM_S", 0.06)
+    logs: list[str] = []
+    wrunner = _runner(tmp_path, logs)
+    status = Mock(return_value=SimpleNamespace(armed=True, visible=True))
+    wrunner.screen = SimpleNamespace(
+        sleep_paused=False,
+        status=status,
+        display_trace=lambda: {"confirmed": 5},
+        reset_after_firmware_sleep=Mock(return_value=False),
+    )
+    recovered: list[bool] = []
+    wrunner.on_transport_recovered = lambda: recovered.append(True)
+    sender = runner._Sender(wrunner)
+    wrunner._sender = sender
+    sender.start()
+    try:
+        # Simulate a static page where one timeout+success left a pending wake candidate and no more frames arrive.
+        wrunner._note_stall_timeout()
+        wrunner._note_wake_candidate("stall")
+        deadline = time.monotonic() + 2.0
+        while not recovered and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert recovered == [True]
+        assert status.call_count >= 1
+        assert wrunner._wake_confirm_at == 0.0
+
+        # If the liveness probe times out instead, cancel the wake candidate (keyboard is actually asleep).
+        recovered.clear()
+        status.side_effect = Timeout("no reply to 3B 04")
+        wrunner._note_stall_timeout()
+        wrunner._note_wake_candidate("stall")
+        deadline = time.monotonic() + 2.0
+        while wrunner._wake_confirm_at != 0.0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert wrunner._wake_confirm_at == 0.0
+        assert recovered == []
+        assert sender.sleep_failures >= 1
+    finally:
+        sender.stopping = True
+        with sender.cv:
+            sender.cv.notify_all()
+        sender.join(timeout=2.0)
+    assert sender.fatal is None and sender.lost is None
+
+
+def test_dual_fallback_rearms_after_cooldown_without_large_dual_frames(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """Small (<512B) frames between two quick sleeps don't advance dual_hid_frames; cooldown must still re-arm wake."""
+    now = [100.0]
+    monkeypatch.setattr(runner.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(runner, "DUAL_RECOVER_COOLDOWN_S", 5.0)
+    monkeypatch.setattr(runner, "WAKE_CONFIRM_S", 0.0)
+    logs: list[str] = []
+    wrunner = _runner(tmp_path, logs)
+    recovered: list[int] = []
+    wrunner.on_transport_recovered = lambda: recovered.append(1)
+
+    def reset(*, min_confirmed: int | None = None, force: bool = False) -> bool:
+        if wrunner.screen.dual_hid_error is not None:
+            wrunner.screen.dual_hid_error = None
+            return True
+        return False
+
+    wrunner.screen = SimpleNamespace(
+        dual_hid_error=None,
+        dual_hid_frames=10,
+        display_trace=lambda: {"confirmed": 10},
+        reset_after_firmware_sleep=Mock(side_effect=reset),
+    )
+    wrunner._observe_dual_health()
+
+    # Quick sleep #1 via dual fallback.
+    wrunner.screen.dual_hid_error = "START reply: timeout"
+    wrunner._observe_dual_health()
+    wrunner._finish_wake_if_confirmed()
+    assert len(recovered) == 1
+    assert wrunner._dual_recover_streak == 1
+    assert wrunner.screen.dual_hid_error is None
+
+    # Only small frames flow past cooldown (dual_hid_frames stays 10, error stays None).
+    now[0] = 106.0
+    wrunner._observe_dual_health()
+    assert wrunner._dual_recover_streak == 0
+
+    # Quick sleep #2 must still trigger wake recovery and restore the panel.
+    wrunner.screen.dual_hid_error = "START reply: timeout"
+    wrunner._observe_dual_health()
+    wrunner._finish_wake_if_confirmed()
+    assert len(recovered) == 2
+
+
+def test_transport_recovered_failure_requests_repaint_and_disarmed_kick_skips_write(tmp_path: Path) -> None:
+    logs: list[str] = []
+    engine, screen = _panel_engine(tmp_path, logs)
+    repaint = Mock()
+    engine._runner = SimpleNamespace(request_repaint=repaint)
+    screen._armed = False
+    screen.display_trace = lambda: {"confirmed": 7, "first_error": None}
+
+    engine._on_transport_recovered()
+    # Disarmed screen skips the doomed set_backlight(0) write, marks dark panel, and requests repaint.
+    assert screen.set_backlight.call_count == 0
+    assert (tmp_path / "screen-panel-dark").exists()
+    assert repaint.call_count >= 1
+
+
+def test_wired_sleep_release_writes_falling_edge_when_panel_dark(tmp_path: Path, monkeypatch) -> None:
+    """When wired_sleep holds backlight during firmware sleep wake, release must write 0 -> hold -> target edge."""
+    sleeps: list[float] = []
+    monkeypatch.setattr(engine_mod.time, "sleep", sleeps.append)
+    logs: list[str] = []
+    engine, screen = _panel_engine(tmp_path, logs)
+    engine.backlight = {"percent": 0, "override": True, "stock_percent": 80}
+    engine._backlight_base = {"percent": 80, "override": False, "stock_percent": 80}
+    engine._backlight_claims = {"wired_sleep": dict(engine._backlight_base)}
+
+    # Transport recovery sees wired_sleep active: marks panel dark so async release writes the edge.
+    engine._on_transport_recovered()
+    assert (tmp_path / "screen-panel-dark").exists()
+    assert screen.set_backlight.call_count == 0
+
+    # wired_sleep thread now releases its claim: writes 0 -> hold -> None and clears the dark marker.
+    screen.set_backlight.side_effect = [
+        SimpleNamespace(percent=0, override=True),
+        SimpleNamespace(percent=80, override=False),
+    ]
+    engine._backlight_release("wired_sleep")
+    assert screen.set_backlight.call_args_list == [call(0), call(None)]
+    assert sleeps == [engine_mod.BACKLIGHT_EDGE_HOLD_S]
+    assert not (tmp_path / "screen-panel-dark").exists()
+    assert engine._backlight_claims == {}
+
+
+def test_disconnect_mid_backlight_kick_preserves_target_across_reconnect(tmp_path: Path, monkeypatch) -> None:
+    """A disconnect between set_backlight(0) and restore must preserve _kick_restore_target across _run_loop cleanup."""
+    from neos75screen.service.paths import Settings
+
+    monkeypatch.setattr(engine_mod.time, "sleep", lambda _s: None)
+    logs: list[str] = []
+    engine, screen = _panel_engine(tmp_path, logs)
+    engine.fake = False
+    engine.settings = Settings()
+    engine._lock = threading.RLock()
+    engine._verification = None
+    engine._serial_builds = set()
+    engine._ba_builds = set()
+    engine._early_loss_at = None
+    engine._sleep_wake_at = None
+    engine._wake_fast_failed = False
+    engine._want_run = True
+    engine._runner = None
+    engine._fake_device = None
+    engine.device_state = "connected"
+    engine.device_info = {}
+    engine.wired_sleep = None
+    engine.knobs = SimpleNamespace(reset_state=Mock())
+    engine.capabilities = SimpleNamespace(on_media_track=Mock())
+    engine._on_foreground_change = Mock()
+    engine._on_runner_subscriptions_changed = Mock()
+    engine._update_verification = Mock()
+    engine._set_device = Mock()
+    engine._record_display = Mock()
+    engine._interrupt = SimpleNamespace(wait=Mock(return_value=False))
+
+    # First kick writes 0 then disconnects before restoring.
+    screen.set_backlight.side_effect = [
+        SimpleNamespace(percent=0, override=True),
+        DeviceLost(OSError("disconnected mid-kick")),
+    ]
+    assert engine._kick_screen_backlight() is False
+    assert engine._kick_restore_target == (False, 80)
+
+    # Run real _run_loop cleanup (finally:) on disconnect: target must survive and screen-panel-dark be written.
+    def stop_on_open():
+        engine._want_run = False
+        raise DeviceLost(OSError("disconnected mid-kick"))
+
+    engine._open_screen = Mock(side_effect=stop_on_open)
+    engine._run_loop(recovering=False)
+    assert (tmp_path / "screen-panel-dark").exists()
+    assert engine._kick_restore_target == (False, 80)
+
+    # After reconnect, MCU RAM still shows override=True, percent=0; pending target restores stock 80%.
+    engine._screen = screen
+    screen.diag.return_value = SimpleNamespace(backlight_override=True, backlight_percent=0, stock_backlight_percent=80)
+    screen.set_backlight.side_effect = [
+        SimpleNamespace(percent=0, override=True),
+        SimpleNamespace(percent=80, override=False),
+    ]
+    assert engine._restore_panel_if_dark() is True
+    assert engine._kick_restore_target is None
+    assert not (tmp_path / "screen-panel-dark").exists()
+    assert screen.set_backlight.call_args_list[-2:] == [call(0), call(None)]
+

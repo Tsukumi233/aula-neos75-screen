@@ -207,6 +207,7 @@ class Screen:
         self.dual_hid_concurrent_error: str | None = None
         self.dual_hid_frames = 0
         self.dual_hid_error: str | None = None
+        self.timeout_events = 0  # monotonic count of internal BA / FRAME_DONE timeouts (even when retried)
         self._dual_error_confirmed: int | None = None
         self._dual_concurrent_confirmed: int | None = None
         self._dual_concurrent_auto_serialized = False
@@ -224,6 +225,9 @@ class Screen:
         self._last_activity = time.monotonic()  # last A5 3B request or BA packet
         self._use_keepalive = keepalive
         self._keepalive: Keepalive | None = None
+        self._rx_seq = 0                        # +1 for every input report received from the screen
+        self._keepalive_rx_seq = 0
+        self._keepalive_sent_at = 0.0
         self._hub = EventHub()
         self._press_hook = None
         self._takeover = False                  # wanted knob takeover; the device drops it with the session
@@ -281,6 +285,7 @@ class Screen:
     def _on_report(self, report: bytes) -> bool:
         """Runs on the receiving thread for every input report. Consumes knob and visibility events and
         peeks at STATUS replies; everything else goes to the reply queue untouched."""
+        self._rx_seq = getattr(self, "_rx_seq", 0) + 1
         event = p.parse_event(report)
         if event is not None:
             if isinstance(event, VisibilityEvent):
@@ -697,15 +702,30 @@ class Screen:
         if self._closed or not self._entered or self._t.lost is not None:
             return
         if self.sleep_paused:
+            self._keepalive_sent_at = 0.0
             return
-        if time.monotonic() - self._last_activity < self._keepalive_period():
+        now = time.monotonic()
+        sent_at = getattr(self, "_keepalive_sent_at", 0.0)
+        if sent_at:
+            if getattr(self, "_rx_seq", 0) != getattr(self, "_keepalive_rx_seq", 0):
+                self._keepalive_sent_at = 0.0
+            elif now - sent_at >= self._timeouts.reply:
+                self._keepalive_sent_at = 0.0
+                self.timeout_events = getattr(self, "timeout_events", 0) + 1
+        if now - self._last_activity < self._keepalive_period():
             return
         if not self._io.acquire(blocking=False):
             return
         try:
             if not self._closed and self._entered:
+                rx_before = getattr(self, "_rx_seq", 0)
                 self._send(p.build_realtime(c.RT_STATUS))  # the reply only refreshes visible/armed
+                self._keepalive_rx_seq = rx_before
+                self._keepalive_sent_at = time.monotonic()
         except (Neos75Error, OSError) as exc:
+            self._keepalive_sent_at = 0.0
+            if self._t.lost is None:
+                self.timeout_events = getattr(self, "timeout_events", 0) + 1
             _log.warning("keepalive failed: %s", exc)
         finally:
             self._io.release()
@@ -920,6 +940,7 @@ class Screen:
             reply = self._wait(lambda r: p.is_frame_done(r) and not dual.tagged(r), self._timeouts.frame_done)
             done = p.parse_frame_done(reply) if reply is not None else None
         if done is None:
+            self.timeout_events = getattr(self, "timeout_events", 0) + 1
             if trace is not None:
                 self._trace.fail(trace, Timeout())
             return FrameResult(None, device_status=self.status())
@@ -986,7 +1007,9 @@ class Screen:
             except Timeout:
                 # An input-queue overflow can discard a whole queued start or block (seen with fast knob
                 # turns). On proto 2 a new start replaces a stream the device is still receiving, so sending
-                # the frame again is safe.
+                # the frame again is safe. Record the timeout even when a later attempt succeeds so a brief
+                # keyboard firmware sleep that woke mid-retry is still visible to the runner.
+                self.timeout_events = getattr(self, "timeout_events", 0) + 1
                 if not self._knob() or attempt == _KNOB_RETRIES:
                     raise
                 continue

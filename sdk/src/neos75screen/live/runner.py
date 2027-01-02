@@ -281,37 +281,71 @@ class _Sender(threading.Thread):
                 if self.stopping:
                     return
                 continue
+            confirm_due = False
             with self.cv:
                 # A turn may arrive before the render thread has captured the new page.
-                # The next frame post or stop wakes us, including when returning from a stock page.
+                # The next frame post, wake-confirm deadline, or stop wakes us.
                 while not self.stopping and self.frame is None and (not self.jobs or r._cache_blocked):
-                    self.cv.wait()
+                    confirm_at = getattr(r, "_wake_confirm_at", 0.0)
+                    if confirm_at and not getattr(r, "_firmware_sleep", False):
+                        left = confirm_at - time.monotonic()
+                        if left <= 0:
+                            confirm_due = True
+                            break
+                        self.cv.wait(left)
+                    else:
+                        self.cv.wait()
                 if self.stopping:
                     return
-                delay = self.cache_after - time.monotonic() if self.jobs and self.cache_after else 0.0
-                if self.frame is None and delay > 0:
-                    # No more live changes (e.g. reduced motion) must still release queued previews.
-                    self.cv.wait(delay)
-                    continue
-                # Never delay a page's first frame. A continuously full queue must still
-                # let a changed preview through, leaving the pending live frame replaceable.
-                first = next(iter(self.jobs.values()), None)
-                if self.frame is None or (first and first.deadline is not None and not self.force and delay <= 0
-                                          and not r._cache_blocked and self.shown is not None
-                                          and time.perf_counter() >= first.deadline):
+                if not confirm_due:
+                    delay = self.cache_after - time.monotonic() if self.jobs and self.cache_after else 0.0
+                    if self.frame is None and delay > 0:
+                        confirm_at = getattr(r, "_wake_confirm_at", 0.0)
+                        if confirm_at and not getattr(r, "_firmware_sleep", False):
+                            left = confirm_at - time.monotonic()
+                            if left <= 0:
+                                confirm_due = True
+                            else:
+                                self.cv.wait(min(delay, left))
+                                continue
+                        else:
+                            # No more live changes (e.g. reduced motion) must still release queued previews.
+                            self.cv.wait(delay)
+                            continue
+                if confirm_due:
                     frame = None
-                    job = self.jobs.popitem(last=False)
+                    job = None
                 else:
-                    frame, force, page, visit = self.frame, self.force, self.page, self.visit
-                    pacing, render_s = self.pacing, self.render_s
-                    motion, refine = self.motion, self.refine
-                    self.replaced = False
-                    self.frame, self.force, self.visit = None, False, None
-                    self.motion, self.refine = False, False
-                    if self._wake_on_pop:
-                        self._wake_on_pop = False
-                        r._wake.set()
+                    # Never delay a page's first frame. A continuously full queue must still
+                    # let a changed preview through, leaving the pending live frame replaceable.
+                    first = next(iter(self.jobs.values()), None)
+                    if self.frame is None or (first and first.deadline is not None and not self.force and delay <= 0
+                                              and not r._cache_blocked and self.shown is not None
+                                              and time.perf_counter() >= first.deadline):
+                        frame = None
+                        job = self.jobs.popitem(last=False)
+                    else:
+                        frame, force, page, visit = self.frame, self.force, self.page, self.visit
+                        pacing, render_s = self.pacing, self.render_s
+                        motion, refine = self.motion, self.refine
+                        self.replaced = False
+                        self.frame, self.force, self.visit = None, False, None
+                        self.motion, self.refine = False, False
+                        if self._wake_on_pop:
+                            self._wake_on_pop = False
+                            r._wake.set()
+            screen = getattr(r, "screen", None)
+            trace = screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None
+            pre_confirmed = int(trace.get("confirmed") or 0) if trace else None
             try:
+                if confirm_due:
+                    probe = getattr(r, "_probe_wake_confirm", None)
+                    if probe is not None:
+                        probe()
+                    self.failures = 0
+                    self.sleep_failures = 0
+                    r._telemetry_timeouts = 0
+                    continue
                 if frame is not None:
                     try:
                         if not r._still_on(page):
@@ -378,6 +412,9 @@ class _Sender(threading.Thread):
                             write.confirmed = False
                             r.log(f"page cache {library.page_label(cache_page)}: {_frame_error(exc)}")
                             continue
+                observe_timeouts = getattr(r, "_observe_screen_timeouts", None)
+                if observe_timeouts is not None:
+                    observe_timeouts(confirmed=pre_confirmed)
                 if getattr(r, "_stall_pending", False) and not getattr(r, "_firmware_sleep", False):
                     r._note_wake_candidate("stall")
                 observe = getattr(r, "_observe_dual_health", None)
@@ -406,7 +443,10 @@ class _Sender(threading.Thread):
                     cancel()
                 r.log(f"send failed ({self.failures}): {_frame_error(exc)}")
                 if isinstance(exc, Timeout):
-                    r._note_stall_timeout()
+                    sync_timeouts = getattr(r, "_sync_screen_timeouts", None)
+                    if sync_timeouts is not None:
+                        sync_timeouts()
+                    r._note_stall_timeout(confirmed=pre_confirmed)
                     self.sleep_failures += 1
                     if self.sleep_failures >= SLEEP_ACK_FAILURES and not r._firmware_sleep and r._screen_enum():
                         r._set_firmware_sleep(True)
@@ -500,6 +540,7 @@ class WidgetRunner:
         self._stall_lock = threading.Lock()
         self._stall_pending = False
         self._stall_confirmed: int | None = None
+        self._seen_timeout_events = int(getattr(screen, "timeout_events", 0)) if screen is not None else 0
         self._sleep_misses = 0
         self._dual_frames = 0
         self._dual_healthy_confirmed: int | None = None
@@ -574,9 +615,10 @@ class WidgetRunner:
         if self._firmware_sleep == asleep:
             return
         self._firmware_sleep = asleep
-        self._sleep_probe_at = 0.0
+        self._sleep_probe_at = (time.monotonic() + SLEEP_PROBE_INTERVAL_S) if asleep else 0.0
         self._telemetry_timeouts = 0
         self._sleep_misses = 0
+        self._sync_screen_timeouts()
         with self._stall_lock:
             self._stall_pending = False
             self._stall_confirmed = None
@@ -610,6 +652,36 @@ class WidgetRunner:
                 self.on_firmware_sleep_change(asleep)
             except Exception:  # noqa: BLE001 - telemetry must not break the sender
                 pass
+
+    def _sync_screen_timeouts(self) -> None:
+        screen = self.screen
+        if screen is not None:
+            self._seen_timeout_events = int(getattr(screen, "timeout_events", 0))
+
+    def _observe_screen_timeouts(self, *, confirmed: int | None = None) -> None:
+        """Detect internal Screen Timeout retries that succeeded after a brief sleep/wake."""
+        screen = self.screen
+        if screen is None:
+            return
+        events = int(getattr(screen, "timeout_events", 0))
+        if events > self._seen_timeout_events:
+            self._seen_timeout_events = events
+            if not getattr(self, "_firmware_sleep", False):
+                self._note_stall_timeout(confirmed=confirmed)
+
+    def _probe_wake_confirm(self) -> None:
+        """When WAKE_CONFIRM_S elapses without a new frame (static/idle page), verify the
+        screen answers a read-only probe before trusting the wake and restoring the panel."""
+        if not self._wake_confirm_at or getattr(self, "_firmware_sleep", False):
+            return
+        screen = self.screen
+        if screen is not None:
+            probe = getattr(screen, "status", None)
+            if probe is None and getattr(getattr(screen, "capabilities", None), "telemetry", False):
+                probe = getattr(screen, "keyboard", None)
+            if probe is not None:
+                probe()
+        self._finish_wake_if_confirmed()
 
     def _sleep_probe(self) -> bool:
         """One read-only status request; True once the keyboard answers again.
@@ -670,7 +742,16 @@ class WidgetRunner:
                 trace = screen.display_trace() if hasattr(screen, "display_trace") else None
                 self._dual_healthy_confirmed = int(trace.get("confirmed") or 0) if trace else None
             self._dual_recover_streak = 0
-        if not error or self._dual_frames <= 0:
+        if not error:
+            # Small region updates (< 512 B) bypass dual HID, so dual_hid_frames may not
+            # advance between two quick sleeps. Once cooldown has elapsed with no dual error,
+            # re-arm the first-fallback wake path so a later quick sleep still restores the panel.
+            if self._dual_recover_streak > 0 and time.monotonic() >= self._dual_retry_at:
+                self._dual_recover_streak = 0
+                trace = screen.display_trace() if hasattr(screen, "display_trace") else None
+                self._dual_healthy_confirmed = int(trace.get("confirmed") or 0) if trace else None
+            return
+        if self._dual_frames <= 0:
             # Never treat a startup dual-HID incompatibility (0 confirmed dual frames)
             # as keyboard firmware sleep.
             return
@@ -699,6 +780,9 @@ class WidgetRunner:
             return
         self._wake_confirm_at = time.monotonic() + WAKE_CONFIRM_S
         self._wake_confirm_reason = reason
+        if self._sender is not None:
+            with self._sender.cv:
+                self._sender.cv.notify_all()
         self.log(f"{reason} candidate: waiting for {WAKE_CONFIRM_S:.1f}s of healthy frames")
 
     def _cancel_wake_candidate(self) -> None:
@@ -724,14 +808,16 @@ class WidgetRunner:
         self.log(f"wake confirmed ({reason}): restoring panel")
         self._recover_after_stall()
 
-    def _note_stall_timeout(self) -> None:
+    def _note_stall_timeout(self, *, confirmed: int | None = None) -> None:
         """Mark a transient HID timeout and snapshot confirmed frames so quick wake clears only this stall."""
         with self._stall_lock:
             if self._firmware_sleep or self._stall_pending:
                 return
-            screen = self.screen
-            trace = screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None
-            self._stall_confirmed = int(trace.get("confirmed") or 0) if trace else None
+            if confirmed is None:
+                screen = self.screen
+                trace = screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None
+                confirmed = int(trace.get("confirmed") or 0) if trace else None
+            self._stall_confirmed = confirmed
             self._stall_pending = True
 
     def _reset_screen_after_sleep(self, *, min_confirmed: int | None = None) -> bool:
@@ -798,8 +884,10 @@ class WidgetRunner:
                 self._telemetry_timeouts = 0
             else:
                 self._telemetry_timeouts = 0
+                self._observe_screen_timeouts()
                 if self._stall_pending and not self._firmware_sleep:
                     self._note_wake_candidate("stall")
+                self._observe_dual_health()
                 self._finish_wake_if_confirmed()
                 self._keyboard = {"kb_battery": k.battery if k.reported else None,
                                   "kb_charging": k.charging, "kb_link": k.link}

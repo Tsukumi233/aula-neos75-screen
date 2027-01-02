@@ -50,6 +50,8 @@ LONG_ABSENCE_S = 60.0
 TRIAL_BOOT_WAIT_S = 85.0  # allow for the boot animation and the release firmware's trial period
 WAKE_SETTLE_S = 2.0       # a screen re-enumerated after keyboard firmware sleep is already awake
 BACKLIGHT_EDGE_HOLD_S = 0.2  # hold PWM at 0 before restoring so the panel sees a distinct falling edge
+SHORT_SLEEP_WINDOW_S = 12.0  # sleeps under HOST_TIMEOUT keep rt.armed=1 and can race panel settle at T+0ms
+SHORT_WAKE_BACKLIGHT_DELAY_S = 0.8  # wait for post-wake frame + MCU settle before firing the single edge
 SLEEP_HANDOFF_S = 30.0    # short wake handoff window before reverting to the full boot silence wait
 UNSTABLE_HINT = "屏幕启动后反复断开，已暂停自动重连。请保持供电，待屏幕稳定后再手动开始显示。"
 TICK_S = 1.0
@@ -322,6 +324,7 @@ class Engine:
         self._want_run = False
         self._early_loss_at: float | None = None  # pending retry, including a manual restart
         self._sleep_wake_at: float | None = None  # last disconnect/wake handoff from firmware wired sleep
+        self._firmware_sleep_started_at: float | None = None
         self._wake_fast_failed = False
         self._panel_dark_after_confirmed = 0
         self._panel_dark_retry_at = 0.0
@@ -491,17 +494,32 @@ class Engine:
             hint = "键盘已进入休眠，挥手或按任意键唤醒" if proximity == 1 else "键盘已进入休眠，按任意键唤醒"
             screen = getattr(self, "_screen", None)
             trace = screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None
+            self._firmware_sleep_started_at = time.monotonic()
             self._panel_dark_after_confirmed = int(trace.get("confirmed") or 0) if trace else 0
             self._panel_dark_retry_at = 0.0
             self._mark_panel_dark()
             self._set_runner("waiting", hint, "KEYBOARD_SLEEP")
         else:
-            self._sleep_wake_at = time.monotonic()
+            now = time.monotonic()
+            started = getattr(self, "_firmware_sleep_started_at", None)
+            self._firmware_sleep_started_at = None
+            self._sleep_wake_at = now
             self._wake_fast_failed = False
-            self._panel_dark_retry_at = 0.0
             self._standby_activity()
             self._wired_sleep_activity("firmware_wake")
-            self._kick_screen_backlight()
+            short_sleep = started is not None and (now - started) < SHORT_SLEEP_WINDOW_S
+            if short_sleep and self._panel_dark_pending():
+                # HOST_TIMEOUT (10 s) has not disarmed rt.armed yet, so an immediate T+0ms kick
+                # can return OK while the screen MCU is still finishing its sleep/wake panel
+                # transition and clear screen-panel-dark prematurely. Defer the single edge
+                # until after a post-wake frame confirms and the panel has settled.
+                self._panel_dark_retry_at = now + SHORT_WAKE_BACKLIGHT_DELAY_S
+                runner = getattr(self, "_runner", None)
+                if runner is not None and hasattr(runner, "request_repaint"):
+                    runner.request_repaint()
+            else:
+                self._panel_dark_retry_at = 0.0
+                self._kick_screen_backlight()
             self._set_runner("running")
 
     def _on_transport_recovered(self) -> None:
@@ -510,11 +528,21 @@ class Engine:
         self._panel_dark_retry_at = 0.0
         self._standby_activity()
         self._wired_sleep_activity("firmware_wake")
+        claims = getattr(self, "_backlight_claims", None) or {}
+        if "wired_sleep" in claims:
+            # wired_sleep releases asynchronously on its own thread; mark the panel dark
+            # so _backlight_release writes the 0 -> hold -> target edge needed by V3.0.7+.
+            self._mark_panel_dark()
+            return
         if not self._kick_screen_backlight() and getattr(self, "_kick_last_failed", False):
             screen = getattr(self, "_screen", None)
             trace = screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None
             self._panel_dark_after_confirmed = int(trace.get("confirmed") or 0) if trace else 0
+            self._panel_dark_retry_at = time.monotonic() + 1.5
             self._mark_panel_dark()
+            runner = getattr(self, "_runner", None)
+            if runner is not None and hasattr(runner, "request_repaint"):
+                runner.request_repaint()
 
     def _panel_dark_marker(self) -> Path | None:
         config = getattr(self, "config", None)
@@ -564,6 +592,14 @@ class Engine:
             caps = getattr(screen, "capabilities", None) if screen is not None else None
             if (screen is None or not getattr(caps, "live_backlight", False)
                     or not getattr(caps, "hw_diag", False)):
+                return False
+            if getattr(screen, "_armed", True) is False:
+                # RT_BACKLIGHT returns 0xEE while disarmed (e.g. after HOST_TIMEOUT); request a
+                # frame so ENTER re-arms the session before writing the PWM edge.
+                self._kick_last_failed = True
+                runner = getattr(self, "_runner", None)
+                if runner is not None and hasattr(runner, "request_repaint"):
+                    runner.request_repaint()
                 return False
             try:
                 diag = screen.diag()
@@ -783,7 +819,17 @@ class Engine:
                     self._write_backlight(0)
             elif self._backlight_base is not None and self._screen is not None:
                 base = self._backlight_base
+                panel_dark = self._panel_dark_pending()
+                if panel_dark:
+                    # Firmware wired sleep may have blanked the LCD panel while this claim held PWM at 0;
+                    # write a distinct 0 -> hold -> target edge so V3.0.7+ re-enables the panel.
+                    self._write_backlight(0)
+                    sleep = getattr(time, "sleep", None)
+                    if sleep is not None:
+                        sleep(BACKLIGHT_EDGE_HOLD_S)
                 self._write_backlight(base["percent"] if base.get("override") else None)
+                if panel_dark:
+                    self._clear_panel_dark()
             self._backlight_forget(owner)
 
     def _backlight_forget(self, owner: str) -> None:
@@ -815,7 +861,8 @@ class Engine:
                     return
                 confirmed = int(trace.get("confirmed") or 0)
                 has_error = bool(trace.get("first_error"))
-                if (confirmed > getattr(self, "_panel_dark_after_confirmed", 0)
+                if ((confirmed > getattr(self, "_panel_dark_after_confirmed", 0)
+                        or getattr(self, "visible", None) is False)
                         and time.monotonic() >= getattr(self, "_panel_dark_retry_at", 0.0)
                         and self._panel_dark_pending()):
                     restore_dark_panel = True
@@ -867,6 +914,10 @@ class Engine:
         if restore_dark_panel:
             if not self._restore_panel_if_dark():
                 self._panel_dark_retry_at = time.monotonic() + 2.0
+                if getattr(self, "_kick_last_failed", False):
+                    runner = getattr(self, "_runner", None)
+                    if runner is not None and hasattr(runner, "request_repaint"):
+                        runner.request_repaint()
 
     def _display_problem(self, session_id: str, trace: dict) -> str | None:
         if (not session_id or session_id != self._trace_id or self._screen is None or self._runner is None
@@ -1514,7 +1565,12 @@ class Engine:
                 self.capabilities.on_media_track(None)
                 self.visible, self.host_page = None, None
                 self.backlight = None
-                self._kick_restore_target = None
+                if getattr(self, "_kick_restore_target", None) is not None:
+                    # Disconnected between set_backlight(0) and restore: keep the pending target
+                    # and persist screen-panel-dark so the next connection restores brightness.
+                    self._mark_panel_dark()
+                else:
+                    self._kick_restore_target = None
                 self._backlight_forget("standby")
                 self._backlight_forget("wired_sleep")
                 if self.wired_sleep is not None:
