@@ -76,6 +76,70 @@ def test_skip_stock_pages_queues_turns_and_ignores_presses(connect: Connect) -> 
     assert runner._next_index() is None
 
 
+def test_skip_stock_pages_remembers_and_restores_page(connect: Connect, tmp_path) -> None:  # noqa: ANN001
+    import json
+    screen, _, _ = connect(profile="v2-knob", host_pages=True, knob_takeover=True)
+    config = tmp_path / "pages.json"
+    runner = WidgetRunner(["a.html", "b.html", "c.html"], screen=screen, skip_stock_pages=True, config=config)
+    runner._register()
+    assert runner.index == 0
+    runner.step_page(2)
+    runner.index = runner._next_index() or 0
+    runner._remember_page()
+    assert json.loads((tmp_path / "page-memory.json").read_text())["entry"] == "c"
+    screen2, _, _ = connect(profile="v2-knob", host_pages=True, knob_takeover=True)
+    pages = []
+    runner2 = WidgetRunner(["a.html", "b.html", "c.html"], screen=screen2, skip_stock_pages=True,
+                           config=config, on_local_page=pages.append)
+    runner2._register()
+    assert runner2.index == 2
+    assert len(pages) == 1 and pages[0].page == 2 and pages[0].count == 3
+    # An unknown remembered entry falls back to the first page instead of failing.
+    (tmp_path / "page-memory.json").write_text('{"entry": "gone"}', encoding="utf-8")
+    screen3, _, _ = connect(profile="v2-knob", host_pages=True, knob_takeover=True)
+    runner3 = WidgetRunner(["a.html", "b.html", "c.html"], screen=screen3, skip_stock_pages=True, config=config)
+    runner3._register()
+    assert runner3.index == 0
+
+
+def test_page_memory_matches_widget_after_its_query_changed(tmp_path) -> None:  # noqa: ANN001
+    from neos75screen.live import library
+    for name in ("a.html", "b.html"):
+        (tmp_path / name).write_text("<body>ok</body>", encoding="utf-8")
+    (tmp_path / "page-memory.json").write_text('{"entry": "b"}', encoding="utf-8")
+    pages = [library.Widget((tmp_path / "a.html").resolve()),
+             library.Widget((tmp_path / "b.html").resolve(), query="pill=1")]
+    runner = WidgetRunner(pages, out_dir=tmp_path / "out", config=tmp_path / "pages.json")
+    assert runner._remembered_index() == 1
+
+
+def test_paged_mode_restores_last_page_linearly_without_wrapping_to_stock(connect: Connect, tmp_path) -> None:  # noqa: ANN001
+    import time
+    config = tmp_path / "pages.json"
+    (tmp_path / "page-memory.json").write_text('{"entry": "e"}', encoding="utf-8")
+    screen, fake, _ = connect(profile="v6")
+    runner = WidgetRunner(["a.html", "b.html", "c.html", "d.html", "e.html"], screen=screen, config=config)
+    screen.on_page(runner._on_page)
+    assert not fake.armed and not fake.realtime
+
+    # Restoring page 4 from page 0 must enter realtime mode and step +1 four times,
+    # never wrapping -1 onto stock pages.
+    runner._register(initial=True)
+    deadline = time.monotonic() + 1.0
+    while (fake.host_page != 4 or screen.page != 4 or runner._target != 4) and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert fake.armed is True and fake.realtime is True
+    assert fake.host_page == 4
+    assert screen.page == 4
+    assert runner._next_index() == 4
+
+    # Live config re-registration (initial=False) must not jump back to page-memory.json.
+    (tmp_path / "page-memory.json").write_text('{"entry": "a"}', encoding="utf-8")
+    runner._register(initial=False)
+    time.sleep(0.02)
+    assert fake.host_page == 4 and fake.realtime is True
+
+
 def test_skip_stock_pages_falls_back_without_takeover(connect: Connect) -> None:
     screen, fake, _ = connect(profile="v2-knob", host_pages=True)
     runner = WidgetRunner(["a.html", "b.html"], screen=screen, skip_stock_pages=True)

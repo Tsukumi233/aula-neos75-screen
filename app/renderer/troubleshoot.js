@@ -179,7 +179,26 @@ function diagnoseScreenIssue(status) {
   if ((r.state === "stopped" || r.state === "stopping") && !rawError && d.state !== "error") return null;
   if (r.state === "starting" && !rawError && d.state !== "error") return null;
 
-  // 2. The service may extend the boot wait after a failed first connection.
+  // 2. Keyboard V3.0.7+ hardware wired sleep: USB stays enumerated while HID is suspended.
+  if (code === "KEYBOARD_SLEEP") {
+    const hint = r.error ? String(r.error) : "键盘已进入休眠，按任意键唤醒";
+    return {
+      code: "KEYBOARD_SLEEP",
+      severity: "accent",
+      badge: "键盘休眠中",
+      title: hint,
+      shortStatus: hint,
+      idleText: hint,
+      summary: "已暂停画面推送，唤醒后会自动继续显示并恢复屏幕背光。",
+      steps: [],
+      faqId: "",
+      rawError: null,
+      model,
+      actions: [],
+    };
+  }
+
+  // 3. The service may extend the boot wait after a failed first connection.
   if (code === "SCREEN_BOOTING" || (rawError && /开机动画|handshake not ready|正在启动/i.test(rawError))) {
     const waiting = code === "SCREEN_BOOTING" && r.error ? String(r.error) : "正在等待屏幕启动稳定…";
     return {

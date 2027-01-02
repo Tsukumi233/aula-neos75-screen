@@ -292,3 +292,20 @@ test("history is bounded, newest first, and a final progress event cannot imply 
   assert.equal(rows[0].at_ms, 60);
   assert.equal(rows.at(-1).at_ms, 11);
 });
+
+test("a transfer error cleared after keyboard firmware sleep is not reported as an incident", () => {
+  const base = { source: "service", session_id: "aaaabbbbccccdddd", version: 6 };
+  const rows = firmwareActivity([
+    { ...base, at_ms: 1, event: "connected", dual_active: true, dual_serialized: true },
+    { ...base, at_ms: 2, event: "transfer_error", trace: { confirmed: 2087, first_error: { kind: "Timeout", stage: "EP0 Feature" } } },
+    { ...base, at_ms: 3, event: "transfer_recovered", trace: { confirmed: 2090, first_error: null } },
+  ]);
+  assert.deepEqual(rows, []);
+  const stillFailing = firmwareActivity([
+    { ...base, at_ms: 1, event: "connected", dual_active: true, dual_serialized: true },
+    { ...base, at_ms: 2, event: "transfer_error", trace: { confirmed: 2087, first_error: { kind: "Timeout", stage: "EP0 Feature" } } },
+  ]);
+  assert.equal(stillFailing.length, 1);
+  assert.equal(stillFailing[0].mode, "screen");
+  assert.equal(stillFailing[0].outcome, "error");
+});

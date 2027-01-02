@@ -88,7 +88,7 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 
 `settings.wired_sleep_enabled` 默认为 `false`。开启后，桌面端在有线连接时按键盘的「休眠时间」（VIA item 7）
 关闭键盘灯，按键或操作旋钮即可唤醒。鼠标、锁屏和媒体播放不影响计时。支持实时背光的自定义页面会同时息屏。
-无线休眠仍由键盘固件执行。**有线暂不支持感应唤醒**，感应开关（item 9）只对无线生效。
+无线休眠仍由键盘固件执行。键盘主控 V3.0.7+ 起有线模式也由固件执行硬件休眠；开启感应开关（VIA item 9）后，**有线可用挥手唤醒**（同时仍支持按键 / 旋钮 / 按钮唤醒）。早期固件有线下 item 9 不生效。唤醒后若 LCD 未点亮，服务会自动下发一次背光 PWM 下降沿恢复面板。
 macOS 需授予输入监控权限。活动感知中断时，服务会尝试恢复灯光并暂停计时。待恢复的灯光记录保存在
 `wired_sleep_recovery.json`，即使功能已关闭，服务也会在键盘重连后核对设备并重试。详见 `status.wired_sleep` 与 `wired_sleep` 事件。
 
@@ -230,7 +230,7 @@ macOS 服务凭据位于 `~/Library/Application Support/neos75screen/service.jso
   "wired_sleep": {"enabled": false, "state": "disabled|armed|sleeping|degraded", "connection": "wired",
                   "minutes": 5, "idle_seconds": 12, "remaining_seconds": 288, "sensing_ok": true,
                   "keyboard_dark": false, "screen_dark": false, "reason": null,
-                  "proximity_wake": "unsupported_wired", "proximity_note": "有线下感应唤醒暂不支持，按键 / 旋钮 / 按钮唤醒"},
+                  "proximity_wake": "enabled|disabled|unknown", "proximity_note": "有线感应唤醒已开启（VIA item 9）；挥手或按任意键唤醒（键盘 V3.0.7+）"},
   "runner":   {"state": "stopped|starting|running|waiting|stopping|error", "error": null, "error_code": null, "fps": 1.0,
                "frames": 31, "regions": 0, "paged": true, "page_index": 1, "page": "neos_system",
                "label": "Page 8", "visible": true, "since": 1762560000.0},
@@ -266,11 +266,11 @@ V6 在 macOS 上默认使用兼容模式。Windows 并发失败后，能确认�
 | `knobs` | `config`: the knob actions changed; VIA enable/restore also includes `via_enhanced` |
 | `keyboard` | as `status.keyboard` |
 | `frame` | `frame_version` after each successful screen update. Fetch the latest `/api/screen.jpg` once if several events arrive during a fetch. |
-| `display_trace` | `session_id`, `event` (`first_frame` / `transfer_error`)。首次收到画面回执或出现传输错误时通知客户端刷新连接状态。 |
+| `display_trace` | `session_id`, `event` (`first_frame` / `transfer_error` / `transfer_recovered`)。首次收到画面回执、出现传输错误或休眠唤醒恢复后通知客户端刷新连接状态。 |
 | `display_verification` | 与 `device.verification` 相同。等待新前台画面回执 `waiting`（最多 3 秒），收到后在原会话中后台观察 `observing`（10 秒），最后为 `verified` 或 `failed`。重复请求不会重置计时。刷写后的完整验收仍由刷写工具执行。 |
 | `tick` | `fps`, `frames`, `page_index`, `visible`, `frame_version` (sent when one changes, ≤ 1/s) |
 | `selection` | `pages` (also when the selection file was edited by someone else) |
-| `runner`, `device` | `state`, `error`, `error_code` (`STOCK_FIRMWARE`, `DEVICE_ABSENT`, `DEVICE_LOST`, `SCREEN_DRIVER_MISMATCH`, `SCREEN_BOOTING`, `BROWSER_MISSING`, `BROWSER_FAILED`, `SCREEN_TIMEOUT`, `SCREEN_PROTOCOL`, `PAGE_CONFIG`, `UNKNOWN`) (+ `info` for device) |
+| `runner`, `device` | `state`, `error`, `error_code` (`STOCK_FIRMWARE`, `DEVICE_ABSENT`, `DEVICE_LOST`, `SCREEN_DRIVER_MISMATCH`, `SCREEN_BOOTING`, `KEYBOARD_SLEEP`, `BROWSER_MISSING`, `BROWSER_FAILED`, `SCREEN_TIMEOUT`, `SCREEN_PROTOCOL`, `PAGE_CONFIG`, `UNKNOWN`) (+ `info` for device) |
 | `settings` | `settings` |
 | `standby` | 同 `runner.standby`，触发状态、锁定或错误变化时推送 |
 | `wired_sleep` | 同 `status.wired_sleep`，有线休眠状态、降级原因或剩余时间变化时推送 |

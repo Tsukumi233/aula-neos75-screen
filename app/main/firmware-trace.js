@@ -111,6 +111,16 @@ function firmwareActivity(timeline) {
           outcome: row.state === "verified" && !row.code ? "verified" : "error" });
         continue;
       }
+      if (row.event === "transfer_recovered") {
+        // Keyboard firmware sleep interrupts a frame in flight; the service clears that
+        // error on wake, so a recovered session is not a transfer incident.
+        if (session.mode === "screen" && session.outcome === "error") {
+          for (const key of ["at_ms", "mode", "outcome", "phase", "stage", "code", "winerror",
+            "confirmed", "dual_confirmed"]) delete session[key];
+        }
+        sessions.set(id, session);
+        continue;
+      }
       const error = row.trace?.first_error || (row.event === "lost" ? row : null);
       if (error && !session.at_ms) {
         Object.assign(session, { at_ms: row.at_ms, mode: "screen", outcome: "error",

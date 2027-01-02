@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import threading
 import time
 from collections import OrderedDict
@@ -46,11 +47,11 @@ from urllib.parse import parse_qsl
 from PIL import Image, ImageChops
 
 from .. import constants as c
-from ..errors import DeviceLost, FrameRejected, Neos75Error
+from ..errors import DeviceLost, FrameRejected, Neos75Error, Timeout
 from ..imaging import encode_jpeg
 from ..protocol import PageEvent
 from . import cdp, contracts, feeds as feeds_mod, library, media_source, render
-from ._provider_util import finite_float
+from ._provider_util import finite_float, write_json_atomic
 from .apple_music import is_apple_music
 from .pacing import DEFAULT_FPS, MIN_FPS, AdaptiveFPS, IdlePoll, page_rates, wait_for_frame
 from .regions import (MAX_PIXELS as REGION_MAX_PIXELS, MAX_REGIONS as REGION_MAX_COUNT, TILE,
@@ -79,6 +80,16 @@ MOTION_QUALITY_MIN_PIXELS = 20_000  # small updates (clock digits, progress bars
 V6_FB1 = 0x800FE604
 V6_FLIP_MIN_PIXELS = 25_000
 REFINE_SETTLE_S = 0.25          # send one crisp full-quality refinement pass after large motion settles
+# Keyboard MCU V3.0.7+ implements wired sleep in hardware: after the VIA idle timer it stops
+# answering HID reports while the USB devices remain enumerated. Three consecutive BA ACK
+# timeouts with the screen still present distinguish that from an unplug/device loss.
+SLEEP_ACK_FAILURES = 3
+SLEEP_PROBE_INTERVAL_S = 1.5
+SLEEP_PROBE_STALL_HOPS = 3   # failed probes before asking whether the keyboard itself woke up
+DUAL_RECOVER_COOLDOWN_S = 5.0   # first quick sleep/wake recovery, then back off dual retries
+DUAL_RECOVER_MAX_S = 60.0
+DUAL_RECOVER_MAX_TRIES = 4      # give up re-arming dual HID after this many failures until reconnect
+WAKE_CONFIRM_S = 2.5            # uninterrupted frames required before trusting a timeout/dual fallback as a wake
 
 
 def _capture(page: cdp.Page | render.ElectronBridgePage) -> tuple[bytes, Image.Image | None]:
@@ -164,6 +175,8 @@ class _Sender(threading.Thread):
         self._wake_on_pop = False
         self.shown: Image.Image | None = None
         self.failures = 0
+        self.sleep_failures = 0
+        self.lost: DeviceLost | None = None
         self.fatal: BaseException | None = None
 
     def has_pending(self) -> bool:
@@ -235,37 +248,104 @@ class _Sender(threading.Thread):
     def run(self) -> None:
         r = self.runner
         while True:
-            with self.cv:
-                # A turn may arrive before the render thread has captured the new page.
-                # The next frame post or stop wakes us, including when returning from a stock page.
-                while not self.stopping and self.frame is None and (not self.jobs or r._cache_blocked):
-                    self.cv.wait()
+            if getattr(r, "_firmware_sleep", False):
+                # Static pages post no frames. Poll on a timer, independent of the frame
+                # queue, so a sleeping keyboard is detected and woken without a disconnect.
+                now = time.monotonic()
+                if now >= getattr(r, "_sleep_probe_at", 0.0):
+                    r._sleep_probe_at = now + SLEEP_PROBE_INTERVAL_S
+                    try:
+                        awake = r._sleep_probe()
+                    except DeviceLost as exc:
+                        if getattr(exc, "frame_stage", None) or getattr(exc, "dual_hid_stage", None):
+                            r.log(f"screen transfer interrupted: {_frame_error(exc)}")
+                        self.lost = exc
+                        r._wake.set()   # the render loop sees `screen.lost` / `sender.lost` and ends the run
+                        return
+                    except Exception as exc:  # noqa: BLE001 - unexpected crash must wake and surface to runner
+                        self.fatal = exc
+                        r.log(f"sender crashed: {exc!r}")
+                        r._wake.set()
+                        return
+                    if awake:
+                        r._set_firmware_sleep(False)
+                        continue
+                    if not r._screen_enum():
+                        self.lost = DeviceLost(OSError("screen disconnected during firmware sleep"))
+                        r.log("screen disconnected during firmware sleep")
+                        r._wake.set()
+                        return
+                with self.cv:
+                    if not self.stopping:
+                        self.cv.wait(min(0.5, max(0.0, r._sleep_probe_at - time.monotonic())))
                 if self.stopping:
                     return
-                delay = self.cache_after - time.monotonic() if self.jobs and self.cache_after else 0.0
-                if self.frame is None and delay > 0:
-                    # No more live changes (e.g. reduced motion) must still release queued previews.
-                    self.cv.wait(delay)
-                    continue
-                # Never delay a page's first frame. A continuously full queue must still
-                # let a changed preview through, leaving the pending live frame replaceable.
-                first = next(iter(self.jobs.values()), None)
-                if self.frame is None or (first and first.deadline is not None and not self.force and delay <= 0
-                                          and not r._cache_blocked and self.shown is not None
-                                          and time.perf_counter() >= first.deadline):
+                continue
+            confirm_due = False
+            with self.cv:
+                # A turn may arrive before the render thread has captured the new page.
+                # The next frame post, wake-confirm deadline, or stop wakes us.
+                while not self.stopping and self.frame is None and (not self.jobs or r._cache_blocked):
+                    confirm_at = getattr(r, "_wake_confirm_at", 0.0)
+                    if confirm_at and not getattr(r, "_firmware_sleep", False):
+                        left = confirm_at - time.monotonic()
+                        if left <= 0:
+                            confirm_due = True
+                            break
+                        self.cv.wait(left)
+                    else:
+                        self.cv.wait()
+                if self.stopping:
+                    return
+                if not confirm_due:
+                    delay = self.cache_after - time.monotonic() if self.jobs and self.cache_after else 0.0
+                    if self.frame is None and delay > 0:
+                        confirm_at = getattr(r, "_wake_confirm_at", 0.0)
+                        if confirm_at and not getattr(r, "_firmware_sleep", False):
+                            left = confirm_at - time.monotonic()
+                            if left <= 0:
+                                confirm_due = True
+                            else:
+                                self.cv.wait(min(delay, left))
+                                continue
+                        else:
+                            # No more live changes (e.g. reduced motion) must still release queued previews.
+                            self.cv.wait(delay)
+                            continue
+                if confirm_due:
                     frame = None
-                    job = self.jobs.popitem(last=False)
+                    job = None
                 else:
-                    frame, force, page, visit = self.frame, self.force, self.page, self.visit
-                    pacing, render_s = self.pacing, self.render_s
-                    motion, refine = self.motion, self.refine
-                    self.replaced = False
-                    self.frame, self.force, self.visit = None, False, None
-                    self.motion, self.refine = False, False
-                    if self._wake_on_pop:
-                        self._wake_on_pop = False
-                        r._wake.set()
+                    # Never delay a page's first frame. A continuously full queue must still
+                    # let a changed preview through, leaving the pending live frame replaceable.
+                    first = next(iter(self.jobs.values()), None)
+                    if self.frame is None or (first and first.deadline is not None and not self.force and delay <= 0
+                                              and not r._cache_blocked and self.shown is not None
+                                              and time.perf_counter() >= first.deadline):
+                        frame = None
+                        job = self.jobs.popitem(last=False)
+                    else:
+                        frame, force, page, visit = self.frame, self.force, self.page, self.visit
+                        pacing, render_s = self.pacing, self.render_s
+                        motion, refine = self.motion, self.refine
+                        self.replaced = False
+                        self.frame, self.force, self.visit = None, False, None
+                        self.motion, self.refine = False, False
+                        if self._wake_on_pop:
+                            self._wake_on_pop = False
+                            r._wake.set()
+            screen = getattr(r, "screen", None)
+            trace = screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None
+            pre_confirmed = int(trace.get("confirmed") or 0) if trace else None
             try:
+                if confirm_due:
+                    probe = getattr(r, "_probe_wake_confirm", None)
+                    if probe is not None:
+                        probe()
+                    self.failures = 0
+                    self.sleep_failures = 0
+                    r._telemetry_timeouts = 0
+                    continue
                 if frame is not None:
                     try:
                         if not r._still_on(page):
@@ -332,10 +412,24 @@ class _Sender(threading.Thread):
                             write.confirmed = False
                             r.log(f"page cache {library.page_label(cache_page)}: {_frame_error(exc)}")
                             continue
+                observe_timeouts = getattr(r, "_observe_screen_timeouts", None)
+                if observe_timeouts is not None:
+                    observe_timeouts(confirmed=pre_confirmed)
+                if getattr(r, "_stall_pending", False) and not getattr(r, "_firmware_sleep", False):
+                    r._note_wake_candidate("stall")
+                observe = getattr(r, "_observe_dual_health", None)
+                if observe is not None:
+                    observe()
+                finish = getattr(r, "_finish_wake_if_confirmed", None)
+                if finish is not None:
+                    finish()
                 self.failures = 0
+                self.sleep_failures = 0
+                r._telemetry_timeouts = 0
             except DeviceLost as exc:
                 if getattr(exc, "frame_stage", None) or getattr(exc, "dual_hid_stage", None):
                     r.log(f"screen transfer interrupted: {_frame_error(exc)}")
+                self.lost = exc
                 r._wake.set()   # the render loop sees `screen.lost` and ends the run
                 return
             except (Neos75Error, ValueError, OSError) as exc:
@@ -344,7 +438,22 @@ class _Sender(threading.Thread):
                     pacing.back_off()
                 self.failures += 1
                 self.shown = None
+                cancel = getattr(r, "_cancel_wake_candidate", None)
+                if cancel is not None:
+                    cancel()
                 r.log(f"send failed ({self.failures}): {_frame_error(exc)}")
+                if isinstance(exc, Timeout):
+                    sync_timeouts = getattr(r, "_sync_screen_timeouts", None)
+                    if sync_timeouts is not None:
+                        sync_timeouts()
+                    r._note_stall_timeout(confirmed=pre_confirmed)
+                    self.sleep_failures += 1
+                    if self.sleep_failures >= SLEEP_ACK_FAILURES and not r._firmware_sleep and r._screen_enum():
+                        r._set_firmware_sleep(True)
+                        self.sleep_failures = 0
+                        self.failures = 0
+                else:
+                    self.sleep_failures = 0
                 time.sleep(min(2.0, 0.1 * self.failures))
             except Exception as exc:  # noqa: BLE001 - unexpected crash must wake and surface to runner
                 self.fatal = exc
@@ -424,6 +533,24 @@ class WidgetRunner:
         self._step = 0                          # steps queued for the shared realtime slot
         self._target: int | None = None         # page mode: the page the knob moved to
         self.frames = 0
+        self._firmware_sleep = False
+        self._firmware_sleep_at: float | None = None
+        self._sleep_probe_at = 0.0
+        self._telemetry_timeouts = 0
+        self._stall_lock = threading.Lock()
+        self._stall_pending = False
+        self._stall_confirmed: int | None = None
+        self._seen_timeout_events = int(getattr(screen, "timeout_events", 0)) if screen is not None else 0
+        self._sleep_misses = 0
+        self._dual_frames = 0
+        self._dual_healthy_confirmed: int | None = None
+        self._dual_recover_streak = 0
+        self._dual_retry_at = 0.0
+        self._wake_confirm_at = 0.0
+        self._wake_confirm_reason: str | None = None
+        self.on_firmware_sleep_change: Callable[[bool], None] | None = None
+        self.on_transport_recovered: Callable[[], None] | None = None
+        self.keyboard_awake: Callable[[], bool] | None = None
         self.keyboard_interval = KEYBOARD_INTERVAL
         self._keyboard: dict = {}
         self._keyboard_at = float("-inf")
@@ -475,19 +602,293 @@ class WidgetRunner:
         self._media_encode_bytes = 0
         self._media_encode_lock = threading.Lock()
 
+    def _check_stop(self) -> None:
+        """Subclass hook checked at the top of each render loop pass, including during sleep."""
+
+    def _screen_enum(self) -> bool:
+        """Enumeration-only check; never sends anything to a sleeping device."""
+        from ..transport import screen_present
+        return screen_present()
+
+    def _set_firmware_sleep(self, asleep: bool) -> None:
+        """Pause writes while the keyboard's own wired-sleep timer holds the HID link suspended."""
+        if self._firmware_sleep == asleep:
+            return
+        self._firmware_sleep = asleep
+        self._sleep_probe_at = (time.monotonic() + SLEEP_PROBE_INTERVAL_S) if asleep else 0.0
+        self._telemetry_timeouts = 0
+        self._sleep_misses = 0
+        self._sync_screen_timeouts()
+        with self._stall_lock:
+            self._stall_pending = False
+            self._stall_confirmed = None
+        self._cancel_wake_candidate()
+        if asleep:
+            self._firmware_sleep_at = time.monotonic()
+            self.log("keyboard firmware sleep: pausing screen transfer (press any key to wake)")
+        else:
+            self._firmware_sleep_at = None
+            self.log("keyboard awake: resuming screen transfer")
+            self._keyboard_at = float("-inf")
+        if self.screen is not None:
+            self.screen.sleep_paused = asleep
+            reset = getattr(self.screen, "reset_after_firmware_sleep", None)
+            if reset is not None:
+                try:
+                    if reset():
+                        self.log("firmware sleep: cleared transfer error, dual HID resumes after wake")
+                except Exception:  # noqa: BLE001 - optional diagnostic hook
+                    pass
+        if self._sender is not None:
+            # A static page posts no new frames; wake the sender so it enters/leaves the
+            # sleep-probe loop immediately instead of waiting on an empty frame queue.
+            with self._sender.cv:
+                self._sender.cv.notify_all()
+        if not asleep:
+            self._force.set()
+        self._wake.set()
+        if self.on_firmware_sleep_change is not None:
+            try:
+                self.on_firmware_sleep_change(asleep)
+            except Exception:  # noqa: BLE001 - telemetry must not break the sender
+                pass
+
+    def _sync_screen_timeouts(self) -> None:
+        screen = self.screen
+        if screen is not None:
+            self._seen_timeout_events = int(getattr(screen, "timeout_events", 0))
+
+    def _observe_screen_timeouts(self, *, confirmed: int | None = None) -> None:
+        """Detect internal Screen Timeout retries that succeeded after a brief sleep/wake."""
+        screen = self.screen
+        if screen is None:
+            return
+        events = int(getattr(screen, "timeout_events", 0))
+        if events > self._seen_timeout_events:
+            self._seen_timeout_events = events
+            if not getattr(self, "_firmware_sleep", False):
+                self._note_stall_timeout(confirmed=confirmed)
+
+    def _probe_wake_confirm(self) -> None:
+        """When WAKE_CONFIRM_S elapses without a new frame (static/idle page), verify the
+        screen answers a read-only probe before trusting the wake and restoring the panel."""
+        if not self._wake_confirm_at or getattr(self, "_firmware_sleep", False):
+            return
+        screen = self.screen
+        if screen is not None:
+            probe = getattr(screen, "status", None)
+            if probe is None and getattr(getattr(screen, "capabilities", None), "telemetry", False):
+                probe = getattr(screen, "keyboard", None)
+            if probe is not None:
+                probe()
+        self._finish_wake_if_confirmed()
+
+    def _sleep_probe(self) -> bool:
+        """One read-only status request; True once the keyboard answers again.
+
+        Prefers RT_STATUS (0x04), which works on all patched firmware and refreshes
+        Screen._visible/_armed/_entered via _on_report if HOST_TIMEOUT expired during sleep."""
+        screen = self.screen
+        if screen is None:
+            return True
+        probe = getattr(screen, "status", None)
+        if probe is None:
+            if not getattr(getattr(screen, "capabilities", None), "telemetry", False):
+                return False
+            probe = screen.keyboard
+        try:
+            probe()
+            self._sleep_misses = 0
+            return True
+        except DeviceLost:
+            raise
+        except Exception:  # noqa: BLE001 - Timeout / short write while suspended
+            # A quick key press wakes the keyboard before its screen HID link is usable.
+            # If the keyboard itself answers again while the screen still times out, the
+            # link is stalled and only a fresh open (reconnect) brings the panel back.
+            self._sleep_misses += 1
+            stopping = bool(self._sender is not None and self._sender.stopping)
+            if not stopping and self._sleep_misses >= SLEEP_PROBE_STALL_HOPS and self.keyboard_awake is not None:
+                self._sleep_misses = 0
+                try:
+                    awake = bool(self.keyboard_awake())
+                except Exception:  # noqa: BLE001 - optional probe
+                    awake = False
+                if awake:
+                    self.log("keyboard awake but screen link stalled: reconnecting")
+                    raise DeviceLost(OSError("screen link stalled after keyboard wake"))
+            return False
+
+    def _observe_dual_health(self) -> None:
+        """React when dual HID drops to BA between two successful frames.
+
+        Keyboard firmware sleep cuts the dual endpoints first; a key press within a
+        second or two wakes the keyboard before the three-timeout detector fires, so
+        the in-flight frame simply retries over BA and succeeds. No exception reaches
+        the sender, yet the firmware blanked the panel and Screen latched
+        dual_hid_error. Treat that fallback as a wake boundary only after dual HID has
+        actually worked on this connection (`dual_hid_frames > 0`): restore the panel
+        and clear the latch once, then retry dual HID with backoff without touching the
+        backlight again."""
+        screen = self.screen
+        if screen is None or getattr(self, "_firmware_sleep", False):
+            return
+        frames = int(getattr(screen, "dual_hid_frames", 0))
+        error = getattr(screen, "dual_hid_error", None)
+        if frames != self._dual_frames:
+            # Confirmed dual frames are the only proof the dual path is healthy again.
+            self._dual_frames = frames
+            if not error:
+                trace = screen.display_trace() if hasattr(screen, "display_trace") else None
+                self._dual_healthy_confirmed = int(trace.get("confirmed") or 0) if trace else None
+            self._dual_recover_streak = 0
+        if not error:
+            # Small region updates (< 512 B) bypass dual HID, so dual_hid_frames may not
+            # advance between two quick sleeps. Once cooldown has elapsed with no dual error,
+            # re-arm the first-fallback wake path so a later quick sleep still restores the panel.
+            if self._dual_recover_streak > 0 and time.monotonic() >= self._dual_retry_at:
+                self._dual_recover_streak = 0
+                trace = screen.display_trace() if hasattr(screen, "display_trace") else None
+                self._dual_healthy_confirmed = int(trace.get("confirmed") or 0) if trace else None
+            return
+        if self._dual_frames <= 0:
+            # Never treat a startup dual-HID incompatibility (0 confirmed dual frames)
+            # as keyboard firmware sleep.
+            return
+        now = time.monotonic()
+        if now < self._dual_retry_at:
+            return
+        if self._dual_recover_streak == 0:
+            # Sleep onset also drops dual HID for a moment, so wait for uninterrupted
+            # frames before treating the fallback as a wake and touching the panel.
+            self._note_wake_candidate("dual fallback")
+            return
+        if self._dual_recover_streak >= DUAL_RECOVER_MAX_TRIES:
+            return
+        delay = min(DUAL_RECOVER_MAX_S, DUAL_RECOVER_COOLDOWN_S * (2 ** (self._dual_recover_streak - 1)))
+        self._dual_recover_streak += 1
+        self._dual_retry_at = now + delay
+        self._reset_screen_after_sleep(min_confirmed=self._dual_healthy_confirmed)
+
+    def _note_wake_candidate(self, reason: str) -> None:
+        """A timeout or dual-HID fallback may mean the keyboard briefly slept and woke.
+
+        Sleep onset looks identical for a second or two (the keyboard cuts its endpoints
+        before the screen goes dark), so never restore the panel right away: require
+        WAKE_CONFIRM_S of uninterrupted successful frames first."""
+        if getattr(self, "_firmware_sleep", False) or self._wake_confirm_at:
+            return
+        self._wake_confirm_at = time.monotonic() + WAKE_CONFIRM_S
+        self._wake_confirm_reason = reason
+        if self._sender is not None:
+            with self._sender.cv:
+                self._sender.cv.notify_all()
+        self.log(f"{reason} candidate: waiting for {WAKE_CONFIRM_S:.1f}s of healthy frames")
+
+    def _cancel_wake_candidate(self) -> None:
+        self._wake_confirm_at = 0.0
+        self._wake_confirm_reason = None
+
+    def _finish_wake_if_confirmed(self) -> None:
+        if not self._wake_confirm_at or getattr(self, "_firmware_sleep", False):
+            return
+        if time.monotonic() < self._wake_confirm_at:
+            return
+        reason = self._wake_confirm_reason
+        self._wake_confirm_at = 0.0
+        self._wake_confirm_reason = None
+        if reason == "dual fallback":
+            # Count this as the first recovery so a still-broken dual path backs off
+            # instead of re-entering confirmation and touching the panel again.
+            self._dual_recover_streak = 1
+            self._dual_retry_at = time.monotonic() + DUAL_RECOVER_COOLDOWN_S
+            self.log("dual HID failed but BA frames still flow: quick sleep/wake, restoring panel")
+            self._recover_after_stall(force_recover=True, min_confirmed=self._dual_healthy_confirmed)
+            return
+        self.log(f"wake confirmed ({reason}): restoring panel")
+        self._recover_after_stall()
+
+    def _note_stall_timeout(self, *, confirmed: int | None = None) -> None:
+        """Mark a transient HID timeout and snapshot confirmed frames so quick wake clears only this stall."""
+        with self._stall_lock:
+            if self._firmware_sleep or self._stall_pending:
+                return
+            if confirmed is None:
+                screen = self.screen
+                trace = screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None
+                confirmed = int(trace.get("confirmed") or 0) if trace else None
+            self._stall_confirmed = confirmed
+            self._stall_pending = True
+
+    def _reset_screen_after_sleep(self, *, min_confirmed: int | None = None) -> bool:
+        if self.screen is None:
+            return False
+        reset = getattr(self.screen, "reset_after_firmware_sleep", None)
+        if reset is None:
+            return False
+        try:
+            return bool(reset(min_confirmed=min_confirmed))
+        except TypeError:
+            try:
+                return bool(reset(force=True))
+            except TypeError:
+                return bool(reset())
+        except Exception:  # noqa: BLE001 - optional diagnostic hook
+            return False
+
+    def _recover_after_stall(self, *, force_recover: bool = False, min_confirmed: int | None = None) -> None:
+        """A timeout (or dual-HID fallback after healthy dual traffic) followed by success
+        means the keyboard slept briefly and woke before the three-timeout sleep detector
+        fired. Clear errors recorded at/after this stall, restore the backlight edge and
+        let the next frame retry dual HID."""
+        with self._stall_lock:
+            if self._firmware_sleep:
+                return
+            if not self._stall_pending and not force_recover:
+                return
+            since_confirmed = self._stall_confirmed if self._stall_pending else min_confirmed
+            self._stall_pending = False
+            self._stall_confirmed = None
+        self.log("keyboard awake: resuming screen transfer")
+        if self._reset_screen_after_sleep(min_confirmed=since_confirmed):
+            self.log("firmware sleep: cleared transfer error, dual HID resumes after wake")
+        self._keyboard_at = float("-inf")
+        if self.on_transport_recovered is not None:
+            try:
+                self.on_transport_recovered()
+            except Exception:  # noqa: BLE001 - telemetry must not break the sender
+                pass
+
     def _keyboard_status(self) -> dict:
         """kb_battery (None until the keyboard reports), kb_charging, kb_link; {} without support (the
         widgets then keep their preview values) and the last good values when a read fails."""
-        if self.screen is None or not self.screen.capabilities.telemetry:
+        if self._firmware_sleep or self.screen is None or not self.screen.capabilities.telemetry:
             return {}
         now = time.monotonic()
         if now - self._keyboard_at >= self.keyboard_interval:
             self._keyboard_at = now
             try:
                 k = self.screen.keyboard()
+            except DeviceLost:
+                raise
+            except Timeout as exc:
+                self.log(f"keyboard status: {exc}")
+                self._note_stall_timeout()
+                self._cancel_wake_candidate()
+                self._telemetry_timeouts += 1
+                if self._telemetry_timeouts >= SLEEP_ACK_FAILURES and not self._firmware_sleep and self._screen_enum():
+                    self._set_firmware_sleep(True)
+                    self._telemetry_timeouts = 0
             except Exception as exc:  # noqa: BLE001 - a missed poll only delays the status bar
                 self.log(f"keyboard status: {exc}")
+                self._telemetry_timeouts = 0
             else:
+                self._telemetry_timeouts = 0
+                self._observe_screen_timeouts()
+                if self._stall_pending and not self._firmware_sleep:
+                    self._note_wake_candidate("stall")
+                self._observe_dual_health()
+                self._finish_wake_if_confirmed()
                 self._keyboard = {"kb_battery": k.battery if k.reported else None,
                                   "kb_charging": k.charging, "kb_link": k.link}
         return self._keyboard
@@ -927,15 +1328,83 @@ class WidgetRunner:
             self._warm = True
             yield
 
-    def _register(self) -> None:
+    def _page_memory_path(self) -> Path | None:
+        return self.config.with_name("page-memory.json") if self.config is not None else None
+
+    def _remember_page(self) -> None:
+        """Persist the page on screen so a screen restart or reconnect resumes it."""
+        path = self._page_memory_path()
+        if path is None or not (0 <= self.index < len(self.pages)):
+            return
+        try:
+            write_json_atomic(path, {"entry": self.pages[self.index].name}, label="page memory")
+        except (OSError, ValueError):
+            pass
+
+    def _remembered_index(self) -> int | None:
+        path = self._page_memory_path()
+        if path is None:
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        entry = data.get("entry") if isinstance(data, dict) else None
+        if not isinstance(entry, str):
+            return None
+        for i, page in enumerate(self.pages):
+            if page.name == entry:
+                return i
+        # The page's query options may have changed since it was remembered
+        # (e.g. neos_pipboy -> neos_pipboy?pill=1): settle for the same widget file.
+        stem = entry.split("?", 1)[0]
+        return next((i for i, page in enumerate(self.pages) if page.stem == stem), None)
+
+    def _resume_knob_page(self, wanted: int) -> None:
+        """Move linearly within host pages to `wanted` without ever crossing onto stock pages.
+
+        Host pages sit inside a bounded segment [0, count - 1] of the stock cycle; wrapping
+        past 0 or count - 1 leaves realtime mode and triggers a stock flash save. Enter the
+        armed realtime slot first so `inject_knob` moves host pages instead of stock pages."""
+        if (self.screen is None or self._hidden
+                or not getattr(self.screen.capabilities, "test_knob", False)
+                or not (0 <= wanted < len(self.pages)) or wanted == self.index):
+            return
+        try:
+            if not getattr(self.screen, "visible", False):
+                self.screen.enter()
+            if not getattr(self.screen, "visible", False):
+                return
+            direction = 1 if wanted > self.index else -1
+            steps = abs(wanted - self.index)
+            for _ in range(steps):
+                self.screen.inject_knob(direction)
+        except Exception:  # noqa: BLE001 - page memory must never block the display
+            pass
+
+    def _register(self, *, initial: bool = True) -> None:
         """Tell the firmware how many pages there are; it answers with the page it shows."""
         with self._reset_cache():
             if self.skip_stock_pages and self.screen.capabilities.host_pages:
                 self.screen.set_pages(1)
+                if initial:
+                    remembered = self._remembered_index()
+                    if remembered is not None and remembered != self.index:
+                        self.index = remembered
+                        if self.on_local_page is not None:
+                            self.on_local_page(PageEvent(self.index, len(self.pages)))
             elif self.paged:
                 self.index = min(self.screen.set_pages(len(self.pages)), len(self.pages) - 1)
+                if initial:
+                    saved = self._remembered_index()
+                    if saved is not None and saved != self.index:
+                        self._resume_knob_page(saved)
                 self.log(f"{len(self.pages)} page(s) in the knob cycle: "
                          + ", ".join(f"{self.page_label(i)} {p.name}" for i, p in enumerate(self.pages)))
+            elif initial:
+                remembered = self._remembered_index()
+                if remembered is not None and remembered != self.index:
+                    self.index = remembered
 
     # --- main loop ---------------------------------------------------------------------------------
 
@@ -979,8 +1448,17 @@ class WidgetRunner:
                 if self._sender is not None and not self._sender.is_alive():
                     if self.screen is not None and (lost := self.screen.lost) is not None:
                         raise DeviceLost(lost)
+                    if self._sender.lost is not None:
+                        raise self._sender.lost
                     fatal = self._sender.fatal
                     raise RuntimeError(f"screen sender stopped: {fatal!r}" if fatal else "screen sender stopped") from fatal
+                self._check_stop()
+                if self._firmware_sleep:
+                    pacing = idle = None
+                    self._clear_soft()
+                    self.spectrum = providers.demand_spectrum(False, False)
+                    self._wake.wait(1.0)
+                    continue
                 if (current_generation := render.generation()) != generation:
                     generation = current_generation
                     if browser is not None:
@@ -1018,6 +1496,7 @@ class WidgetRunner:
                 if changed is not None:
                     if self.temporary is None and self._can_update_options_inplace(self.pages, changed, tabs, sources):
                         self._apply_inplace_option_updates(changed, tabs)
+                        self._remember_page()
                     else:
                         current = self.pages[self.index]
                         if current not in changed:
@@ -1027,9 +1506,10 @@ class WidgetRunner:
                             self._last_frame = None
                         self.pages = changed
                         browser = self._sync_tabs(browser, tabs, sources, browser_args)
-                        self._register()
+                        self._register(initial=False)
                         if not self.paged:
                             self.index = changed.index(current) if current in changed else 0
+                        self._remember_page()
                         self._target = None
                         self._force.set()
                 elif self._reload_edited_tabs(tabs, sources):
@@ -1043,6 +1523,7 @@ class WidgetRunner:
                 index = self._next_index()
                 if index is not None:
                     self.index = index
+                    self._remember_page()
                     if self.skip_stock_pages and self.on_local_page:
                         self.on_local_page(PageEvent(index, len(self.pages)))
                     self._last_capture = None
@@ -1244,7 +1725,7 @@ class WidgetRunner:
                 self.standby.close()
             providers.close()
             self.media = self.spectrum = None
-            if self.paged and self.screen.lost is None:
+            if self.paged and self.screen.lost is None and not self._firmware_sleep:
                 try:
                     self.screen.set_pages(1)  # leave the slot as other apps expect it
                 except Exception as exc:  # noqa: BLE001

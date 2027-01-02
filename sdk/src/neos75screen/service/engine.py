@@ -14,6 +14,7 @@ import io
 import json
 import os
 import queue
+import subprocess
 import sys
 import threading
 import types
@@ -47,11 +48,33 @@ APPEAR_WAIT_S = 20.0  # a re-enumerated MCU may still be in its stock boot anima
 EARLY_LOSS_S = 10.0
 LONG_ABSENCE_S = 60.0
 TRIAL_BOOT_WAIT_S = 85.0  # allow for the boot animation and the release firmware's trial period
+WAKE_SETTLE_S = 2.0       # a screen re-enumerated after keyboard firmware sleep is already awake
+BACKLIGHT_EDGE_HOLD_S = 0.2  # hold PWM at 0 before restoring so the panel sees a distinct falling edge
+SHORT_SLEEP_WINDOW_S = 12.0  # sleeps under HOST_TIMEOUT keep rt.armed=1 and can race panel settle at T+0ms
+SHORT_WAKE_BACKLIGHT_DELAY_S = 0.8  # wait for post-wake frame + MCU settle before firing the single edge
+SLEEP_HANDOFF_S = 30.0    # short wake handoff window before reverting to the full boot silence wait
 UNSTABLE_HINT = "屏幕启动后反复断开，已暂停自动重连。请保持供电，待屏幕稳定后再手动开始显示。"
 TICK_S = 1.0
 LOG_LINES = 300
 VERIFY_FRAME_S = 3.0
 VERIFY_OBSERVE_S = 10.0
+
+# Runs in a throwaway subprocess (fresh interpreter, exec): scanning the HID bus while
+# the keyboard is suspended can SIGTRAP the whole process on macOS (IOKit), and a
+# fork()ed child cannot touch CoreFoundation at all. The child only reads the wired
+# sleep state and prints one JSON object.
+_WAKE_PROBE_SCRIPT = """
+import json, sys
+from neos75screen import via
+definition = json.loads(sys.argv[1]) if sys.argv[1] != "null" else None
+kb = via.Keyboard.open(definition)
+try:
+    state = {"connection": kb.connection, "minutes": kb.system_item(7),
+             "proximity_wake": kb.system_item(9)}
+finally:
+    kb.close()
+print(json.dumps(state))
+"""
 
 
 @dataclass
@@ -155,9 +178,12 @@ class ServiceRunner(WidgetRunner):
         self.stop_requested.set()
         self._wake.set()
 
-    def _config_changed(self):  # noqa: ANN202
+    def _check_stop(self) -> None:
         if self.stop_requested.is_set():
             raise _Stop
+
+    def _config_changed(self):  # noqa: ANN202
+        self._check_stop()
         if self.config is None or time.monotonic() - self._config_at < runner_module.CONFIG_CHECK_S:
             return None
         self._config_at = time.monotonic()
@@ -297,12 +323,19 @@ class Engine:
         self._uploading = False
         self._want_run = False
         self._early_loss_at: float | None = None  # pending retry, including a manual restart
+        self._sleep_wake_at: float | None = None  # last disconnect/wake handoff from firmware wired sleep
+        self._firmware_sleep_started_at: float | None = None
+        self._wake_fast_failed = False
+        self._panel_dark_after_confirmed = 0
+        self._panel_dark_retry_at = 0.0
+        self._kick_restore_target: tuple[bool, int] | None = None
         self._ba_builds: set[tuple[int, str]] = set()  # failed dual transfers followed by a startup disconnect
         self._last_display_trace: dict | None = None
         self._history_lock = threading.Lock()
         self._trace_id: str | None = None
         self._verification: _DisplayCheck | None = None
         self._trace_seen = (False, False)
+        self._trace_error_confirmed = 0
         self._interrupt = threading.Event()   # set by stop(): ends the waits between connection attempts
         self._thread: threading.Thread | None = None
         self._runner: ServiceRunner | None = None
@@ -352,6 +385,11 @@ class Engine:
         self._kb_probe: dict = {}
         self._kb_probe_at = float("-inf")
         self._kb_probing = False
+        # While the runner announces firmware sleep, no VIA operation may scan the HID
+        # bus in this process (macOS IOKit SIGTRAPs inside hid_enumerate on suspended
+        # devices — a native crash that killed the service and lit the panel on restart).
+        self._via_gate_reason = self._keyboard_asleep_reason
+        self._wake_probe: Callable[[], dict | None] = self._subprocess_via_wake_probe
         self._suspend_stamp: tuple[float, float, int] | None = None
         self.visible: bool | None = None
         self.host_page: int | None = None
@@ -373,6 +411,7 @@ class Engine:
             fake_via = self._fake_module.FakeVia()
             self.kb = KeyboardControl(self.config.parent / "fake-keyboard", log=self.log, simulated=True,
                                       opener=lambda: via.Keyboard(fake_via, self.kb.definition, "wired"))
+        self.kb.gate = self._keyboard_asleep_reason  # block VIA opens while firmware sleep is announced
 
         # The knobs' own actions (knobmap): next to the selection file, independent of the runner (the volume
         # knob and the presses work without the screen; screen-knob turns need the screen in use).
@@ -442,18 +481,236 @@ class Engine:
             self._kb_probe_at = float("-inf")  # read connection + item 7 promptly
 
     def _wired_sleep_activity(self, source: str) -> None:
-        if self.wired_sleep is not None:
-            self.wired_sleep.note_activity(source)
+        ws = getattr(self, "wired_sleep", None)
+        if ws is not None and hasattr(ws, "note_activity"):
+            ws.note_activity(source)
+
+    def _on_firmware_sleep_change(self, asleep: bool) -> None:
+        """Keyboard V3.0.7+ wired sleep suspends HID without unplugging: show a wake hint
+        instead of a disconnect error, and remember the wake for a fast reconnect."""
+        if asleep:
+            ws = getattr(self, "wired_sleep", None)
+            proximity = ws.proximity_wake if ws is not None else None
+            hint = "键盘已进入休眠，挥手或按任意键唤醒" if proximity == 1 else "键盘已进入休眠，按任意键唤醒"
+            screen = getattr(self, "_screen", None)
+            trace = screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None
+            self._firmware_sleep_started_at = time.monotonic()
+            self._panel_dark_after_confirmed = int(trace.get("confirmed") or 0) if trace else 0
+            self._panel_dark_retry_at = 0.0
+            self._mark_panel_dark()
+            self._set_runner("waiting", hint, "KEYBOARD_SLEEP")
+        else:
+            now = time.monotonic()
+            started = getattr(self, "_firmware_sleep_started_at", None)
+            self._firmware_sleep_started_at = None
+            self._sleep_wake_at = now
+            self._wake_fast_failed = False
+            self._standby_activity(cooldown=False)
+            self._wired_sleep_activity("firmware_wake")
+            short_sleep = started is not None and (now - started) < SHORT_SLEEP_WINDOW_S
+            if short_sleep and self._panel_dark_pending():
+                # HOST_TIMEOUT (10 s) has not disarmed rt.armed yet, so an immediate T+0ms kick
+                # can return OK while the screen MCU is still finishing its sleep/wake panel
+                # transition and clear screen-panel-dark prematurely. Defer the single edge
+                # until after a post-wake frame confirms and the panel has settled.
+                self._panel_dark_retry_at = now + SHORT_WAKE_BACKLIGHT_DELAY_S
+                runner = getattr(self, "_runner", None)
+                if runner is not None and hasattr(runner, "request_repaint"):
+                    runner.request_repaint()
+            else:
+                self._panel_dark_retry_at = 0.0
+                self._kick_screen_backlight()
+            self._set_runner("running")
+
+    def _on_transport_recovered(self) -> None:
+        """A frame succeeded right after a timeout: the keyboard slept and woke between
+        polls, so the sleep detector never fired. The panel may still be dark; restore it."""
+        self._panel_dark_retry_at = 0.0
+        self._standby_activity(cooldown=False)
+        self._wired_sleep_activity("firmware_wake")
+        claims = getattr(self, "_backlight_claims", None) or {}
+        if "wired_sleep" in claims:
+            # wired_sleep releases asynchronously on its own thread; mark the panel dark
+            # so _backlight_release writes the 0 -> hold -> target edge needed by V3.0.7+.
+            self._mark_panel_dark()
+            return
+        if not self._kick_screen_backlight() and getattr(self, "_kick_last_failed", False):
+            screen = getattr(self, "_screen", None)
+            trace = screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None
+            self._panel_dark_after_confirmed = int(trace.get("confirmed") or 0) if trace else 0
+            self._panel_dark_retry_at = time.monotonic() + 1.5
+            self._mark_panel_dark()
+            runner = getattr(self, "_runner", None)
+            if runner is not None and hasattr(runner, "request_repaint"):
+                runner.request_repaint()
+
+    def _panel_dark_marker(self) -> Path | None:
+        config = getattr(self, "config", None)
+        return config.parent / "screen-panel-dark" if config is not None else None
+
+    def _panel_dark_pending(self) -> bool:
+        marker = self._panel_dark_marker()
+        try:
+            return marker is not None and marker.exists()
+        except OSError:
+            return False
+
+    def _mark_panel_dark(self) -> None:
+        """Remember that keyboard sleep left the LCD panel dark, even across a service restart."""
+        marker = self._panel_dark_marker()
+        if marker is None:
+            return
+        try:
+            marker.write_text(str(int(time.time())), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _clear_panel_dark(self) -> None:
+        marker = self._panel_dark_marker()
+        if marker is None:
+            return
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _restore_panel_if_dark(self) -> bool:
+        """Retry a pending backlight edge once the realtime session is armed again."""
+        if not self._panel_dark_pending():
+            return False
+        return self._kick_screen_backlight()
+
+    def _kick_screen_backlight(self) -> bool:
+        """A 0 -> target PWM edge re-enables the LCD panel after keyboard firmware sleep.
+        Firmware wakes the keyboard LEDs but leaves the panel dark until the host writes PWM."""
+        lock = getattr(self, "_backlight_lock", None)
+        with (lock if lock is not None else nullcontext()):
+            self._kick_last_failed = False
+            if getattr(self, "_backlight_claims", None):
+                return False
+            screen = getattr(self, "_screen", None)
+            caps = getattr(screen, "capabilities", None) if screen is not None else None
+            if (screen is None or not getattr(caps, "live_backlight", False)
+                    or not getattr(caps, "hw_diag", False)):
+                return False
+            if getattr(screen, "_armed", True) is False:
+                # RT_BACKLIGHT returns 0xEE while disarmed (e.g. after HOST_TIMEOUT); request a
+                # frame so ENTER re-arms the session before writing the PWM edge.
+                self._kick_last_failed = True
+                runner = getattr(self, "_runner", None)
+                if runner is not None and hasattr(runner, "request_repaint"):
+                    runner.request_repaint()
+                return False
+            try:
+                diag = screen.diag()
+                override = bool(diag.backlight_override)
+                target = int(diag.backlight_percent if override else diag.stock_backlight_percent)
+                pending = getattr(self, "_kick_restore_target", None)
+                if pending is not None and override and target == 0:
+                    override, target = pending
+                if target <= 0:
+                    self._kick_restore_target = None
+                    return False
+                self._kick_restore_target = (override, target)
+                screen.set_backlight(0)
+                # Back-to-back PWM writes can be coalesced by the screen firmware, leaving the
+                # panel dark after a long/short sleep; keep the falling edge briefly.
+                sleep = getattr(time, "sleep", None)
+                if sleep is not None:
+                    sleep(BACKLIGHT_EDGE_HOLD_S)
+                status = screen.set_backlight(target if override else None)
+                self._kick_restore_target = None
+                if hasattr(status, "percent") and hasattr(status, "override"):
+                    stock_pct = int(diag.stock_backlight_percent) if status.override else int(status.percent)
+                    self.backlight = {
+                        "percent": int(status.percent),
+                        "override": bool(status.override),
+                        "stock_percent": stock_pct,
+                    }
+                    bus = getattr(self, "bus", None)
+                    if bus is not None:
+                        bus.publish("backlight", dict(self.backlight))
+                self._clear_panel_dark()
+                self.log(f"screen wake: screen backlight restored to {target}%")
+                return True
+            except Exception as exc:  # noqa: BLE001 - backlight recovery must never break the runner
+                self._kick_last_failed = True
+                self.log(f"screen wake: backlight restore failed: {exc}")
+                return False
+
+    def _keyboard_asleep_reason(self) -> str | None:
+        """A reason string while the runner announces keyboard firmware sleep, else None."""
+        if getattr(getattr(self, "_runner", None), "_firmware_sleep", False):
+            return "键盘固件休眠中，暂停访问键盘设置"
+        return None
+
+    def _subprocess_via_wake_probe(self) -> dict | None:
+        """Read the VIA sleep state in a throwaway subprocess so a native crash cannot kill the service.
+
+        macOS IOKit SIGTRAPs inside `hid_enumerate` while the keyboard is suspended
+        (26 crash reports since 2026-12-25). A `fork()`ed child is not an option:
+        CoreFoundation aborts ("you cannot use this CoreFoundation functionality
+        safely. You MUST exec()") in a forked process, so the child segfaults before
+        answering. A real subprocess (fresh interpreter, exec) runs the scan + open +
+        read and only its own process dies."""
+        definition = getattr(getattr(self, "kb", None), "definition", None)
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-c", _WAKE_PROBE_SCRIPT, json.dumps(definition)],
+                capture_output=True, text=True, timeout=8, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if proc.returncode != 0:
+            return None
+        try:
+            state = json.loads(proc.stdout.strip())
+        except ValueError:
+            return None
+        return state if isinstance(state, dict) and state else None
+
+    def _keyboard_awake_via(self) -> bool:
+        """True when the keyboard's VIA link answers while the screen HID still times out.
+
+        A short key press wakes the keyboard MCU first, but the screen link can stay
+        stalled until it is opened again. Report the wake so the runner reconnects.
+        The VIA read runs in a forked child: scanning the HID bus while the keyboard
+        sleeps can SIGTRAP the whole service on macOS (IOKit/hid_enumerate)."""
+        if getattr(self, "fake", False) or getattr(self, "_kb_probing", False):
+            return False
+        try:
+            state = self._wake_probe()
+        except Exception:  # noqa: BLE001 - a broken probe must never break the runner
+            return False
+        if not isinstance(state, dict) or state.get("connection") != "wired":
+            return False
+        self._kb_probe = state
+        ws = getattr(self, "wired_sleep", None)
+        if ws is not None:
+            if hasattr(ws, "set_minutes"):
+                ws.set_minutes(state.get("minutes"))
+            if hasattr(ws, "set_proximity_wake"):
+                ws.set_proximity_wake(state.get("proximity_wake"))
+        self._sleep_wake_at = time.monotonic()
+        self._wake_fast_failed = False
+        return True
 
     def _probe_keyboard_for_sleep(self) -> None:
-        """Refresh connection/minutes over VIA when telemetry cannot tell us (runner stopped,
-        or item 7 may have changed in Aula Hub). At most every 30 s, in the background."""
+        """Refresh connection/minutes/proximity_wake over VIA when telemetry cannot tell us
+        (runner stopped, or item 7/9 may have changed in Aula Hub). At most every 30 s, in the background."""
         ws = self.wired_sleep
-        if ws is None or not ws.needs_probe or self._kb_probing:
+        if ws is None or self._kb_probing or getattr(getattr(self, "_runner", None), "_firmware_sleep", False):
+            return
+        need_proximity = (
+            not getattr(self, "fake", False)
+            and ws.proximity_wake is None
+            and getattr(self, "device_state", None) == "connected"
+            and ws.connection in ("wired", "unknown")
+        )
+        if not ws.needs_probe and not need_proximity:
             return
         now = time.monotonic()
         telemetry_live = bool(self.keyboard.get("reported") and self.keyboard.get("live"))
-        due = now - self._kb_probe_at >= (300 if telemetry_live and ws.minutes is not None else 30)
+        due = now - self._kb_probe_at >= (300 if telemetry_live and ws.minutes is not None and not need_proximity else 30)
         if not due:
             return
         self._kb_probing = True
@@ -464,6 +721,7 @@ class Engine:
                 state = self.kb.wired_sleep_read()
                 self._kb_probe = state
                 ws.set_minutes(state.get("minutes"))
+                ws.set_proximity_wake(state.get("proximity_wake"))
             except Exception as exc:  # noqa: BLE001 - keyboard absent or Aula Hub holds it
                 if self._kb_probe:
                     self.log(f"wired sleep probe: {exc}")
@@ -503,8 +761,11 @@ class Engine:
 
     def set_keyboard_system(self, item: int, value: int) -> int:
         result = self.kb.set_system(item, value)
-        if item == 7 and self.wired_sleep is not None:
-            self.wired_sleep.set_minutes(result)
+        if self.wired_sleep is not None:
+            if item == 7:
+                self.wired_sleep.set_minutes(result)
+            elif item == 9:
+                self.wired_sleep.set_proximity_wake(result)
         return result
 
     def set_keyboard_lighting(self, changes: dict) -> dict:
@@ -516,6 +777,7 @@ class Engine:
         if self.wired_sleep is None:
             return self.kb.restore()
         result = self.wired_sleep.change_lighting(lambda record: self.kb.restore(sleep_record=record))
+        self.wired_sleep.set_proximity_wake(None)
         self._kb_probe_at = float("-inf")
         return result
 
@@ -557,7 +819,17 @@ class Engine:
                     self._write_backlight(0)
             elif self._backlight_base is not None and self._screen is not None:
                 base = self._backlight_base
+                panel_dark = self._panel_dark_pending()
+                if panel_dark:
+                    # Firmware wired sleep may have blanked the LCD panel while this claim held PWM at 0;
+                    # write a distinct 0 -> hold -> target edge so V3.0.7+ re-enables the panel.
+                    self._write_backlight(0)
+                    sleep = getattr(time, "sleep", None)
+                    if sleep is not None:
+                        sleep(BACKLIGHT_EDGE_HOLD_S)
                 self._write_backlight(base["percent"] if base.get("override") else None)
+                if panel_dark:
+                    self._clear_panel_dark()
             self._backlight_forget(owner)
 
     def _backlight_forget(self, owner: str) -> None:
@@ -579,41 +851,73 @@ class Engine:
     def _record_display(self, event: str, screen=None, **fields) -> None:  # noqa: ANN001, ANN003
         """Keep only session milestones. Never include raw HID payloads, pages or exception text."""
         trace = screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None
+        restore_dark_panel = False
+        entry: dict[str, Any] | None = None
         with self._history_lock:
             if event == "sample":
                 if not trace or screen is not self._screen or self._trace_id is None:
                     return
-                seen = bool(trace.get("confirmed")), bool(trace.get("first_error"))
-                if not any(seen) or self._trace_seen == seen:
+                if getattr(screen, "sleep_paused", False):
                     return
-                self._trace_seen = seen
-                event = "transfer_error" if seen[1] else "first_frame"
+                confirmed = int(trace.get("confirmed") or 0)
+                has_error = bool(trace.get("first_error"))
+                if ((confirmed > getattr(self, "_panel_dark_after_confirmed", 0)
+                        or getattr(self, "visible", None) is False)
+                        and time.monotonic() >= getattr(self, "_panel_dark_retry_at", 0.0)
+                        and self._panel_dark_pending()):
+                    restore_dark_panel = True
+                seen = bool(confirmed), has_error
+                recovered = False
+                if seen != self._trace_seen:
+                    if bool(self._trace_seen[1]) and seen[0] and not seen[1]:
+                        if confirmed <= getattr(self, "_trace_error_confirmed", 0):
+                            seen = self._trace_seen  # require a newly confirmed frame after recovery
+                        else:
+                            recovered = True
+                if not any(seen) or self._trace_seen == seen:
+                    event = ""
+                else:
+                    if seen[1] and not self._trace_seen[1]:
+                        self._trace_error_confirmed = confirmed
+                    self._trace_seen = seen
+                    event = "transfer_recovered" if recovered else ("transfer_error" if seen[1] else "first_frame")
             if event == "connected":
                 self._trace_id = uuid.uuid4().hex[:16]
                 self._trace_seen = (False, False)
-            entry = dict(at_ms=int(time.time() * 1000), event=event, session_id=self._trace_id)
-            entry.update(fields)  # an interrupted check belongs to the session that just ended
-            if trace:
-                entry["trace"] = trace
-            if event in ("lost", "closed"):
+                self._trace_error_confirmed = 0
+                self._panel_dark_after_confirmed = 0
+                self._panel_dark_retry_at = 0.0
+            if event:
+                entry = dict(at_ms=int(time.time() * 1000), event=event, session_id=self._trace_id)
+                entry.update(fields)  # an interrupted check belongs to the session that just ended
                 if trace:
-                    self._last_display_trace = trace
-                self._trace_id = None
-            # Logging must not block release of the HID handle when storage is unavailable.
-            history = self.config.parent / "screen-history.jsonl"
-            try:
-                if history.is_file() and history.stat().st_size > 128 * 1024:
-                    rows = history.read_bytes().splitlines()[-96:]
-                    tmp = history.with_suffix(".tmp")
-                    tmp.write_bytes(b"\n".join(rows) + b"\n")
-                    tmp.replace(history)
-                with history.open("a", encoding="utf-8", newline="\n") as file:
-                    file.write(json.dumps(entry, separators=(",", ":")) + "\n")
-            except OSError:
-                pass
+                    entry["trace"] = trace
+                if event in ("lost", "closed"):
+                    if trace:
+                        self._last_display_trace = trace
+                    self._trace_id = None
+                # Logging must not block release of the HID handle when storage is unavailable.
+                history = self.config.parent / "screen-history.jsonl"
+                try:
+                    if history.is_file() and history.stat().st_size > 128 * 1024:
+                        rows = history.read_bytes().splitlines()[-96:]
+                        tmp = history.with_suffix(".tmp")
+                        tmp.write_bytes(b"\n".join(rows) + b"\n")
+                        tmp.replace(history)
+                    with history.open("a", encoding="utf-8", newline="\n") as file:
+                        file.write(json.dumps(entry, separators=(",", ":")) + "\n")
+                except OSError:
+                    pass
         # "running" precedes the first frame. Refresh only at milestones, even on static pages.
-        if event in ("first_frame", "transfer_error"):
+        if entry is not None and event in ("first_frame", "transfer_error", "transfer_recovered"):
             self.bus.publish("display_trace", {"session_id": entry["session_id"], "event": event})
+        if restore_dark_panel:
+            if not self._restore_panel_if_dark():
+                self._panel_dark_retry_at = time.monotonic() + 2.0
+                if getattr(self, "_kick_last_failed", False):
+                    runner = getattr(self, "_runner", None)
+                    if runner is not None and hasattr(runner, "request_repaint"):
+                        runner.request_repaint()
 
     def _display_problem(self, session_id: str, trace: dict) -> str | None:
         if (not session_id or session_id != self._trace_id or self._screen is None or self._runner is None
@@ -1000,12 +1304,22 @@ class Engine:
         # A long absence after a startup loss can include a DFU timeout. Give
         # the newly enumerated screen a quiet trial window before opening HID.
         delay = APPEAR_WAIT_S
-        if self._early_loss_at is not None and time.monotonic() - self._early_loss_at >= LONG_ABSENCE_S:
+        trial_wait = (self._early_loss_at is not None
+                      and time.monotonic() - self._early_loss_at >= LONG_ABSENCE_S)
+        recent_wake = (not trial_wait
+                       and self._early_loss_at is None
+                       and self._sleep_wake_at is not None
+                       and time.monotonic() - self._sleep_wake_at <= SLEEP_HANDOFF_S
+                       and not self._wake_fast_failed)
+        if trial_wait:
             delay = max(delay, TRIAL_BOOT_WAIT_S)
+        elif recent_wake:
+            delay = WAKE_SETTLE_S
         self._record_display("enumerated", wait_s=int(delay))
         self.log(f"screen found, connecting in {delay:.0f} s")
         self._set_device("connecting")
-        reason = "等待启动稳定" if delay > APPEAR_WAIT_S else "等待开机动画完成"
+        reason = "等待唤醒稳定" if recent_wake else (
+            "等待启动稳定" if delay > APPEAR_WAIT_S else "等待开机动画完成")
         self._set_runner("waiting", f"检测到屏幕，{reason}（约 {delay:.0f} 秒）…", "SCREEN_BOOTING")
         if self._early_loss_at is None:
             return not self._interrupt.wait(delay)
@@ -1032,6 +1346,7 @@ class Engine:
         standard_builds = self._ba_builds.copy() if mode == "auto" else set()
         while self._want_run:
             screen = None
+            runner = None
             connected = False
             dual_connected_at = None
             try:
@@ -1073,6 +1388,8 @@ class Engine:
                 else:
                     previous_early_loss = False
                 self._early_loss_at = None
+                self._sleep_wake_at = None
+                self._wake_fast_failed = False
                 if getattr(caps, "live_backlight", False) and getattr(caps, "hw_diag", False):
                     try:
                         d = screen.diag()
@@ -1115,6 +1432,9 @@ class Engine:
                                        on_foreground_change=self._on_foreground_change,
                                        on_state_patch=self._on_state_patch,
                                        pip_provider=self.pip_provider())
+                runner.on_firmware_sleep_change = self._on_firmware_sleep_change
+                runner.on_transport_recovered = self._on_transport_recovered
+                runner.keyboard_awake = self._keyboard_awake_via
                 runner.standby = Standby(self, runner)
                 if runner.skip_stock_pages:
                     # Remember takeover before the first ENTER even if the mapper worker is busy.
@@ -1145,12 +1465,21 @@ class Engine:
                     break
                 recovering, waited_for_boot = True, False
                 last_logged_error = None
+                was_firmware_sleep = bool(getattr(runner, "_firmware_sleep", False))
+                had_frames = bool(screen is not None and hasattr(screen, "display_trace")
+                                  and (screen.display_trace().get("confirmed") or 0) > 0)
+                sleep_loss = was_firmware_sleep and (
+                    had_frames or dual_connected_at is None or time.monotonic() - dual_connected_at >= EARLY_LOSS_S
+                )
                 self.device_info = {}
                 self._record_display("lost", screen, winerror=getattr(exc.cause, "winerror", None),
                                      kind=type(exc.cause).__name__)
                 self.log(f"screen disconnected: {exc.cause}")
                 self._set_device("absent", str(exc), "DEVICE_LOST")
-                if dual_connected_at is not None:
+                if sleep_loss and self._early_loss_at is None:
+                    self._sleep_wake_at = time.monotonic()
+                    self._wake_fast_failed = False
+                if dual_connected_at is not None and not sleep_loss:
                     now = time.monotonic()
                     elapsed = now - dual_connected_at
                     if elapsed < EARLY_LOSS_S:
@@ -1182,6 +1511,11 @@ class Engine:
                 last_logged_error = None
                 self.device_info = {}
                 booting = "handshake not ready" in str(exc)
+                if booting and self._sleep_wake_at is not None and not self._wake_fast_failed:
+                    self._wake_fast_failed = True
+                    self._sleep_wake_at = None
+                    waited_for_boot = False
+                    self.log("唤醒后握手未就绪，改用开机等待流程。")
                 code = "SCREEN_BOOTING" if booting else "DEVICE_ABSENT"
                 msg = "屏幕正在启动，等待握手就绪…" if booting else "键盘屏幕未连接"
                 driver = screen_driver_mismatch() if not booting and not self.fake else None
@@ -1231,6 +1565,12 @@ class Engine:
                 self.capabilities.on_media_track(None)
                 self.visible, self.host_page = None, None
                 self.backlight = None
+                if getattr(self, "_kick_restore_target", None) is not None:
+                    # Disconnected between set_backlight(0) and restore: keep the pending target
+                    # and persist screen-panel-dark so the next connection restores brightness.
+                    self._mark_panel_dark()
+                else:
+                    self._kick_restore_target = None
                 self._backlight_forget("standby")
                 self._backlight_forget("wired_sleep")
                 if self.wired_sleep is not None:
@@ -1283,9 +1623,12 @@ class Engine:
             self.backlight = {"percent": stock_pct, "override": False, "stock_percent": stock_pct}
             self.bus.publish("backlight", dict(self.backlight))
 
-    def _standby_activity(self) -> None:
-        if standby := getattr(self._runner, "standby", None):
-            standby.activity()
+    def _standby_activity(self, *, cooldown: bool = True) -> None:
+        if standby := getattr(getattr(self, "_runner", None), "standby", None):
+            try:
+                standby.activity(cooldown=cooldown)
+            except TypeError:
+                standby.activity()
 
     def _on_knob(self, event) -> None:  # noqa: ANN001
         self._standby_activity()
@@ -1335,6 +1678,7 @@ class Engine:
             standby = getattr(self._runner, "standby", None)
             with (standby.lock if standby else nullcontext()), self._backlight_lock:
                 result = self._write_backlight(percent)
+                self._kick_restore_target = None
                 self._backlight_claims.clear()
                 self._backlight_base = None
                 if standby:

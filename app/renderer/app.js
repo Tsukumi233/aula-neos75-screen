@@ -5054,7 +5054,7 @@ function connectEvents() {
         break;
       case "display_trace":
         if (s?.device?.session_id === e.session_id) void reloadStatus();
-        if (e.event === "transfer_error") void refreshFirmwareActivity();
+        if (e.event === "transfer_error" || e.event === "transfer_recovered") void refreshFirmwareActivity();
         break;
       case "runner": case "device": case "settings":
         reloadStatus();

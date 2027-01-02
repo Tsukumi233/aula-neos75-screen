@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import keycodes, via
+from ..errors import KeyboardAsleep
 from ..live import library
 
 SENTINELS = range(0x68, 0x70)  # F13..F20 in preference order
@@ -87,6 +88,10 @@ class KeyboardControl:
         self.simulated = simulated          # --fake: a simulated keyboard, never the user's
         self._via_cache: dict | None = None
         self._on_summary_change = on_summary_change
+        # Optional callable returning a reason string while opening the HID bus is
+        # deliberately suspended (keyboard firmware sleep: hid_enumerate can SIGTRAP
+        # the whole service on macOS while a device is suspended).
+        self.gate: Callable[[], str | None] | None = None
 
     def set_on_summary_change(self, callback: Callable[[dict | None], None] | None) -> None:
         with self._lock:
@@ -144,6 +149,10 @@ class KeyboardControl:
 
     def _with(self, fn):  # noqa: ANN001, ANN202
         with self._lock:
+            gate = self.gate
+            reason = gate() if gate is not None else None
+            if reason:
+                raise KeyboardAsleep(reason)
             kb = self._opener()
             try:
                 result = fn(kb)
@@ -893,8 +902,9 @@ class KeyboardControl:
                 "dark_field": "effect"}
 
     def wired_sleep_read(self) -> dict:
-        """Only the timer and connection are needed during background polling."""
-        return self._with(lambda kb: {"connection": kb.connection, "minutes": kb.system_item(7)})
+        """Only the timer, connection and proximity-wake switch are needed during background polling."""
+        return self._with(lambda kb: {"connection": kb.connection, "minutes": kb.system_item(7),
+                                      "proximity_wake": kb.system_item(9)})
 
     def wired_sleep_inspect(self, record: dict) -> dict:
         def read(kb: via.Keyboard) -> dict:

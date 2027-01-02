@@ -452,7 +452,17 @@ class Service:
         b = body if isinstance(body, dict) else {}
         try:
             if (method, sub) == ("GET", ""):
-                return kb.state()
+                state = kb.state()
+                ws = self.engine.wired_sleep
+                sys_map = state.get("system")
+                if ws is not None and isinstance(sys_map, dict):
+                    minutes = sys_map.get(7, sys_map.get("7"))
+                    if minutes is not None:
+                        ws.set_minutes(minutes)
+                    proximity = sys_map.get(9, sys_map.get("9"))
+                    if proximity is not None:
+                        ws.set_proximity_wake(proximity)
+                return state
             if (method, sub) == ("GET", "/knob-enhance"):
                 return kb.knob_enhance_status(live=_q(query, "live") == "1")
             if method == "POST" and sub.startswith("/knob-enhance/") and body is not None and not isinstance(body, dict):

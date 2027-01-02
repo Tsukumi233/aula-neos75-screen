@@ -105,6 +105,7 @@ class _DisplayTrace:
         self.confirmed = self.dual_confirmed = self.cache_confirmed = 0
         self.first_ms: int | None = None
         self.first_error: dict | None = None
+        self._first_error_confirmed: int | None = None
 
     def begin(self, stream: bytes) -> _FrameAttempt:
         with self._lock:
@@ -129,6 +130,22 @@ class _DisplayTrace:
                 winerror = getattr(getattr(exc, "cause", exc), "winerror", None)
                 self.first_error = dict(seq=frame.seq, stage=frame.stage, kind=type(exc).__name__,
                                         winerror=winerror if isinstance(winerror, int) else None)
+                self._first_error_confirmed = self.confirmed
+
+    def clear_error(self, *, only_unconfirmed_since: bool = False, min_confirmed: int | None = None) -> bool:
+        """Forget the first error after the condition that caused it has gone away."""
+        with self._lock:
+            if self.first_error is None:
+                return False
+            if min_confirmed is not None:
+                if self._first_error_confirmed is not None and self._first_error_confirmed < min_confirmed:
+                    return False
+            elif (only_unconfirmed_since and self._first_error_confirmed is not None
+                    and self.confirmed != self._first_error_confirmed):
+                return False
+            self.first_error = None
+            self._first_error_confirmed = None
+            return True
 
     def confirm(self, frame: _FrameAttempt) -> None:
         with self._lock:
@@ -175,6 +192,7 @@ class Screen:
         self._version: VersionInfo | None = None
         self._entered = False
         self._closed = False
+        self.sleep_paused = False    # set by WidgetRunner while keyboard firmware wired sleep holds HID
         self._io = threading.RLock()            # one writer at a time; held for whole BA streams
         self._state = threading.Condition()     # guards the visibility state below
         self._visible = False
@@ -189,6 +207,10 @@ class Screen:
         self.dual_hid_concurrent_error: str | None = None
         self.dual_hid_frames = 0
         self.dual_hid_error: str | None = None
+        self.timeout_events = 0  # monotonic count of internal BA / FRAME_DONE timeouts (even when retried)
+        self._dual_error_confirmed: int | None = None
+        self._dual_concurrent_confirmed: int | None = None
+        self._dual_concurrent_auto_serialized = False
         self._dual_supported = False
         self._trace = _DisplayTrace()
         # ACKs a region-frame upload may have outstanding (1: wait for every start/block ACK). Waiting only
@@ -203,6 +225,9 @@ class Screen:
         self._last_activity = time.monotonic()  # last A5 3B request or BA packet
         self._use_keepalive = keepalive
         self._keepalive: Keepalive | None = None
+        self._rx_seq = 0                        # +1 for every input report received from the screen
+        self._keepalive_rx_seq = 0
+        self._keepalive_sent_at = 0.0
         self._hub = EventHub()
         self._press_hook = None
         self._takeover = False                  # wanted knob takeover; the device drops it with the session
@@ -233,7 +258,7 @@ class Screen:
             self._press_hook.stop()
             self._press_hook = None
         try:
-            if leave and self._entered and self._t.lost is None:
+            if leave and self._entered and self._t.lost is None and not self.sleep_paused:
                 self.leave()
         finally:
             self._closed = True
@@ -260,6 +285,7 @@ class Screen:
     def _on_report(self, report: bytes) -> bool:
         """Runs on the receiving thread for every input report. Consumes knob and visibility events and
         peeks at STATUS replies; everything else goes to the reply queue untouched."""
+        self._rx_seq = getattr(self, "_rx_seq", 0) + 1
         event = p.parse_event(report)
         if event is not None:
             if isinstance(event, VisibilityEvent):
@@ -368,6 +394,45 @@ class Screen:
     def dual_hid_active(self) -> bool:
         """Both firmware and OS support dual transfers and no fallback has occurred."""
         return self.use_dual_hid and self._dual_supported and self.dual_hid_error is None
+
+    def reset_after_firmware_sleep(self, *, min_confirmed: int | None = None, force: bool = False) -> bool:
+        """Clear transfer errors caused by the keyboard's own wired sleep.
+
+        A frame in flight when V3.0.7+ suspends HID times out (usually at FRAME_DONE or
+        START), which latches dual_hid_error (and on Windows, dual_hid_concurrent_error)
+        and would leave the connection on the slower BA or serialized path after wake.
+        Only errors with no subsequent confirmed frames (or errors recorded at/after
+        `min_confirmed` when a quick wake already confirmed a BA frame before stall
+        recovery ran) are cleared, preserving any real transport fault observed earlier
+        in the session. `force` overrides the confirmation check explicitly.
+        Returns True when a latched dual error was cleared."""
+        confirmed = self._trace.confirmed
+
+        def eligible(recorded_at: int | None) -> bool:
+            if force or recorded_at is None:
+                return True
+            if min_confirmed is not None:
+                return recorded_at >= min_confirmed
+            return recorded_at == confirmed
+
+        cleared = False
+        if self.dual_hid_error is not None and eligible(getattr(self, "_dual_error_confirmed", None)):
+            self.dual_hid_error = None
+            self._dual_error_confirmed = None
+            cleared = True
+        if getattr(self, "dual_hid_concurrent_error", None) is not None and eligible(
+                getattr(self, "_dual_concurrent_confirmed", None)):
+            self.dual_hid_concurrent_error = None
+            self._dual_concurrent_confirmed = None
+            if getattr(self, "_dual_concurrent_auto_serialized", False):
+                self.dual_hid_serialized = False
+                self._dual_concurrent_auto_serialized = False
+            cleared = True
+        self._trace.clear_error(
+            only_unconfirmed_since=(not force and min_confirmed is None),
+            min_confirmed=None if force else min_confirmed,
+        )
+        return cleared
 
     def display_trace(self) -> dict:
         """Snapshot the latest realtime request and first error without accessing the device.
@@ -636,14 +701,31 @@ class Screen:
         holds the I/O lock (a request or a BA stream in progress, which is activity anyway)."""
         if self._closed or not self._entered or self._t.lost is not None:
             return
-        if time.monotonic() - self._last_activity < self._keepalive_period():
+        if self.sleep_paused:
+            self._keepalive_sent_at = 0.0
+            return
+        now = time.monotonic()
+        sent_at = getattr(self, "_keepalive_sent_at", 0.0)
+        if sent_at:
+            if getattr(self, "_rx_seq", 0) != getattr(self, "_keepalive_rx_seq", 0):
+                self._keepalive_sent_at = 0.0
+            elif now - sent_at >= self._timeouts.reply:
+                self._keepalive_sent_at = 0.0
+                self.timeout_events = getattr(self, "timeout_events", 0) + 1
+        if now - self._last_activity < self._keepalive_period():
             return
         if not self._io.acquire(blocking=False):
             return
         try:
             if not self._closed and self._entered:
+                rx_before = getattr(self, "_rx_seq", 0)
                 self._send(p.build_realtime(c.RT_STATUS))  # the reply only refreshes visible/armed
+                self._keepalive_rx_seq = rx_before
+                self._keepalive_sent_at = time.monotonic()
         except (Neos75Error, OSError) as exc:
+            self._keepalive_sent_at = 0.0
+            if self._t.lost is None:
+                self.timeout_events = getattr(self, "timeout_events", 0) + 1
             _log.warning("keepalive failed: %s", exc)
         finally:
             self._io.release()
@@ -686,12 +768,14 @@ class Screen:
                 raise
             stage = getattr(first, "dual_hid_stage", "session")
             self.dual_hid_concurrent_error = f"{stage}: {first}"
+            self._dual_concurrent_confirmed = self._trace.confirmed
             if self._t.lost is not None or not getattr(first, "dual_hid_retry_ready", False):
                 # A disconnect can precede the reader's error. Retry serialized
                 # on the next connection instead of starting another transfer here.
                 raise
             _log.warning("Concurrent HID failed, retrying serialized: %s", self.dual_hid_concurrent_error)
             self.dual_hid_serialized = True
+            self._dual_concurrent_auto_serialized = True
             try:
                 return send(True)
             except (OSError, ProtocolError) as retry:
@@ -721,6 +805,7 @@ class Screen:
                     if trace is not None:
                         self._trace.fail(trace, exc, stage)
                     self.dual_hid_error = f"{stage}: {str(exc) or type(exc).__name__}"
+                    self._dual_error_confirmed = self._trace.confirmed
                     if self._t.lost is not None:
                         raise
                     if frame_errors is None:
@@ -855,6 +940,7 @@ class Screen:
             reply = self._wait(lambda r: p.is_frame_done(r) and not dual.tagged(r), self._timeouts.frame_done)
             done = p.parse_frame_done(reply) if reply is not None else None
         if done is None:
+            self.timeout_events = getattr(self, "timeout_events", 0) + 1
             if trace is not None:
                 self._trace.fail(trace, Timeout())
             return FrameResult(None, device_status=self.status())
@@ -921,7 +1007,9 @@ class Screen:
             except Timeout:
                 # An input-queue overflow can discard a whole queued start or block (seen with fast knob
                 # turns). On proto 2 a new start replaces a stream the device is still receiving, so sending
-                # the frame again is safe.
+                # the frame again is safe. Record the timeout even when a later attempt succeeds so a brief
+                # keyboard firmware sleep that woke mid-retry is still visible to the runner.
+                self.timeout_events = getattr(self, "timeout_events", 0) + 1
                 if not self._knob() or attempt == _KNOB_RETRIES:
                     raise
                 continue

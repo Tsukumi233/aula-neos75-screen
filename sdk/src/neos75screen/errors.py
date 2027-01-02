@@ -51,3 +51,11 @@ class FrameRejected(Neos75Error):
         name = c.FRAME_STATUS_NAMES.get(status, "unknown")
         detail = f", decode {decode_ms} ms" if decode_ms is not None else ""
         super().__init__(f"frame rejected: status 0x{status:02X} ({name}{detail})")
+
+
+class KeyboardAsleep(Neos75Error):
+    """The keyboard is in firmware sleep, so VIA access is deliberately suspended.
+
+    macOS IOKit can SIGTRAP inside `hid_enumerate` while a device is suspended
+    (native crash, not catchable in Python), so nothing may scan the HID bus
+    until the keyboard wakes up again."""
